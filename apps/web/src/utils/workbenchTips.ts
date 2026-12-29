@@ -1,5 +1,5 @@
 import { createContext, useEffect, useState } from 'react';
-import { BookOpen, Camera, Download, FileText, Keyboard, Network, Paperclip, Server } from 'lucide-react';
+import { BookOpen, Camera, Columns2, Download, FileText, Keyboard, Network, Paperclip, Server } from 'lucide-react';
 import { tr } from '../i18n';
 import { isMacPlatform } from './terminalLinks';
 
@@ -13,7 +13,10 @@ export interface AttachmentPicker {
 export const AttachmentPickerContext = createContext<((picker: AttachmentPicker | null) => void) | null>(null);
 
 export function workbenchTips() {
-  const mod = isMacPlatform() ? '⌘' : 'Ctrl';
+  const mac = isMacPlatform();
+  const mod = mac ? '⌘' : 'Ctrl';
+  const alt = mac ? '⌥' : 'Alt';
+  const splitChord = mac ? '⌘D' : 'Ctrl+Alt+\\';
   return [
     {
       id: 'attach', icon: Paperclip, recent: true,
@@ -21,6 +24,13 @@ export function workbenchTips() {
       keywords: '附件 添加文件 传文件 拖放 上传 拖拽 文件传输 scp upload attach file drag drop',
       description: tr('从电脑拖一个或多个文件到 Agent 终端。松开前确认目标机器，等路径出现在光标处后，再补充问题并发送。每个文件最多 16 MiB。'),
       sample: 'report.pdf', result: '/tmp/…/file-report.pdf',
+    },
+    {
+      id: 'split', icon: Columns2, recent: true,
+      title: tr('多窗格分屏对比'),
+      keywords: '分屏 并排 对比 多窗格 双栏 终端 split pane side by side compare',
+      description: tr('按住 {0} 点击左侧任意节点，或在终端中按 {1}，即可并排同时查看多个 Agent 或代码文件；也可以右键左侧节点打开分屏菜单。', alt, splitChord),
+      sample: `${alt} + Click`, result: tr('并排双窗格'),
     },
     {
       id: 'ssh', icon: Server, recent: true,
@@ -80,7 +90,7 @@ export function matchesTip(tip: WorkbenchTip, query: string): boolean {
   return `${tip.title} ${tip.keywords} ${tip.description}`.toLowerCase().includes(query.trim().toLowerCase());
 }
 
-type HintId = 'attach' | 'screenshot' | 'ports' | 'download' | 'new-ssh-attachments' | 'first-remote';
+type HintId = 'attach' | 'screenshot' | 'ports' | 'download' | 'new-ssh-attachments' | 'first-remote' | 'split-switch';
 
 const sessionSeen = new Set<HintId>();
 const key = (id: HintId) => `muho:tips:v1:${id}`;

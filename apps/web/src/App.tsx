@@ -59,7 +59,7 @@ import { getXtermDisplayFacts } from './components/XtermCanvas';
 import { SEED_MISSIONS } from './data/seedMissions';
 import { computeMissionReconcileIssues, nowTimeStr } from './utils/missionYaml';
 import { resolveTerminalPathToMissionFile } from './utils/fileSandbox';
-import { LeftRail, type RailNavMode } from './components/LeftRail';
+import { LeftRail } from './components/LeftRail';
 import {
   RecentNodeSwitcher,
   resolveRecentNodes,
@@ -148,22 +148,9 @@ export interface AppProps {
 }
 
 const LEFT_RAIL_WIDTH_STORAGE_KEY = 'muho_left_rail_width_v1';
-const LEFT_RAIL_NAV_MODE_STORAGE_KEY = 'muho_rail_nav_mode_v1';
 const LEFT_RAIL_DEFAULT_WIDTH = 264;
 const LEFT_RAIL_MIN_WIDTH = 220;
 const LEFT_RAIL_MAX_WIDTH = 420;
-
-function readSavedRailNavMode(): RailNavMode {
-  try {
-    if (typeof window !== 'undefined') {
-      const raw = window.localStorage.getItem(LEFT_RAIL_NAV_MODE_STORAGE_KEY);
-      if (raw === 'classic' || raw === 'smart') return raw;
-    }
-  } catch {
-    // Ignore storage errors
-  }
-  return 'smart';
-}
 
 function readSavedRailWidth(): number {
   try {
@@ -287,12 +274,12 @@ export const App: React.FC<AppProps> = ({
   const [theme, setTheme] = useState<ThemeId>(() => readSavedTheme());
   const frost = isFrostTheme(theme);
   const [railCollapsed, setRailCollapsed] = useState(false);
-  const [railNavMode, setRailNavMode] = useState<RailNavMode>(() => readSavedRailNavMode());
   const [recentNodes, setRecentNodes] = useState<RecentNodeRef[]>([]);
   const [recentSwitcher, setRecentSwitcher] = useState<{
     holdModifier: 'ctrl' | 'alt' | null;
     index: number;
   } | null>(null);
+  const recentSwitchLogRef = useRef<Array<{ missionId: string; nodeId: string; ts: number }>>([]);
   const [railWidth, setRailWidth] = useState<number>(() => readSavedRailWidth());
   const railDragOffset = useRef<number | null>(null);
   const [compactWindow, setCompactWindow] = useState(false);
@@ -476,14 +463,6 @@ export const App: React.FC<AppProps> = ({
 
   const activeMission: Mission | undefined =
     (missions.find((m) => m.id === activeMissionId) ?? missions[0]) as Mission | undefined;
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(LEFT_RAIL_NAV_MODE_STORAGE_KEY, railNavMode);
-    } catch {
-      // Ignore storage errors
-    }
-  }, [railNavMode]);
 
   useEffect(() => {
     if (activeView !== 'console' || activeTab !== 'topology' || activePane === 'topology') return;
@@ -2463,6 +2442,60 @@ export const App: React.FC<AppProps> = ({
       resetPaneTree,
     ]
   );
+
+  // Contextual one-time discoverability hint: when user bounces A -> B -> A within 25s
+  // in single-pane mode, gently suggest side-by-side split with a one-click action.
+  useEffect(() => {
+    if (activeView !== 'console' || activeTab !== 'topology' || activePane === 'topology') return;
+    if (!activeMission || paneTreeRef.current.type !== 'leaf') return;
+    const currentNode = activeMission.nodes.find((n) => n.id === activePane);
+    if (!currentNode) return;
+    const now = Date.now();
+    const log = recentSwitchLogRef.current;
+    const last = log[log.length - 1];
+    if (last && last.missionId === activeMission.id && last.nodeId === currentNode.id) return;
+    log.push({ missionId: activeMission.id, nodeId: currentNode.id, ts: now });
+    if (log.length > 6) log.splice(0, log.length - 6);
+
+    if (log.length < 3 || hasSeenHint('split-switch')) return;
+    const a1 = log[log.length - 3];
+    const b1 = log[log.length - 2];
+    const a2 = log[log.length - 1];
+    if (
+      !a1 ||
+      !b1 ||
+      !a2 ||
+      a1.missionId !== activeMission.id ||
+      b1.missionId !== activeMission.id ||
+      a2.missionId !== activeMission.id ||
+      a1.nodeId !== a2.nodeId ||
+      a1.nodeId === b1.nodeId ||
+      a2.ts - a1.ts > 25_000
+    ) {
+      return;
+    }
+    const otherNode = activeMission.nodes.find((n) => n.id === b1.nodeId);
+    if (!otherNode) return;
+    rememberHint('split-switch');
+    const mac = isMacPlatform();
+    const alt = mac ? '⌥' : 'Alt';
+    const splitChord = mac ? '⌘D' : 'Ctrl+Alt+\\';
+    const targetMissionId = activeMission.id;
+    const otherNodeId = otherNode.id;
+    pushToast({
+      title: tr('多窗格分屏对比'),
+      description: tr(
+        '常在「{0}」与「{1}」间对照？按住 {2} 点击节点，或按 {3} 即可并排分屏',
+        nodeDisplayName(currentNode),
+        nodeDisplayName(otherNode),
+        alt,
+        splitChord,
+      ),
+      tone: 'info',
+      actionLabel: tr('立即分屏'),
+      onAction: () => handleOpenNodeInSplit(otherNodeId, targetMissionId, 'right'),
+    });
+  }, [activeView, activeTab, activePane, activeMission, pushToast, handleOpenNodeInSplit]);
 
   const handleSwapSplitPanes = useCallback(() => {
     const leaves = collectLeaves(paneTreeRef.current);
@@ -6221,8 +6254,6 @@ export const App: React.FC<AppProps> = ({
           width={railWidth}
           collapsed={hidePanel}
           theme={theme}
-          navMode={railNavMode}
-          onChangeNavMode={setRailNavMode}
           onOpenRecentSwitcher={() => {
             setRailOverlayOpen(false);
             setShowCommandPalette(false);

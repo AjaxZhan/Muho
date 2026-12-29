@@ -16,6 +16,7 @@ function KeyboardShortcuts() {
   const mod = mac ? '⌘' : 'Ctrl';
   const keys: Array<[string, string]> = [
     [tr('搜索工作台'), mod + ' K'],
+    [tr('最近节点切换'), mac ? '⌥ `' : 'Alt `'],
     [tr('向右分屏'), mac ? '⌘ D' : 'Ctrl Alt \\'],
     [tr('向下分屏'), mac ? '⌘ ⌥ D' : 'Ctrl Alt -'],
     [tr('方向切换窗格'), mac ? '⌘ ⌥ ←/→/↑/↓' : 'Ctrl Alt ←/→/↑/↓'],

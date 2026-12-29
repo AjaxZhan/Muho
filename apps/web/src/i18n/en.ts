@@ -2905,6 +2905,16 @@ export const english = {
   '无匹配节点': 'No matching nodes',
   '点击或悬停展开该 Mission 节点': 'Click to switch or hover to peek nodes',
   '过滤当前列表': 'Filter list',
+  '更多操作': 'More actions',
+  '右侧分屏': 'Split right',
+  '在右侧分屏打开 ({0}+点击)': 'Open in right split ({0}+click)',
+  '多窗格分屏对比': 'Multi-Pane Split View',
+  '按住 {0} 点击左侧任意节点，或在终端中按 {1}，即可并排同时查看多个 Agent 或代码文件；也可以右键左侧节点打开分屏菜单。': 'Hold {0} and click any node in the sidebar, or press {1} inside a terminal to view multiple Agents or files side by side. You can also right-click any node for split actions.',
+  '并排双窗格': 'Side-by-side panes',
+  '最近节点切换': 'Recent nodes switcher',
+  '常在「{0}」与「{1}」间对照？按住 {2} 点击节点，或按 {3} 即可并排分屏': 'Switching often between "{0}" and "{1}"? Hold {2} and click a node, or press {3} to split side by side',
+  '立即分屏': 'Split now',
+  '树形父子关系定义了清晰的分工结构与默认向上汇报路径。按住 {0} 点击节点、右键节点或在终端按 {1}，可并排分屏同时对照多个 Agent。': 'Parent-child links define clear delegation and reporting paths. Hold {0} and click a node, right-click it, or press {1} in a terminal to view multiple Agents side by side.',
 
   // UpdateNoticeCard (lightweight corner update prompt)
   'Muho v{0} 已就绪': 'Muho v{0} is ready',

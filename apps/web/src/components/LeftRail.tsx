@@ -18,13 +18,13 @@ import {
   ChevronRight,
   ChevronDown,
   ChevronUp,
-  ChevronsUpDown,
   AlertTriangle,
   ArrowDown,
   ArrowUp,
   ArrowUpCircle,
   Columns2,
   GripVertical,
+  MoreHorizontal,
   Pin,
   PinOff,
   Zap,
@@ -54,8 +54,6 @@ import { ThemePicker } from './ThemePicker';
 import { LanguagePicker } from './LanguagePicker';
 import { isMacPlatform } from '../utils/terminalLinks';
 import type { DesktopBridgeInfo } from '../utils/desktopBridge';
-
-export type RailNavMode = 'classic' | 'smart';
 
 const PINNED_NODES_STORAGE_KEY = 'muho_pinned_nodes_v1';
 const COLD_NODE_AGE_MS = 24 * 60 * 60 * 1000;
@@ -104,8 +102,6 @@ interface LeftRailProps {
   width?: number;
   collapsed: boolean;
   theme?: ThemeId;
-  navMode?: RailNavMode;
-  onChangeNavMode?: (mode: RailNavMode) => void;
   onOpenRecentSwitcher?: () => void;
   recentNodeCount?: number;
   onChangeTheme?: (theme: ThemeId) => void;
@@ -330,8 +326,6 @@ function missionInitials(label: string, fallbackId?: string): string {
   return (fb.slice(0, 2) || 'MU').toUpperCase();
 }
 
-const EXPANDED_MISSIONS_STORAGE_KEY = 'muho_expanded_missions_v1';
-
 function summarizeMissionStatuses(mission: Mission) {
   let working = 0;
   let blocked = 0;
@@ -372,8 +366,6 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   width = 264,
   collapsed,
   theme,
-  navMode,
-  onChangeNavMode,
   onOpenRecentSwitcher,
   recentNodeCount = 0,
   onChangeTheme,
@@ -412,12 +404,75 @@ export const LeftRail: React.FC<LeftRailProps> = ({
 }) => {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [expandedGroupKeys, setExpandedGroupKeys] = useState<Set<string>>(() => new Set());
-  const [internalNavMode, setInternalNavMode] = useState<RailNavMode>(navMode ?? 'classic');
-  const effectiveNavMode: RailNavMode = navMode ?? internalNavMode;
-  const isSmart = effectiveNavMode === 'smart';
-  const setNavMode = (mode: RailNavMode) => {
-    if (onChangeNavMode) onChangeNavMode(mode);
-    else setInternalNavMode(mode);
+  const [altHeld, setAltHeld] = useState(false);
+
+  const [nodeContextMenu, setNodeContextMenu] = useState<{
+    missionId: string;
+    node: MuhoNode;
+    isSelected: boolean;
+    isSplitNode: boolean;
+    x: number;
+    y: number;
+  } | null>(null);
+  const nodeMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Alt') setAltHeld(true);
+    };
+    const onKeyUp = (event: KeyboardEvent) => {
+      if (event.key === 'Alt') setAltHeld(false);
+    };
+    const onBlur = () => setAltHeld(false);
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!nodeContextMenu) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!nodeMenuRef.current?.contains(event.target as Node)) {
+        setNodeContextMenu(null);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setNodeContextMenu(null);
+      }
+    };
+    const onScroll = () => setNodeContextMenu(null);
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [nodeContextMenu]);
+
+  const openNodeContextMenu = (
+    clientX: number,
+    clientY: number,
+    missionId: string,
+    node: MuhoNode,
+    isSelected: boolean,
+    isSplitNode: boolean,
+  ) => {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const menuW = 208;
+    const menuH = 220;
+    const x = Math.max(8, Math.min(clientX, vw - menuW - 8));
+    const y = Math.max(8, Math.min(clientY, vh - menuH - 8));
+    setNodeContextMenu({ missionId, node, isSelected, isSplitNode, x, y });
   };
 
   const [pinnedNodeKeys, setPinnedNodeKeys] = useState<string[]>(() => {
@@ -466,18 +521,18 @@ export const LeftRail: React.FC<LeftRailProps> = ({
     });
   };
 
-  // Smart-mode accordion state: keeps active mission focused without mutating classic expanded list
-  const [smartExpandedMissionIds, setSmartExpandedMissionIds] = useState<string[]>(() =>
+  // Accordion state: focuses active mission while allowing manual inline expand/collapse
+  const [expandedMissionIds, setExpandedMissionIds] = useState<string[]>(() =>
     activeMissionId ? [activeMissionId] : [],
   );
 
   useEffect(() => {
-    if (!isSmart || !activeMissionId) return;
-    setSmartExpandedMissionIds([activeMissionId]);
+    if (!activeMissionId) return;
+    setExpandedMissionIds([activeMissionId]);
     setFlyoutMission(null);
-  }, [isSmart, activeMissionId]);
+  }, [activeMissionId]);
 
-  // Hover Flyout for collapsed Missions in Smart Mode
+  // Hover Flyout for collapsed Missions
   const railRef = useRef<HTMLElement>(null);
   const [flyoutMission, setFlyoutMission] = useState<{
     missionId: string;
@@ -504,13 +559,6 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   }, []);
 
   useEffect(() => {
-    if (!isSmart) {
-      clearFlyoutTimers();
-      setFlyoutMission(null);
-    }
-  }, [isSmart]);
-
-  useEffect(() => {
     if (!flyoutMission) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
@@ -523,7 +571,6 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   }, [flyoutMission]);
 
   const scheduleOpenFlyout = (missionId: string, anchorEl: HTMLElement) => {
-    if (!isSmart) return;
     clearFlyoutTimers();
     const rowRect = anchorEl.getBoundingClientRect();
     const railRect = railRef.current?.getBoundingClientRect();
@@ -575,48 +622,11 @@ export const LeftRail: React.FC<LeftRailProps> = ({
     return () => window.clearInterval(timer);
   }, []);
 
-  const [expandedMissionIds, setExpandedMissionIds] = useState<string[]>(() => {
-    try {
-      const raw = window.localStorage.getItem(EXPANDED_MISSIONS_STORAGE_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw);
-        if (Array.isArray(parsed)) {
-          return parsed.filter((x): x is string => typeof x === 'string');
-        }
-      }
-    } catch {
-      // Ignore storage read errors
-    }
-    return activeMissionId ? [activeMissionId] : [];
-  });
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(
-        EXPANDED_MISSIONS_STORAGE_KEY,
-        JSON.stringify(expandedMissionIds),
-      );
-    } catch {
-      // Ignore storage write errors
-    }
-  }, [expandedMissionIds]);
-
-  const expandedSet = useMemo(
-    () => new Set(isSmart ? smartExpandedMissionIds : expandedMissionIds),
-    [isSmart, smartExpandedMissionIds, expandedMissionIds],
-  );
+  const expandedSet = useMemo(() => new Set(expandedMissionIds), [expandedMissionIds]);
 
   const toggleMissionExpanded = (missionId: string) => {
-    if (isSmart) {
-      clearFlyoutTimers();
-      setFlyoutMission((prev) => (prev?.missionId === missionId ? null : prev));
-      setSmartExpandedMissionIds((prev) =>
-        prev.includes(missionId)
-          ? prev.filter((id) => id !== missionId)
-          : [...prev, missionId],
-      );
-      return;
-    }
+    clearFlyoutTimers();
+    setFlyoutMission((prev) => (prev?.missionId === missionId ? null : prev));
     setExpandedMissionIds((prev) =>
       prev.includes(missionId)
         ? prev.filter((id) => id !== missionId)
@@ -624,25 +634,9 @@ export const LeftRail: React.FC<LeftRailProps> = ({
     );
   };
 
-  const allExpanded =
-    missions.length > 0 && missions.every((m) => expandedSet.has(m.id));
-
-  const toggleExpandAllMissions = () => {
-    if (isSmart) {
-      if (allExpanded) setSmartExpandedMissionIds(activeMissionId ? [activeMissionId] : []);
-      else setSmartExpandedMissionIds(missions.map((m) => m.id));
-      return;
-    }
-    if (allExpanded) {
-      setExpandedMissionIds([]);
-    } else {
-      setExpandedMissionIds(missions.map((m) => m.id));
-    }
-  };
-
-  // Focus Dock data for Smart Mode: user-pinned favorites
+  // Focus Dock data: user-pinned favorites
   const pinnedFocusItems = useMemo(() => {
-    if (!isSmart || pinnedNodeKeys.length === 0) return [];
+    if (pinnedNodeKeys.length === 0) return [];
     const lookup = new Map<string, { mission: Mission; node: MuhoNode }>();
     for (const m of missions) {
       for (const n of m.nodes) {
@@ -655,17 +649,18 @@ export const LeftRail: React.FC<LeftRailProps> = ({
       if (found) items.push(found);
     }
     return items;
-  }, [isSmart, missions, pinnedNodeKeys]);
+  }, [missions, pinnedNodeKeys]);
 
-  const normalizedFilter = isSmart ? inlineFilterQuery.trim().toLowerCase() : '';
+  const normalizedFilter = inlineFilterQuery.trim().toLowerCase();
   const recentShortcutLabel = isMacPlatform() ? '⌥`' : 'Alt+`';
+  const altKeyLabel = isMacPlatform() ? '⌥' : 'Alt';
 
   const hoveredFlyoutMissionObj = useMemo(() => {
-    if (!isSmart || !flyoutMission) return null;
+    if (!flyoutMission) return null;
     const found = missions.find((m) => m.id === flyoutMission.missionId);
     if (!found || expandedSet.has(found.id) || found.id === forceExpandedMissionId) return null;
     return found;
-  }, [isSmart, flyoutMission, missions, expandedSet, forceExpandedMissionId]);
+  }, [flyoutMission, missions, expandedSet, forceExpandedMissionId]);
 
   const frost = isFrostTheme(theme);
   const mission = missions.find(item => item.id === activeMissionId);
@@ -818,8 +813,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
     <aside
       ref={railRef}
       style={{ width }}
-      data-rail-mode={effectiveNavMode}
-      className={`muho-panel flex h-full shrink-0 flex-col border-r border-hairline bg-rail select-none ${frost ? 'frost-navigation' : ''} ${isSmart ? 'smart-rail' : ''}`}
+      className={`muho-panel smart-rail flex h-full shrink-0 flex-col border-r border-hairline bg-rail select-none ${frost ? 'frost-navigation' : ''}`}
     >
       <div
         data-tauri-drag-region
@@ -869,7 +863,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           </span>
           <span className="shrink-0 font-mono-code text-[11.5px] text-muted">⌘K</span>
         </button>
-        {isSmart && onOpenRecentSwitcher && (
+        {onOpenRecentSwitcher && (
           <button
             type="button"
             data-rail-recent
@@ -959,7 +953,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           missions={missions}
           mission={mission}
           activeTab={activeView === 'console' ? activeTab : undefined}
-          compact={isSmart}
+          compact
           onChangeTab={onChangeTab}
           onSelectMission={onSelectMission}
           onSelectOverview={onSelectOverview}
@@ -976,8 +970,8 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         aria-hidden="true"
         className="pointer-events-none fixed top-0 left-0 z-50 max-w-52 truncate rounded-lg border border-strong bg-surface px-3 py-1.5 text-[13px] font-medium text-primary shadow-lg"
       />
-      {/* Sticky Smart Focus Dock (Pinned Favorites) */}
-      {isSmart && pinnedFocusItems.length > 0 && (
+      {/* Sticky Focus Dock (Pinned Favorites) */}
+      {pinnedFocusItems.length > 0 && (
         <div
           data-smart-focus-dock
           className="smart-focus-dock shrink-0 space-y-1 border-b border-hairline px-2.5 pb-2 pt-1"
@@ -1067,92 +1061,43 @@ export const LeftRail: React.FC<LeftRailProps> = ({
             <span className="truncate text-[12.5px] font-medium text-muted">Missions</span>
           )}
           <div className="flex shrink-0 items-center gap-0.5">
-            {/* Classic / Smart Mode Switcher */}
-            <div
-              role="group"
-              aria-label={tr('切换侧边栏交互模式（智能 / 经典）')}
-              className="rail-mode-switch inline-flex items-center rounded-md border border-hairline bg-elevated/60 p-0.5 text-[10.5px]"
+            <button
+              type="button"
+              aria-pressed={onlyActiveFilter}
+              onClick={() => setOnlyActiveFilter((v) => !v)}
+              title={
+                onlyActiveFilter
+                  ? tr('正在仅看活跃与受阻节点（点击显示全部）')
+                  : tr('仅看活跃与受阻')
+              }
+              className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer ${
+                onlyActiveFilter
+                  ? 'bg-amber-500/18 text-amber-600 dark:text-amber-300'
+                  : 'text-muted hover:bg-elevated hover:text-primary'
+              }`}
             >
-              <button
-                type="button"
-                aria-pressed={!isSmart}
-                onClick={() => setNavMode('classic')}
-                title={tr('经典模式：保留原始全展开节点树布局')}
-                className={`rounded px-1.5 py-0.5 leading-none transition-colors cursor-pointer ${
-                  !isSmart
-                    ? 'bg-surface text-primary font-medium shadow-2xs'
-                    : 'text-muted hover:text-primary'
-                }`}
-              >
-                {tr('经典')}
-              </button>
-              <button
-                type="button"
-                aria-pressed={isSmart}
-                onClick={() => setNavMode('smart')}
-                title={tr('智能模式：聚焦当前 Mission、悬停速览与置顶')}
-                className={`rounded px-1.5 py-0.5 leading-none transition-colors cursor-pointer ${
-                  isSmart
-                    ? 'bg-surface text-primary font-medium shadow-2xs'
-                    : 'text-muted hover:text-primary'
-                }`}
-              >
-                {tr('智能')}
-              </button>
-            </div>
-
-            {isSmart && (
-              <>
-                <button
-                  type="button"
-                  aria-pressed={onlyActiveFilter}
-                  onClick={() => setOnlyActiveFilter((v) => !v)}
-                  title={
-                    onlyActiveFilter
-                      ? tr('正在仅看活跃与受阻节点（点击显示全部）')
-                      : tr('仅看活跃与受阻')
-                  }
-                  className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer ${
-                    onlyActiveFilter
-                      ? 'bg-amber-500/18 text-amber-600 dark:text-amber-300'
-                      : 'text-muted hover:bg-elevated hover:text-primary'
-                  }`}
-                >
-                  <Zap className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={inlineFilterOpen || Boolean(normalizedFilter)}
-                  onClick={() => {
-                    setInlineFilterOpen((prev) => {
-                      const next = !prev;
-                      if (!next) setInlineFilterQuery('');
-                      else window.setTimeout(() => inlineFilterInputRef.current?.focus(), 0);
-                      return next;
-                    });
-                  }}
-                  title={tr('过滤当前列表')}
-                  className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer ${
-                    inlineFilterOpen || normalizedFilter
-                      ? 'bg-accent-soft text-accent'
-                      : 'text-muted hover:bg-elevated hover:text-primary'
-                  }`}
-                >
-                  <ListFilter className="h-3.5 w-3.5" />
-                </button>
-              </>
-            )}
-
-            {!isSmart && missions.length > 1 && (
-              <button
-                type="button"
-                onClick={toggleExpandAllMissions}
-                title={allExpanded ? tr('全部收起') : tr('全部展开')}
-                className="flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-              >
-                <ChevronsUpDown className="h-3.5 w-3.5" />
-              </button>
-            )}
+              <Zap className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              aria-pressed={inlineFilterOpen || Boolean(normalizedFilter)}
+              onClick={() => {
+                setInlineFilterOpen((prev) => {
+                  const next = !prev;
+                  if (!next) setInlineFilterQuery('');
+                  else window.setTimeout(() => inlineFilterInputRef.current?.focus(), 0);
+                  return next;
+                });
+              }}
+              title={tr('过滤当前列表')}
+              className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer ${
+                inlineFilterOpen || normalizedFilter
+                  ? 'bg-accent-soft text-accent'
+                  : 'text-muted hover:bg-elevated hover:text-primary'
+              }`}
+            >
+              <ListFilter className="h-3.5 w-3.5" />
+            </button>
             <button
               type="button"
               onClick={onOpenWizard}
@@ -1164,8 +1109,8 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           </div>
         </div>
 
-        {/* Smart inline instant filter input */}
-        {isSmart && inlineFilterOpen && (
+        {/* Inline instant filter input */}
+        {inlineFilterOpen && (
           <div className="mb-1.5 flex items-center gap-1.5 rounded-lg border border-hairline bg-surface/80 px-2 py-1">
             <Search className="h-3.5 w-3.5 shrink-0 text-muted" />
             <input
@@ -1207,7 +1152,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           <div className="space-y-1">
             {missions.map((mission) => {
               const isSelected = activeView === 'console' && activeMissionId === mission.id;
-              const isFiltering = isSmart && (onlyActiveFilter || Boolean(normalizedFilter));
+              const isFiltering = onlyActiveFilter || Boolean(normalizedFilter);
               const isExpanded =
                 isFiltering ||
                 expandedSet.has(mission.id) ||
@@ -1222,12 +1167,12 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                   )
                 : [];
 
-              // Smart Mode filtering & cold-node (>24h idle) folding
+              // Inline filtering & cold-node (>24h idle) folding
               let treeEntries: TreeEntry[] = rawTreeEntries;
               let foldedColdNodes: Array<Extract<TreeEntry, { kind: 'node' }>> = [];
               const coldExpanded = expandedColdMissions.has(mission.id);
 
-              if (isSmart && isExpanded) {
+              if (isExpanded) {
                 if (onlyActiveFilter || normalizedFilter) {
                   const missionLabelLower = (mission.name?.trim() || mission.id).toLowerCase();
                   const missionMatchesQuery =
@@ -1343,12 +1288,12 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                       onSelectMission(mission.id);
                     }}
                     onMouseEnter={(e) => {
-                      if (isSmart && !isExpanded && mission.nodes.length > 0) {
+                      if (!isExpanded && mission.nodes.length > 0) {
                         scheduleOpenFlyout(mission.id, e.currentTarget);
                       }
                     }}
                     onMouseLeave={() => {
-                      if (isSmart && !isExpanded) {
+                      if (!isExpanded) {
                         scheduleCloseFlyout();
                       }
                     }}
@@ -1360,7 +1305,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                       }
                     }}
                     title={`${missionTitle} · ${statusTooltipParts.join(' · ')}${
-                      isSmart && !isExpanded && mission.nodes.length > 0
+                      !isExpanded && mission.nodes.length > 0
                         ? ` · ${tr('点击或悬停展开该 Mission 节点')}`
                         : ''
                     }`}
@@ -1632,12 +1577,11 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                               node.harnessVersion &&
                               node.installedHarnessVersion,
                           );
-                          const hasHoverActions = Boolean(
-                            isSmart ||
-                              (isSelected && (onEditNode || onArchiveNode || onDeleteNode)) ||
-                              onOpenNodeInSplit,
+                          const hasContextActions = Boolean(
+                            onOpenNodeInSplit ||
+                              (isSelected && (onEditNode || onArchiveNode || onDeleteNode)),
                           );
-                          const isPinned = isSmart && pinnedSet.has(nodeKey(mission.id, node.id));
+                          const isPinned = pinnedSet.has(nodeKey(mission.id, node.id));
                           const appHint = node.runningApp || node.agent?.client || 'terminal';
                           const nodeLastActive = formatCompactRelativeTime(node.lastActiveAt, nowMs);
                           const nodeLastActiveTitle = formatLastActiveTitle(node.lastActiveAt);
@@ -1654,6 +1598,18 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                               onPointerUp={event => reorder.finish(event, mission)}
                               onLostPointerCapture={reorder.cancel}
                               onPointerCancel={reorder.cancel}
+                              onContextMenu={(event) => {
+                                event.preventDefault();
+                                event.stopPropagation();
+                                openNodeContextMenu(
+                                  event.clientX,
+                                  event.clientY,
+                                  mission.id,
+                                  node,
+                                  isSelected,
+                                  isSplitNode,
+                                );
+                              }}
                               aria-current={activeNode || isSplitNode ? 'page' : undefined}
                               onClick={event => {
                                 if (event.detail && reorder.suppressClick.current) return;
@@ -1713,11 +1669,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                 )}
                               </span>
                               {(isStaleHarness || isRemoteMachine || nodeLastActive) && (
-                                <span
-                                  className={`flex items-center gap-1.5 shrink-0 ${
-                                    hasHoverActions ? 'group-hover:hidden' : ''
-                                  }`}
-                                >
+                                <span className="flex items-center gap-1.5 shrink-0 group-hover:hidden">
                                   {isStaleHarness && (
                                     <span
                                       title={tr('旧版 v{0} → 本机已安装 v{1}，点击进入可刷新会话并重启终端', node.harnessVersion, node.installedHarnessVersion)}
@@ -1747,9 +1699,17 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                   )}
                                 </span>
                               )}
-                              {hasHoverActions && (
-                                <span className="hidden group-hover:flex items-center gap-0.5 shrink-0">
-                                  {isSmart && (
+                              <span className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                                {altHeld && onOpenNodeInSplit ? (
+                                  <span
+                                    data-alt-split-hint
+                                    className="inline-flex items-center gap-1 rounded-md bg-accent-soft px-1.5 py-0.5 text-[10.5px] font-medium text-accent"
+                                  >
+                                    <Columns2 className="h-3 w-3 shrink-0" />
+                                    <span>{isSplitNode ? tr('关闭右侧分屏') : tr('右侧分屏')}</span>
+                                  </span>
+                                ) : (
+                                  <>
                                     <button
                                       type="button"
                                       onClick={(e) => {
@@ -1770,69 +1730,32 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                         <Pin className="h-3 w-3" />
                                       )}
                                     </button>
-                                  )}
-                                  {onOpenNodeInSplit && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onOpenNodeInSplit(node.id, mission.id);
-                                      }}
-                                      title={
-                                        isSplitNode
-                                          ? tr('关闭右侧分屏')
-                                          : tr('在右侧分屏打开 {0}', displayName)
-                                      }
-                                      className={`flex h-5 w-5 items-center justify-center rounded-md transition-colors cursor-pointer ${
-                                        isSplitNode
-                                          ? 'text-accent bg-accent-soft/70 hover:bg-accent-soft'
-                                          : 'text-muted hover:bg-elevated hover:text-primary'
-                                      }`}
-                                    >
-                                      <Columns2 className="h-3 w-3" />
-                                    </button>
-                                  )}
-                                  {isSelected && onEditNode && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onEditNode(node.id);
-                                      }}
-                                      title={tr('编辑节点 {0}', displayName)}
-                                      className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-                                    >
-                                      <Pencil className="h-3 w-3" />
-                                    </button>
-                                  )}
-                                  {isSelected && onArchiveNode && node.agent !== null && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onArchiveNode(node.id);
-                                      }}
-                                      title={tr('归档会话 {0}', displayName)}
-                                      className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-                                    >
-                                      <Archive className="h-3 w-3" />
-                                    </button>
-                                  )}
-                                  {isSelected && onDeleteNode && (
-                                    <button
-                                      type="button"
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        onDeleteNode(node.id);
-                                      }}
-                                      title={tr('删除节点 {0}', displayName)}
-                                      className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-rose-500/12 hover:text-rose-600 dark:hover:text-rose-400 transition-colors cursor-pointer"
-                                    >
-                                      <Trash2 className="h-3.5 w-3.5" />
-                                    </button>
-                                  )}
-                                </span>
-                              )}
+                                    {hasContextActions && (
+                                      <button
+                                        type="button"
+                                        data-node-more
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          const rect = e.currentTarget.getBoundingClientRect();
+                                          openNodeContextMenu(
+                                            rect.right + 4,
+                                            rect.top,
+                                            mission.id,
+                                            node,
+                                            isSelected,
+                                            isSplitNode,
+                                          );
+                                        }}
+                                        title={tr('更多操作')}
+                                        aria-label={tr('更多操作')}
+                                        className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                                      >
+                                        <MoreHorizontal className="h-3.5 w-3.5" />
+                                      </button>
+                                    )}
+                                  </>
+                                )}
+                              </span>
                               {gitTitle && nodeGit && (
                                 <button
                                   type="button"
@@ -1873,7 +1796,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                           );
                         })
                       )}
-                      {isSmart && foldedColdNodes.length >= COLD_FOLD_MIN_HIDDEN && (
+                      {foldedColdNodes.length >= COLD_FOLD_MIN_HIDDEN && (
                         <button
                           type="button"
                           data-cold-fold-toggle
@@ -1904,7 +1827,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                 </div>
               );
             })}
-            {isSmart && (onlyActiveFilter || normalizedFilter) && (
+            {(onlyActiveFilter || normalizedFilter) && (
               (() => {
                 const hasAnyMatch = missions.some((m) => {
                   const missionMatchesText =
@@ -1954,8 +1877,8 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         )}
       </div>
 
-      {/* Hover Flyout for Collapsed Missions in Smart Mode */}
-      {isSmart && flyoutMission && hoveredFlyoutMissionObj && (
+      {/* Hover Flyout for Collapsed Missions */}
+      {flyoutMission && hoveredFlyoutMissionObj && (
         <div
           data-mission-flyout
           style={{ top: flyoutMission.top, left: flyoutMission.left }}
@@ -2051,6 +1974,21 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                     data-focus-node-id={node.id}
                     role="button"
                     tabIndex={0}
+                    onContextMenu={(event) => {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      const targetMissionId = hoveredFlyoutMissionObj.id;
+                      clearFlyoutTimers();
+                      setFlyoutMission(null);
+                      openNodeContextMenu(
+                        event.clientX,
+                        event.clientY,
+                        targetMissionId,
+                        node,
+                        activeView === 'console' && activeMissionId === targetMissionId,
+                        false,
+                      );
+                    }}
                     onClick={(event) => {
                       const targetMissionId = hoveredFlyoutMissionObj.id;
                       clearFlyoutTimers();
@@ -2087,33 +2025,24 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                         </span>
                       )}
                       <span className="hidden group-hover:flex items-center gap-0.5">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            togglePinNode(hoveredFlyoutMissionObj.id, node.id);
-                          }}
-                          title={isPinned ? tr('取消置顶') : tr('置顶到顶部焦点区')}
-                          className={`flex h-5 w-5 items-center justify-center rounded-md cursor-pointer ${
-                            isPinned ? 'text-accent' : 'text-muted hover:text-primary'
-                          }`}
-                        >
-                          {isPinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
-                        </button>
-                        {onOpenNodeInSplit && (
+                        {altHeld && onOpenNodeInSplit ? (
+                          <span className="inline-flex items-center gap-1 rounded-md bg-accent-soft px-1.5 py-0.5 text-[10.5px] font-medium text-accent">
+                            <Columns2 className="h-3 w-3 shrink-0" />
+                            <span>{tr('右侧分屏')}</span>
+                          </span>
+                        ) : (
                           <button
                             type="button"
                             onClick={(e) => {
                               e.stopPropagation();
-                              const targetMissionId = hoveredFlyoutMissionObj.id;
-                              clearFlyoutTimers();
-                              setFlyoutMission(null);
-                              onOpenNodeInSplit(node.id, targetMissionId);
+                              togglePinNode(hoveredFlyoutMissionObj.id, node.id);
                             }}
-                            title={tr('在右侧分屏打开 {0}', displayName)}
-                            className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:text-primary cursor-pointer"
+                            title={isPinned ? tr('取消置顶') : tr('置顶到顶部焦点区')}
+                            className={`flex h-5 w-5 items-center justify-center rounded-md cursor-pointer ${
+                              isPinned ? 'text-accent' : 'text-muted hover:text-primary'
+                            }`}
                           >
-                            <Columns2 className="h-3 w-3" />
+                            {isPinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
                           </button>
                         )}
                       </span>
@@ -2126,7 +2055,106 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         </div>
       )}
 
-      {/* Last 24 Hours Activity Rollup (keep full comfortable widget in both modes) */}
+      {/* Node Context Menu (right-click or ⋯ button) */}
+      {nodeContextMenu && (() => {
+        const { missionId, node, isSelected, isSplitNode, x, y } = nodeContextMenu;
+        const displayName = nodeDisplayName(node);
+        const isPinned = pinnedSet.has(nodeKey(missionId, node.id));
+        const hasManageActions = Boolean(
+          isSelected && (onEditNode || (onArchiveNode && node.agent !== null) || onDeleteNode),
+        );
+        return (
+          <div
+            ref={nodeMenuRef}
+            role="menu"
+            data-node-context-menu
+            style={{ top: y, left: x }}
+            className="muho-popover fixed z-[75] w-[208px] overflow-hidden rounded-xl border border-strong bg-surface/96 p-1 shadow-2xl backdrop-blur-xl text-[12.5px]"
+          >
+            {onOpenNodeInSplit && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setNodeContextMenu(null);
+                  onOpenNodeInSplit(node.id, missionId);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated transition-colors cursor-pointer"
+              >
+                <Columns2 className="h-3.5 w-3.5 shrink-0 text-accent" />
+                <span className="truncate">
+                  {isSplitNode
+                    ? tr('关闭右侧分屏')
+                    : tr('在右侧分屏打开 ({0}+点击)', altKeyLabel)}
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setNodeContextMenu(null);
+                togglePinNode(missionId, node.id);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+            >
+              {isPinned ? (
+                <PinOff className="h-3.5 w-3.5 shrink-0 text-accent" />
+              ) : (
+                <Pin className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <span className="truncate">
+                {isPinned ? tr('取消置顶') : tr('置顶到顶部焦点区')}
+              </span>
+            </button>
+            {hasManageActions && <div className="my-1 h-px bg-[var(--border-hairline)]" />}
+            {isSelected && onEditNode && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setNodeContextMenu(null);
+                  onEditNode(node.id);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+              >
+                <Pencil className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{tr('编辑节点 {0}', displayName)}</span>
+              </button>
+            )}
+            {isSelected && onArchiveNode && node.agent !== null && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setNodeContextMenu(null);
+                  onArchiveNode(node.id);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+              >
+                <Archive className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{tr('归档会话 {0}', displayName)}</span>
+              </button>
+            )}
+            {isSelected && onDeleteNode && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setNodeContextMenu(null);
+                  onDeleteNode(node.id);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-rose-600 dark:text-rose-400 hover:bg-rose-500/12 transition-colors cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                <span className="truncate">{tr('删除节点 {0}', displayName)}</span>
+              </button>
+            )}
+          </div>
+        );
+      })()}
+
+      {/* Last 24 Hours Activity Rollup */}
       <Activity24hWidget
         missions={missions}
         activeMissionId={activeMissionId}

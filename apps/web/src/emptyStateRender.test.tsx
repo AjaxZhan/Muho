@@ -2436,16 +2436,15 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
     expect(zoomedHtml).toContain('还原');
   });
 
-  test('Smart LeftRail renders focus dock, compact Frost tabs, compact 24h bar, cold-node folding, and Classic/Smart toggle safely across empty and multi-mission states', () => {
+  test('Smart LeftRail defaults to focused accordion, compact Frost tabs, clean hover actions, cold-node folding, and split guidance across empty and multi-mission states', () => {
     const noop = () => {};
     const now = Date.now();
     const oldTs = now - 3 * 24 * 60 * 60 * 1000;
 
-    // 0-Mission smart rail renders cleanly without crashing
+    // 0-Mission rail renders cleanly without crashing and without Classic/Smart switcher
     const emptySmartHtml = renderToStaticMarkup(
       <LeftRail
         theme="frost-light"
-        navMode="smart"
         missions={[]}
         activeMissionId=""
         activeView="console"
@@ -2465,15 +2464,14 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
         onOpenRecentSwitcher={noop}
       />,
     );
-    expect(emptySmartHtml).toContain('data-rail-mode="smart"');
+    expect(emptySmartHtml).toContain('smart-rail');
+    expect(emptySmartHtml).not.toContain('rail-mode-switch');
     expect(emptySmartHtml).not.toContain('data-compact-activity');
     expect(emptySmartHtml).toContain('过去 24 小时');
     expect(emptySmartHtml).toContain('data-rail-recent');
-    expect(emptySmartHtml).toContain('智能');
-    expect(emptySmartHtml).toContain('经典');
     expect(emptySmartHtml).not.toContain('data-smart-focus-dock');
 
-    // Multi-mission smart rail: focuses active mission, surfaces cross-mission blocked/working in focus dock, folds >24h cold idle nodes
+    // Multi-mission rail: focuses active mission, keeps node row hover clean (Pin + More, no inline split icon), folds >24h cold idle nodes
     const primaryNodes: MuhoNode[] = [
       { ...makeMinimalNode('active-worker', null), status: 'working', lastActiveAt: now - 60_000 },
       { ...makeMinimalNode('fresh-idle', null), status: 'idle', lastActiveAt: now - 30 * 60_000 },
@@ -2521,7 +2519,6 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
     const smartHtml = renderToStaticMarkup(
       <LeftRail
         theme="frost-light"
-        navMode="smart"
         missions={[m1, m2]}
         activeMissionId="m-primary"
         activeView="console"
@@ -2535,6 +2532,9 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
         onSelectMachines={noop}
         onSelectMission={noop}
         onSelectNode={noop}
+        onOpenNodeInSplit={noop}
+        onEditNode={noop}
+        onDeleteNode={noop}
         onOpenSettings={noop}
         onOpenWizard={noop}
         onOpenCommandPalette={noop}
@@ -2547,6 +2547,9 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
     expect(smartHtml).not.toContain('>95<');
     expect(smartHtml).not.toContain('>100<');
     expect(smartHtml).toContain('>7<');
+    // Node rows omit cluttered inline Split/Edit/Delete buttons in favor of Pin + ⋯ context menu
+    expect(smartHtml).toContain('data-node-more');
+    expect(smartHtml).not.toContain('在右侧分屏打开 active-worker');
     // No auto-floating "活跃与受阻" pill block; full 24h widget stays intact
     expect(smartHtml).not.toContain('>活跃与受阻<');
     expect(smartHtml).not.toContain('data-smart-focus-dock');
@@ -2556,37 +2559,12 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
     expect(smartHtml).toContain('data-cold-fold-toggle');
     expect(smartHtml).toContain('休眠 · 4 个');
     expect(smartHtml).not.toContain('data-node-id="cold-1"');
-    // Secondary mission is collapsed in smart accordion mode (its idle node isn't expanded inline)
+    // Secondary mission is collapsed in accordion mode (its idle node isn't expanded inline)
     expect(smartHtml).not.toContain('data-node-id="remote-idle"');
 
-    // Classic mode preserves original layout without compact tabs or focus dock
-    const classicHtml = renderToStaticMarkup(
-      <LeftRail
-        theme="frost-light"
-        navMode="classic"
-        missions={[m1, m2]}
-        activeMissionId="m-primary"
-        activeView="console"
-        activeTab="topology"
-        activePane="active-worker"
-        collapsed={false}
-        onToggleCollapse={noop}
-        onChangeTab={noop}
-        onSelectOverview={noop}
-        onSelectOperator={noop}
-        onSelectMachines={noop}
-        onSelectMission={noop}
-        onSelectNode={noop}
-        onOpenSettings={noop}
-        onOpenWizard={noop}
-        onOpenCommandPalette={noop}
-      />,
-    );
-    expect(classicHtml).toContain('data-rail-mode="classic"');
-    expect(classicHtml).not.toContain('mission-navigation-compact');
-    expect(classicHtml).not.toContain('data-smart-focus-dock');
-    expect(classicHtml).not.toContain('data-compact-activity');
-    expect(classicHtml).toContain('data-node-id="cold-1"');
+    // Onboarding & Tips include split-screen discoverability
+    expect(ONBOARDING_STEPS.find((s) => s.id === 'nodes')?.tip).toContain('分屏');
+    expect(workbenchTips().some((t) => t.id === 'split')).toBe(true);
 
     // Compact Activity24hWidget renders cleanly
     const compactActivityHtml = renderToStaticMarkup(

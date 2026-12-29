@@ -17,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { isTauriDesktop } from '../utils/desktopBridge';
+import { isMacPlatform } from '../utils/terminalLinks';
 import { ConsoleTab } from '../types/muho';
 
 export const ONBOARDING_STORAGE_KEY = 'muho:onboarding:v1:completed';
@@ -67,7 +68,14 @@ export const ONBOARDING_STEPS: readonly OnboardingStepSpec[] = [
     get title() { return tr('节点树：Agent 节点与纯终端'); },
     get badge() { return tr('核心概念 3/9'); },
     get description() { return tr('展开 Mission 可以看到它的节点树。每个节点对应本机或远端机器上的一个独立终端：既可以是 Claude / Codex 等 Agent 节点，也可以是跑训练脚本、看日志的纯终端节点。'); },
-    get tip() { return tr('树形父子关系定义了清晰的分工结构与默认向上汇报路径。'); },
+    get tip() {
+      const mac = isMacPlatform();
+      return tr(
+        '树形父子关系定义了清晰的分工结构与默认向上汇报路径。按住 {0} 点击节点、右键节点或在终端按 {1}，可并排分屏同时对照多个 Agent。',
+        mac ? '⌥' : 'Alt',
+        mac ? '⌘D' : 'Ctrl+Alt+\\',
+      );
+    },
     placement: 'right',
     tab: 'topology',
     icon: <Cpu className="h-4 w-4 text-accent" />,

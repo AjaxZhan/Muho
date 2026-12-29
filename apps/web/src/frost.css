@@ -1181,16 +1181,6 @@
   color: var(--text-muted);
 }
 
-.frost-navigation .rail-mode-switch {
-  background: var(--frost-search);
-  border-color: var(--glass-line);
-}
-.frost-navigation .rail-mode-switch button[aria-pressed="true"] {
-  background: var(--glass-selected);
-  color: var(--text-primary);
-  box-shadow: none;
-}
-
 .frost-navigation.smart-rail [data-mission-row] {
   display: flex;
   align-items: center;
