@@ -69,6 +69,8 @@ export interface CodeEditorProps {
   onSave?: () => void;
   /** Fires when cursor position or selection changes. */
   onCursorChange?: (cursor: CodeEditorCursor) => void;
+  /** Fires when IME composition starts or ends (prevents auto-save mid-composition). */
+  onComposingChange?: (composing: boolean) => void;
 }
 
 const setSpotlightLineEffect = StateEffect.define<number | null>();
@@ -261,6 +263,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   onChange,
   onSave,
   onCursorChange,
+  onComposingChange,
 }) => {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -268,9 +271,11 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSave);
   const onCursorChangeRef = useRef(onCursorChange);
+  const onComposingChangeRef = useRef(onComposingChange);
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
   onCursorChangeRef.current = onCursorChange;
+  onComposingChangeRef.current = onComposingChange;
 
   const compartmentsRef = useRef<{
     language: Compartment;
@@ -365,6 +370,16 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           ...searchKeymap,
         ]),
         updateListener,
+        EditorView.domEventHandlers({
+          compositionstart: () => {
+            onComposingChangeRef.current?.(true);
+            return false;
+          },
+          compositionend: () => {
+            onComposingChangeRef.current?.(false);
+            return false;
+          },
+        }),
       ],
     });
 

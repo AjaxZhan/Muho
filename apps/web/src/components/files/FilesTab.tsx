@@ -241,6 +241,19 @@ const MAX_DIR_CACHE_ENTRIES = 200;
 const DIR_STALE_MS = 10_000;
 const MAX_FILE_CACHE_ENTRIES = 32;
 const FILE_REVALIDATE_MS = 2_000;
+const AUTO_SAVE_STORAGE_KEY = 'muho_files_autosave_v1';
+const AUTO_SAVE_DELAY_MS = 900;
+
+function readAutoSavePreference(): boolean {
+  if (typeof window === 'undefined') return true;
+  try {
+    const raw = window.localStorage.getItem(AUTO_SAVE_STORAGE_KEY);
+    if (raw === '0' || raw === 'false') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
 
 function defaultScopeForMission(mission: Mission, selectedNodeId: string): MissionFileScope {
   if (selectedNodeId && mission.nodes.some((n) => n.id === selectedNodeId)) {
@@ -606,6 +619,8 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   const [fileError, setFileError] = useState<{ kind: string; message: string } | null>(null);
   const [fileData, setFileData] = useState<MissionFileReadResponse | null>(null);
   const [draftContent, setDraftContent] = useState<string | null>(null);
+  const [autoSave, setAutoSave] = useState<boolean>(readAutoSavePreference);
+  const [isComposing, setIsComposing] = useState(false);
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved'>('idle');
   const [saveError, setSaveError] = useState<{
     kind: string;
@@ -620,8 +635,15 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     selectionLength: 0,
   });
   const savedTimerRef = useRef<number | null>(null);
+  const autoSaveTimerRef = useRef<number | null>(null);
   const saveControllerRef = useRef<AbortController | null>(null);
   const isDirtyRef = useRef(false);
+  const autoSaveRef = useRef(autoSave);
+  autoSaveRef.current = autoSave;
+  const saveErrorRef = useRef(saveError);
+  saveErrorRef.current = saveError;
+  const runWithDirtyGuardRef = useRef<(action: () => void) => void>((action) => action());
+  const flushSaveOnBlurRef = useRef<() => void>(() => {});
   // The Markdown text and its dependencies can change independently. A new
   // read owns fresh images even when the text and file metadata are identical.
   const markdownImages = useMemo(
@@ -828,6 +850,10 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       if (savedTimerRef.current !== null) {
         window.clearTimeout(savedTimerRef.current);
         savedTimerRef.current = null;
+      }
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
       }
       saveControllerRef.current?.abort();
     };
@@ -1577,7 +1603,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       return;
     }
     if (isDirtyRef.current) {
-      setPendingDirtyAction(() => () => resetScopeSelection(nextScope, nextMode));
+      runWithDirtyGuardRef.current(() => resetScopeSelection(nextScope, nextMode));
       return;
     }
     resetScopeSelection(nextScope, nextMode);
@@ -1650,18 +1676,21 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       }
     };
     if (!options?.skipActiveIfDirty && isDirtyRef.current) {
-      setPendingDirtyAction(() => doRefresh);
+      runWithDirtyGuardRef.current(doRefresh);
       return;
     }
     doRefresh();
   };
 
-  // App keeps Files mounted while another tab is visible. Refresh on return,
-  // without polling the remote machine, overriding a new terminal jump, or wiping unsaved edits.
+  // App keeps Files mounted while another tab is visible. Flush pending auto-save on leave,
+  // and refresh on return without polling the remote machine or wiping unsaved edits.
   const hiddenTab = useRef<{ missionId: string; since: number } | null>(null);
   useEffect(() => {
     const previous = hiddenTab.current;
     hiddenTab.current = active ? null : { missionId: mission.id, since: Date.now() };
+    if (!active && previous === null) {
+      flushSaveOnBlurRef.current();
+    }
     if (
       active && liveMode && !jumpTarget &&
       previous?.missionId === mission.id &&
@@ -1703,7 +1732,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
         }
       };
       if (isDirtyRef.current) {
-        setPendingDirtyAction(() => go);
+        runWithDirtyGuardRef.current(go);
         return;
       }
       go();
@@ -1715,7 +1744,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     (absPath: string, anchor?: string) => {
       const go = () => void openFile(scope, '', { externalPath: absPath, anchor });
       if (isDirtyRef.current) {
-        setPendingDirtyAction(() => go);
+        runWithDirtyGuardRef.current(go);
         return;
       }
       go();
@@ -1946,7 +1975,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                       return;
                     }
                     if (isDirtyRef.current) {
-                      setPendingDirtyAction(() => openTarget);
+                      runWithDirtyGuardRef.current(openTarget);
                       return;
                     }
                     openTarget();
@@ -2177,7 +2206,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
           fetchedAt: Date.now(),
         });
         setFileData(updatedFile);
-        setDraftContent(null);
+        setDraftContent((cur) => (cur === contentToSave ? null : cur));
         setSaveError(null);
         setSaveState('saved');
 
@@ -2219,6 +2248,82 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       setCachedFileEntry,
     ],
   );
+
+  const handleToggleAutoSave = useCallback(() => {
+    setAutoSave((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(AUTO_SAVE_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // Ignore storage errors in private browsing
+      }
+      return next;
+    });
+  }, []);
+
+  runWithDirtyGuardRef.current = (action: () => void) => {
+    if (!isDirtyRef.current) {
+      action();
+      return;
+    }
+    if (autoSaveRef.current && !saveErrorRef.current) {
+      void handleSaveFile().then((ok) => {
+        if (ok) {
+          action();
+        } else {
+          setPendingDirtyAction(() => action);
+        }
+      });
+      return;
+    }
+    setPendingDirtyAction(() => action);
+  };
+
+  flushSaveOnBlurRef.current = () => {
+    if (autoSaveRef.current && isDirtyRef.current && !saveErrorRef.current && !isComposing) {
+      void handleSaveFile();
+    }
+  };
+
+  // Debounced auto-save when enabled: waits for a brief typing pause, respects IME composition,
+  // and pauses automatically on conflict or write error so external edits are never clobbered.
+  useEffect(() => {
+    if (autoSaveTimerRef.current !== null) {
+      window.clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    if (
+      !autoSave ||
+      !isDirty ||
+      !canEditActiveFile ||
+      isComposing ||
+      saveState === 'saving' ||
+      saveError !== null ||
+      pendingDirtyAction !== null
+    ) {
+      return;
+    }
+    autoSaveTimerRef.current = window.setTimeout(() => {
+      autoSaveTimerRef.current = null;
+      void handleSaveFile();
+    }, AUTO_SAVE_DELAY_MS);
+    return () => {
+      if (autoSaveTimerRef.current !== null) {
+        window.clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+      }
+    };
+  }, [
+    autoSave,
+    isDirty,
+    draftContent,
+    canEditActiveFile,
+    isComposing,
+    saveState,
+    saveError,
+    pendingDirtyAction,
+    handleSaveFile,
+  ]);
 
   // Intercept Cmd/Ctrl+S while FilesTab is active so saving works seamlessly even from Markdown preview or toolbar
   useEffect(() => {
@@ -3714,8 +3819,8 @@ export const FilesTab: React.FC<FilesTabProps> = ({
               </>
             ) : (
               <>
-                {/* Contextual Save / Discard actions — only appear when edited or just saved */}
-                {isDirty && (
+                {/* Contextual Save / Discard actions: calm in auto-save mode, explicit in manual mode or on error */}
+                {isDirty && (!autoSave || saveError !== null) && (
                   <>
                     <button
                       type="button"
@@ -3742,6 +3847,13 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                       <span>{saveState === 'saving' ? tr('保存中…') : tr('保存')}</span>
                     </button>
                   </>
+                )}
+
+                {isDirty && autoSave && saveError === null && saveState === 'saving' && (
+                  <span className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-elevated/70 px-2 text-[11px] text-secondary">
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                    <span className="hidden @[480px]/files:inline">{tr('保存中…')}</span>
+                  </span>
                 )}
 
                 {!isDirty && saveState === 'saved' && (
@@ -4605,6 +4717,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   onChange={canEditActiveFile ? handleDraftChange : undefined}
                   onSave={canEditActiveFile ? () => void handleSaveFile() : undefined}
                   onCursorChange={setEditorCursor}
+                  onComposingChange={setIsComposing}
                 />
               </div>
               {isCodeEditorVisible && (
@@ -4619,21 +4732,48 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     </span>
                     <span className="hidden @[480px]/files:inline">UTF-8</span>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
+                  <div className="flex items-center gap-2.5 shrink-0">
                     {!canEditActiveFile ? (
                       <span className="text-muted">{tr('只读')}</span>
-                    ) : isDirty ? (
-                      <span className="text-amber-600 dark:text-amber-400">
-                        {tr('未保存 · ⌘S 保存')}
-                      </span>
-                    ) : saveState === 'saved' ? (
-                      <span className="text-emerald-600 dark:text-emerald-400">
-                        {tr('已保存到磁盘')}
-                      </span>
                     ) : (
-                      <span className="hidden @[460px]/files:inline text-muted/80">
-                        {tr('可直接编辑 · ⌘F 查找 · ⌘S 保存')}
-                      </span>
+                      <>
+                        {saveState === 'saving' ? (
+                          <span className="text-secondary">{tr('正在自动保存…')}</span>
+                        ) : isDirty ? (
+                          <span className="text-amber-600 dark:text-amber-400">
+                            {autoSave ? tr('等待自动保存…') : tr('未保存 · ⌘S 保存')}
+                          </span>
+                        ) : saveState === 'saved' ? (
+                          <span className="text-emerald-600 dark:text-emerald-400">
+                            {tr('已保存到磁盘')}
+                          </span>
+                        ) : (
+                          <span className="hidden @[540px]/files:inline text-muted/80">
+                            {tr('⌘F 查找 · ⌘S 保存')}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          onClick={handleToggleAutoSave}
+                          title={
+                            autoSave
+                              ? tr('自动保存已开启（停止输入片刻自动落盘，点击切换为手动保存）')
+                              : tr('手动保存模式（按 ⌘S 保存，点击开启自动保存）')
+                          }
+                          className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] transition-colors cursor-pointer ${
+                            autoSave
+                              ? 'text-secondary hover:bg-elevated hover:text-primary'
+                              : 'text-muted hover:bg-elevated hover:text-primary'
+                          }`}
+                        >
+                          <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                              autoSave ? 'bg-emerald-500' : 'bg-muted/50'
+                            }`}
+                          />
+                          <span>{autoSave ? tr('自动保存') : tr('手动保存')}</span>
+                        </button>
+                      </>
                     )}
                   </div>
                 </div>
