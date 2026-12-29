@@ -162,6 +162,12 @@ export interface XtermCanvasHandle {
   focus: (options?: { scrollToBottom?: boolean }) => void;
 }
 
+export interface PtyPresentationState {
+  ready: boolean;
+  attachedTerminal: string | null;
+  atBottom: boolean;
+}
+
 interface XtermCanvasProps {
   missionId?: string;
   node: MuhoNode;
@@ -175,6 +181,10 @@ interface XtermCanvasProps {
   liveWsUrl?: string;
   onModeSync?: (observe: boolean) => void;
   onWsStatusChange?: (status: 'idle' | 'connecting' | 'connected' | 'closed' | 'error') => void;
+  /** Reports exact attached terminal address, initial render readiness, and viewport scroll position. */
+  onPtyPresentationChange?: (state: PtyPresentationState) => void;
+  /** Fired on genuine user keyboard/paste/IME input (excluding terminal focus/query replies). */
+  onUserInteraction?: () => void;
   onBlockedInput?: () => void;
   onSubmitInput: (text: string) => void;
   onInterrupt?: () => void;
@@ -631,6 +641,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
   liveWsUrl,
   onModeSync,
   onWsStatusChange,
+  onPtyPresentationChange,
+  onUserInteraction,
   onBlockedInput,
   onSubmitInput,
   onInterrupt,
@@ -705,6 +717,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     onOpenPathInFiles,
     onModeSync,
     onWsStatusChange,
+    onPtyPresentationChange,
+    onUserInteraction,
     onBlockedInput,
     onSubmitInput,
     onInterrupt,
@@ -728,6 +742,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     onOpenPathInFiles,
     onModeSync,
     onWsStatusChange,
+    onPtyPresentationChange,
+    onUserInteraction,
     onBlockedInput,
     onSubmitInput,
     onInterrupt,
@@ -2343,6 +2359,9 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     const dataDisposable = term.onData((data) => {
       const fromUser = userInput;
       userInput = false;
+      if (fromUser && !data.startsWith('\x1b[<')) {
+        latestRef.current.onUserInteraction?.();
+      }
       if (serverObserveRef.current && latestRef.current.liveMode) {
         // xterm also flags SGR mouse motion, clicks and wheel reports as user input.
         if (!fromUser || data.startsWith('\x1b[<')) return;
@@ -2530,6 +2549,48 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     let revokedBy4001 = false;
     const MAX_RECONNECT_ATTEMPTS = 8;
     const kittySplitter = new KittyApcStreamSplitter();
+    let attachSeq = 0;
+    let attachedTerminal: string | null = null;
+    let ptyReady = false;
+    let emptyBufferReadyTimer: number | null = null;
+
+    const isAtBottom = (): boolean => {
+      const buf = term.buffer?.active;
+      if (!buf) return true;
+      return buf.viewportY >= Math.max(0, buf.baseY - 2);
+    };
+
+    const clearEmptyBufferReadyTimer = () => {
+      if (emptyBufferReadyTimer !== null) {
+        window.clearTimeout(emptyBufferReadyTimer);
+        emptyBufferReadyTimer = null;
+      }
+    };
+
+    const emitPresentation = (ready: boolean, terminalAddr: string | null) => {
+      ptyReady = ready;
+      attachedTerminal = terminalAddr;
+      latestRef.current.onPtyPresentationChange?.({
+        ready,
+        attachedTerminal: terminalAddr,
+        atBottom: isAtBottom(),
+      });
+    };
+
+    const resetPresentation = () => {
+      attachSeq += 1;
+      clearEmptyBufferReadyTimer();
+      emitPresentation(false, null);
+    };
+
+    const scrollDisposable = term.onScroll(() => {
+      if (disposed || !ptyReady) return;
+      latestRef.current.onPtyPresentationChange?.({
+        ready: ptyReady,
+        attachedTerminal,
+        atBottom: isAtBottom(),
+      });
+    });
 
     const clearPrefixFlushTimer = () => {
       if (prefixFlushTimer !== null) {
@@ -2572,6 +2633,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         kittyGfxRef.current?.reset();
         kittyStateRef.current = { depth: 0, flags: 0 };
       }
+      resetPresentation();
       latestRef.current.onWsStatusChange?.('connecting');
 
       const ws = new WebSocket(fullUrl);
@@ -2594,8 +2656,12 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           clearPrefixFlushTimer();
           const segments = kittySplitter.push(new Uint8Array(ev.data));
           const kittyGfx = kittyGfxRef.current;
+          const seqAtWrite = attachSeq;
+          const termAddrAtWrite = attachedTerminal;
+          let wroteData = false;
           for (const seg of segments) {
             if (seg.type === 'data') {
+              wroteData = true;
               term.write(seg.bytes);
             } else if (kittyGfx) {
               // Answer `a=q` capability queries immediately so hc's image answer window never expires;
@@ -2607,6 +2673,13 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
                 });
               }
             }
+          }
+          if (wroteData && !ptyReady && termAddrAtWrite) {
+            clearEmptyBufferReadyTimer();
+            term.write('', () => {
+              if (disposed || seqAtWrite !== attachSeq || ptyReady) return;
+              emitPresentation(true, termAddrAtWrite);
+            });
           }
           if (kittySplitter.hasPendingPrefix()) {
             prefixFlushTimer = window.setTimeout(() => {
@@ -2621,6 +2694,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           try {
             const msg = JSON.parse(ev.data) as {
               type?: string;
+              terminal?: string;
               observe?: boolean;
               cols?: number;
               rows?: number;
@@ -2633,6 +2707,19 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
               clearPrefixFlushTimer();
               kittyGfxRef.current?.reset();
               kittyStateRef.current = { depth: 0, flags: 0 };
+              const nextTerminalAddr =
+                typeof msg.terminal === 'string' && msg.terminal.trim() ? msg.terminal.trim() : null;
+              attachSeq += 1;
+              const seqForAttach = attachSeq;
+              clearEmptyBufferReadyTimer();
+              emitPresentation(false, nextTerminalAddr);
+              if (nextTerminalAddr) {
+                emptyBufferReadyTimer = window.setTimeout(() => {
+                  emptyBufferReadyTimer = null;
+                  if (disposed || seqForAttach !== attachSeq || ptyReady) return;
+                  emitPresentation(true, nextTerminalAddr);
+                }, 350);
+              }
               if (typeof msg.observe === 'boolean') {
                 serverObserveRef.current = msg.observe;
                 latestRef.current.onModeSync?.(msg.observe);
@@ -2656,11 +2743,13 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
             } else if (msg.type === 'closed') {
               uploadRef.current?.abort();
               intentionalPtyClosed = true;
+              resetPresentation();
               term.writeln(tr('\r\n{0}[hc PTY 流已关闭: {1}]{2}', DIM, msg.reason ?? 'closed', RST));
               latestRef.current.onWsStatusChange?.('closed');
             } else if (msg.type === 'error') {
               uploadRef.current?.abort();
               intentionalPtyClosed = true;
+              resetPresentation();
               term.writeln(tr('\r\n{0}[PTY 错误] {1}{2}', RED, msg.message ?? 'unknown', RST));
               latestRef.current.onWsStatusChange?.('error');
             }
@@ -2672,6 +2761,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
 
       ws.onerror = () => {
         if (disposed || currentWs !== ws) return;
+        resetPresentation();
         latestRef.current.onWsStatusChange?.('error');
       };
 
@@ -2681,6 +2771,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
           wsRef.current = null;
         }
         if (disposed || currentWs !== ws) return;
+        resetPresentation();
         // ADR-0010 D3 §2: 4001 = client token revoked -> halt auto-reconnect and prompt user
         if (ev.code === 4001) {
           revokedBy4001 = true;
@@ -2741,6 +2832,8 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
 
     return () => {
       disposed = true;
+      resetPresentation();
+      scrollDisposable.dispose();
       window.removeEventListener(DAEMON_RECONNECTED_EVENT, onDaemonReconnected);
       clearReconnectTimer();
       clearPrefixFlushTimer();

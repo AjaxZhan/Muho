@@ -80,6 +80,10 @@ export const nodes = sqliteTable(
     permissionsJson: text('permissions_json'),
     /** Monotonic token generation counter rotated on archive/delete to revoke old MUHO_NODE_TOKENs. */
     tokenGeneration: integer('token_generation').notNull().default(1),
+    /** Globally unique ID minted on each real live completion (`done`); cleared on real live `working` or new execution. */
+    completionId: text('completion_id'),
+    /** Completion ID acknowledged by a human Operator/UI client. */
+    seenCompletionId: text('seen_completion_id'),
   },
   (table) => [uniqueIndex('nodes_mission_id_idx').on(table.missionId, table.id)],
 );

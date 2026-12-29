@@ -2922,6 +2922,7 @@ export const english = {
   '常在「{0}」与「{1}」间对照？按住 {2} 点击节点，或按 {3} 即可并排分屏': 'Switching often between "{0}" and "{1}"? Hold {2} and click a node, or press {3} to split side by side',
   '立即分屏': 'Split now',
   '树形父子关系定义了清晰的分工结构与默认向上汇报路径。按住 {0} 点击节点、右键节点或在终端按 {1}，可并排分屏同时对照多个 Agent。': 'Parent-child links define clear delegation and reporting paths. Hold {0} and click a node, right-click it, or press {1} in a terminal to view multiple Agents side by side.',
+  '本轮结束 · 已查看': 'Turn complete · Viewed',
 
   // UpdateNoticeCard (lightweight corner update prompt)
   'Muho v{0} 已就绪': 'Muho v{0} is ready',

@@ -1,7 +1,7 @@
 import { tr } from '../../i18n';
 import { useMemo, useState, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
-import { nodeDisplayName, type MuhoNode } from '../../types/muho';
+import { getNodeDisplayStatus, nodeDisplayName, type MuhoNode } from '../../types/muho';
 import { shortHost } from '../StatusBadge';
 import { needsAttention, NodeState, nodeTitle, stateFill } from './TopologyView';
 import type { NodeGroup } from './forest';
@@ -146,7 +146,7 @@ function Group({
             <span className="truncate text-[13px] font-medium text-primary">
               {nodeDisplayName(hovered)}
             </span>
-            <NodeState status={hovered.status} />
+            <NodeState status={getNodeDisplayStatus(hovered)} />
           </div>
           <div className="mt-1 truncate text-secondary">
             {hovered.agent?.client ?? tr('终端')} · {shortHost(hovered.hc.machine)}

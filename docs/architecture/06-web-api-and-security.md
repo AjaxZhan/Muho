@@ -116,3 +116,10 @@ Windows Desktop 在 `GET /api/ui/system/update/status` 的 `ready_to_restart` �
 - `GET /api/ui/superagent/tasks` 返回 `{tasks}`。每项包含 missionId、cardId、roundId、originEntryIds、goal、acceptance、targetNode、reason、status、pending 和 missing，以及可用的 receipt、messageId、targetTurn、turn、conclusion 和 evidence。保留所有进行中任务与最近 30 项终态，存在未决引用时也显示旧任务。工作台可打开卡片、终端、引用续办和撤回待发消息。
 - `POST /api/ui/superagent/tasks/{route,verify,progress,context,cancel}` 使用 [CLI 任务参数](07-cli-spec.md) 中的 JSON。经过 Operator 身份验证后，前四种操作需要 Router 标识。Router 不能通过 messages 模拟用户输入。无权限返回 403，同键冲突、过期委派、遗漏要求或约定文件缺失返回 409。cancel 和既有 message cancel 都只撤回尚未投递的指令。
 - `POST /api/agent/kanban/return` 接受 `{id,claimId,reason}`。Server 按 Node 身份、会话和已送达认领验证退回。
+
+## 6. 全 Harness 节点 `done` 已读变灰契约
+- Mission 快照返回顶层 `daemon_instance_id` 以及每节点只读字段 `completion_id`、`seen_completion_id`、`completion_pending`、`status_version` 与 `last_turn`。`GET` 保持严格只读；若绑定地址不一致、查询回退或 `completion_id` 尚未落盘，快照返回 `completion_pending: true` 与 `completion_id: null` 暂停前端自动确认并调度合并补查。
+- `POST /api/ui/missions/:id/nodes/:nid/seen`（同义注册于 `/api/missions/:id/nodes/:nid/seen`）仅允许人类 Operator/UI 调用（拒绝 Node 与 SuperAgent Router 令牌返回 `403`）。请求体必填 `{ completionId }`（1–128 位可打印非空字符，非法返回 `400`），后端执行单条原子条件 `UPDATE ... WHERE mission_id=? AND id=? AND completion_id=? AND (seen_completion_id IS NULL OR seen_completion_id != ?)`：
+  - 命中更新时向 Mission WS 广播 `node.seen`，并仅向 `system` WS 频道广播 `mission.node_seen` 实现跨 Mission 多端同步；
+  - 重复确认返回 `200 { ok: true, alreadySeen: true }`（零广播）；过期/跨代 ID 返回 `200 { ok: false, stale: true }`（零广播）；节点不存在返回 `404`。
+- 全部 3 处 `node.status` WS 广播携带 `hcAddress`、`completionId`、`seenCompletionId`、`statusVersion`、`daemonInstanceId`。前端保留业务 `node.status` 不变，统一通过 `getNodeDisplayStatus(node)` 将已读 `done` 渲染为灰色 `idle`，仅在前台聚焦、可见聚焦窗格且 PTY 已附着匹配终端地址并渲染可读内容后自动确认（切入 400ms / 前台看跑完 1500ms / 真实输入或主动切离立即确认）。

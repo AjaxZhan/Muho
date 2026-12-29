@@ -1,7 +1,7 @@
 import { tr } from '../../i18n';
 import { useMemo, useState } from 'react';
 import { ArrowLeft, Boxes, Crosshair, Layers, Maximize2, Search, Server, X } from 'lucide-react';
-import { nodeDisplayName, type NodeStatus } from '../../types/muho';
+import { getNodeDisplayStatus, nodeDisplayName, type NodeStatus } from '../../types/muho';
 import { NodeAppIcon } from '../NodeAppIcon';
 import { swarmGroups } from './forest';
 import { SwarmList } from './SwarmList';
@@ -94,7 +94,7 @@ export function SwarmView({
     >
       <NodeAppIcon node={center} className="size-5" />
       <span className="truncate">{nodeDisplayName(center)}</span>
-      <NodeState status={center.status} />
+      <NodeState status={getNodeDisplayStatus(center)} />
     </button>
   );
   const filterName = filter === 'alerts' ? tr('异常') : filter && statusLabels[filter];

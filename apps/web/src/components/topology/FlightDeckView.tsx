@@ -1,7 +1,7 @@
 import { tr, getLocale } from '../../i18n';
 import { useMemo, useState } from 'react';
 import { ArrowUpRight, GitFork, Grid2X2, Layers, Server } from 'lucide-react';
-import { type MuhoNode, nodeDisplayName } from '../../types/muho';
+import { getNodeDisplayStatus, type MuhoNode, nodeDisplayName } from '../../types/muho';
 import { shortHost, STATUS_DOT_META, StatusDot } from '../StatusBadge';
 import { groupBranches } from './forest';
 import {
@@ -136,7 +136,7 @@ export function FlightDeckView({
                       className={`relative flex size-9 cursor-pointer items-center justify-center rounded-md border ${border}`}
                     >
                       <span className={`absolute inset-0 rounded-[5px] opacity-15 ${meta.color}`} />
-                      <StatusDot status={node.status} />
+                      <StatusDot status={getNodeDisplayStatus(node)} />
                     </button>
                   );
                 }
@@ -156,7 +156,7 @@ export function FlightDeckView({
                           {node.agent?.client ?? tr('终端')} · {shortHost(node.hc.machine)}
                         </span>
                       </span>
-                      <NodeState status={node.status} />
+                      <NodeState status={getNodeDisplayStatus(node)} />
                     </span>
                     <span className="flex w-full items-center justify-between gap-2 text-[12px] text-secondary">
                       <span className="truncate">{description || node.hc.tag}</span>

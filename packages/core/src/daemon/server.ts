@@ -105,6 +105,13 @@ import {
   wrapArgvWithShellProfile,
 } from '../harnesses/index.ts';
 import { isAgyArtifactCandidate, projectAgyArtifactStatus } from '../harnesses/agy-artifact.ts';
+import {
+  type CompletionObservation,
+  isValidCompletionId,
+  newCompletionId,
+  reduceCompletionBatch,
+  reduceCompletionIntent,
+} from './completion-state.ts';
 import { discoverHarnessModels } from '../harnesses/model-discovery.ts';
 import { SessionMirrorService } from '../harnesses/session-mirror.ts';
 import { redactSecrets } from '../storage/redact.ts';
@@ -1061,6 +1068,15 @@ export class MuhoDaemon {
   private static readonly ACTIVITY_MAX_SPAN_CHUNK_MS = 5 * 60_000;
   /** Serializes hc event handling per terminal address so back-to-back events never race on state transitions. */
   private readonly hcEventLocks = new Map<string, Promise<void>>();
+  /** Unique process-instance identifier so frontend clients reset monotonic version state across Daemon restarts. */
+  readonly daemonInstanceId = newCompletionId('di');
+  /** Single process-wide monotonic counter for node runtime state commits (never reset on node recreate). */
+  private statusVersionSeq = 0;
+  private readonly nodeStatusVersions = new Map<string, number>();
+  /** Monotonic per-process ingress sequence to discard probes superseded by newer real status events. */
+  private hcIngressSeq = 0;
+  private readonly latestStatusIngressByAddr = new Map<string, number>();
+  private readonly pendingSnapshotProbes = new Set<string>();
   /** Cached git branch behind/ahead status per unique `(machine, cwd)` workspace. */
   private readonly gitStatusCache = new Map<string, GitWorkspaceSyncStatus>();
   private readonly gitFetchStates = new Map<string, GitFetchState>();
@@ -1438,6 +1454,36 @@ export class MuhoDaemon {
     }
   }
 
+  private bumpNodeStatusVersion(missionId: string, nodeId: string): number {
+    const next = ++this.statusVersionSeq;
+    this.nodeStatusVersions.set(`${missionId}:${nodeId}`, next);
+    return next;
+  }
+
+  private getNodeStatusVersion(missionId: string, nodeId: string): number {
+    return this.nodeStatusVersions.get(`${missionId}:${nodeId}`) ?? 0;
+  }
+
+  private broadcastSystemEvent(payload: Record<string, unknown>): void {
+    if (this.systemEventSockets.size === 0) return;
+    const text = JSON.stringify({ ts: Date.now(), ...payload });
+    for (const ws of this.systemEventSockets) {
+      try {
+        ws.send(text);
+      } catch {
+        // Ignore broken sockets
+      }
+    }
+  }
+
+  private scheduleCoalescedSnapshotProbe(addr: string): void {
+    if (!addr || this.pendingSnapshotProbes.has(addr)) return;
+    this.pendingSnapshotProbes.add(addr);
+    void this.handleHcEvent({ type: 'snapshot', terminal: addr }).finally(() => {
+      this.pendingSnapshotProbes.delete(addr);
+    });
+  }
+
   broadcastGlobalEvent(payload: Record<string, unknown>): void {
     const text = JSON.stringify({ ts: Date.now(), ...payload });
     for (const sockets of this.missionEventSockets.values()) {
@@ -1616,7 +1662,10 @@ export class MuhoDaemon {
       return ia - ib;
     });
     const nodes = nodeRows.map((n) => {
-      const live = (n.hcAddress ? liveByAddr.get(n.hcAddress) : undefined) ?? liveByNode.get(n.id);
+      const exactLive = n.hcAddress ? liveByAddr.get(n.hcAddress) : undefined;
+      const labelLive = liveByNode.get(n.id);
+      const live = exactLive ?? labelLive;
+      const addressMismatch = Boolean(n.hcAddress && !exactLive && labelLive);
       const parsedAgent = n.configJson ? JSON.parse(n.configJson) : null;
       const yamlNode = missionNodeById.get(n.id);
       const isAgentNode = Boolean(parsedAgent?.client ?? n.client);
@@ -1656,6 +1705,30 @@ export class MuhoDaemon {
         isMachineOffline || shellFallback || terminalFinished || (terminalMissing && n.hcAddress)
           ? null
           : (live?.status?.state ?? n.hcStatus ?? (live ? 'idle' : null));
+      // P0-A guard: only grant auto-ack eligibility when live observation matches the bound
+      // address, has an explicit live status (not a DB fallback), and already has a committed completionId.
+      const hasConsistentLiveDone = Boolean(
+        effectiveHcStatus === 'done' &&
+          live &&
+          live.state === 'live' &&
+          !shellFallback &&
+          !addressMismatch &&
+          live.status?.state === 'done' &&
+          n.completionId !== null,
+      );
+      const completionPending = effectiveHcStatus === 'done' && !hasConsistentLiveDone;
+      if (
+        completionPending &&
+        this.enableBackgroundLoops &&
+        live &&
+        live.state === 'live' &&
+        !shellFallback &&
+        !addressMismatch &&
+        live.status?.state === 'done' &&
+        n.completionId === null
+      ) {
+        this.scheduleCoalescedSnapshotProbe(live.address);
+      }
       const runningApp = detectNodeRunningApp({
         live,
         agentClient: parsedAgent?.client ?? n.client ?? null,
@@ -1714,6 +1787,10 @@ export class MuhoDaemon {
         hc_status_detail: shellFallback ? null : (live?.status ?? null),
         hc_live: live?.state === 'live' && !shellFallback,
         last_turn: live?.turn ?? n.lastTurn,
+        completion_id: completionPending ? null : (n.completionId ?? null),
+        seen_completion_id: n.seenCompletionId ?? null,
+        completion_pending: completionPending,
+        status_version: this.getNodeStatusVersion(missionId, n.id),
         queued_messages: queuedCountByNode.get(n.id) ?? 0,
         delivery_hold: n.deliveryHold,
         harness_version: nodeHarnessVersion,
@@ -1734,6 +1811,7 @@ export class MuhoDaemon {
     const recoveryConfig = this.recovery.getRecoveryConfig(missionId);
 
     return {
+      daemon_instance_id: this.daemonInstanceId,
       mission: {
         id: row.id,
         name: row.name,
@@ -2823,6 +2901,7 @@ export class MuhoDaemon {
       Boolean(nodeCfg.agent) &&
       effectiveSessionId !== null &&
       (effectiveSessionId !== nodeCfg.agent?.session_id || effectiveSessionId !== nodeRow.sessionId);
+    const isNewExecution = Boolean(options?.forceFresh || action === 'spawn');
     this.store.patchNodeRuntime(missionId, nodeId, {
       address: spawned.address,
       effectiveWorkspacePath: launch.cwd,
@@ -2838,7 +2917,9 @@ export class MuhoDaemon {
           ? { sessionId: effectiveSessionId }
           : {}),
       ...(!options?.forceFresh && action === 'spawn' ? { lastTurn: 0 } : {}),
+      ...(isNewExecution ? { completionIntent: { type: 'clear' } } : {}),
     });
+    this.bumpNodeStatusVersion(missionId, nodeId);
     this.intentionallyKilledAddresses.delete(spawned.address);
     this.terminalAddrToNode.set(spawned.address, { missionId, nodeId });
     this.recentNodeLaunchAt.set(`${missionId}:${nodeId}`, Date.now());
@@ -4331,7 +4412,8 @@ export class MuhoDaemon {
           (isMutation && p.endsWith('/superagent/config')) ||
           (isMutation && p.includes('/feishu')) ||
           (isMutation && p.endsWith('/system/restart')) ||
-          (isMutation && p.endsWith('/files/write'))
+          (isMutation && p.endsWith('/files/write')) ||
+          (isMutation && p.endsWith('/seen'))
         ) {
           return c.json(
             {
@@ -4435,8 +4517,10 @@ export class MuhoDaemon {
                 startedAt: this.runtimeInfo.startedAt,
                 version: build.version,
                 runtimeMode: this.runtimeMode,
+                instanceId: this.daemonInstanceId,
               }
             : null,
+          daemonInstanceId: this.daemonInstanceId,
           hc: hcStatus,
           machines,
           herdrSpaces,
@@ -7856,7 +7940,7 @@ export class MuhoDaemon {
             this.recovery.triggerRecovery(id, 'machine.reconnected');
           }
 
-          // Record local harness version for newly spawned nodes
+          // Record local harness version and reset completion state for newly spawned nodes
           for (const act of result.applied) {
             if (act.action === 'spawn') {
               const node = result.updatedNodes.find((n) => n.id === act.nodeId);
@@ -7867,11 +7951,11 @@ export class MuhoDaemon {
                         .getInstalledVersion(node.agent.client)
                         .catch(() => null)
                     : null;
-                if (spawnedHarnessVersion) {
-                  this.store.patchNodeRuntime(id, node.id, {
-                    harnessVersion: spawnedHarnessVersion,
-                  });
-                }
+                this.store.patchNodeRuntime(id, node.id, {
+                  ...(spawnedHarnessVersion ? { harnessVersion: spawnedHarnessVersion } : {}),
+                  completionIntent: { type: 'clear' },
+                });
+                this.bumpNodeStatusVersion(id, node.id);
               }
             }
           }
@@ -8355,14 +8439,22 @@ export class MuhoDaemon {
               node.hc.machine === 'local' && node.agent
                 ? await this.harnessUpdater.getInstalledVersion(node.agent.client).catch(() => null)
                 : null;
+            const adoptCompletionIntent = reduceCompletionIntent(null, {
+              kind: 'hc_live',
+              live: live.state === 'live',
+              shellFallback: false,
+              status: live.status?.state ?? null,
+            });
             this.store.patchNodeRuntime(id, node.id, {
               address: live.address,
               effectiveWorkspacePath: node.workspace.path,
               reconcileState: 'synced',
               hcStatus: live.status?.state ?? 'idle',
               lastTurn: live.turn,
+              completionIntent: adoptCompletionIntent,
               ...(adoptedHarnessVersion ? { harnessVersion: adoptedHarnessVersion } : {}),
             });
+            this.bumpNodeStatusVersion(id, node.id);
             this.terminalAddrToNode.set(live.address, { missionId: id, nodeId: node.id });
             if (node.agent) {
               const envPath = await this.stageAdoptedNodeEnv(id, node.id, node.hc.machine).catch(
@@ -8795,6 +8887,92 @@ export class MuhoDaemon {
         });
         this.broadcastMissionEvent(id, { type: 'node.removed', nodeId: nid });
         return c.json({ ok: true, removed: nid });
+      });
+
+      app.post(`${prefix}/missions/:id/nodes/:nid/seen`, async (c) => {
+        const authDetail = c.get('operatorAuth' as never) as { role?: string } | undefined;
+        if (authDetail?.role === 'superagent') {
+          return c.json(
+            {
+              error: {
+                kind: 'forbidden',
+                message: 'Only human Operator/UI clients may acknowledge node completions',
+              },
+            },
+            403,
+          );
+        }
+        const id = c.req.param('id');
+        const nid = c.req.param('nid');
+        const rawBody = await c.req.json().catch(() => null);
+        const body =
+          rawBody && typeof rawBody === 'object' && !Array.isArray(rawBody)
+            ? (rawBody as { completionId?: unknown; completion_id?: unknown })
+            : null;
+        const candidate = body?.completionId ?? body?.completion_id;
+        if (!isValidCompletionId(candidate)) {
+          return c.json(
+            {
+              error: {
+                kind: 'invalid_params',
+                message: 'completionId must be a non-empty printable string (1-128 chars)',
+              },
+            },
+            400,
+          );
+        }
+        const res = this.store.markNodeCompletionSeen(id, nid, candidate);
+        if (res.outcome === 'not_found') {
+          return c.json({ error: { kind: 'not_found', message: `Node "${nid}" not found` } }, 404);
+        }
+        const statusVersion = this.getNodeStatusVersion(id, nid);
+        if (res.outcome === 'updated') {
+          this.broadcastMissionEvent(id, {
+            type: 'node.seen',
+            nodeId: nid,
+            completionId: res.completionId,
+            seenCompletionId: res.seenCompletionId,
+            statusVersion,
+            daemonInstanceId: this.daemonInstanceId,
+          });
+          this.broadcastSystemEvent({
+            type: 'mission.node_seen',
+            missionId: id,
+            nodeId: nid,
+            completionId: res.completionId,
+            seenCompletionId: res.seenCompletionId,
+            statusVersion,
+            daemonInstanceId: this.daemonInstanceId,
+          });
+          return c.json({
+            ok: true,
+            updated: true,
+            completionId: res.completionId,
+            seenCompletionId: res.seenCompletionId,
+            statusVersion,
+            daemonInstanceId: this.daemonInstanceId,
+          });
+        }
+        if (res.outcome === 'already_seen') {
+          return c.json({
+            ok: true,
+            updated: false,
+            alreadySeen: true,
+            completionId: res.completionId,
+            seenCompletionId: res.seenCompletionId,
+            statusVersion,
+            daemonInstanceId: this.daemonInstanceId,
+          });
+        }
+        return c.json({
+          ok: false,
+          updated: false,
+          stale: true,
+          completionId: res.completionId,
+          seenCompletionId: res.seenCompletionId,
+          statusVersion,
+          daemonInstanceId: this.daemonInstanceId,
+        });
       });
 
       app.post(`${prefix}/missions/:id/nodes/:nid/ensure-alive`, async (c) => {
@@ -12427,6 +12605,42 @@ export class MuhoDaemon {
       void this.handleHcEvent({ type: 'snapshot', terminal: term.address });
       return;
     }
+    const addr = term.address;
+    const ingressSeq = ++this.hcIngressSeq;
+    const prevLock = this.hcEventLocks.get(addr);
+    if (!prevLock) {
+      if ((this.latestStatusIngressByAddr.get(addr) ?? 0) > ingressSeq) {
+        return;
+      }
+      this.applyTerminalSnapshotUnlocked(term);
+      return;
+    }
+    let release!: () => void;
+    const nextLock = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const tail = prevLock.then(() => nextLock);
+    this.hcEventLocks.set(addr, tail);
+    void prevLock
+      .then(() => {
+        if ((this.latestStatusIngressByAddr.get(addr) ?? 0) > ingressSeq) {
+          return;
+        }
+        this.applyTerminalSnapshotUnlocked(term);
+      })
+      .finally(() => {
+        release();
+        if (this.hcEventLocks.get(addr) === tail) {
+          this.hcEventLocks.delete(addr);
+        }
+      });
+  }
+
+  private applyTerminalSnapshotUnlocked(term: HcTerminal): void {
+    if (this.isAddressIntentionallyKilled(term.address)) {
+      this.terminalAddrToNode.delete(term.address);
+      return;
+    }
     const operatorId = term.labels['muho.operator_id'];
     if (operatorId) {
       const prevOp = this.store.getOperatorSession(operatorId);
@@ -12511,19 +12725,28 @@ export class MuhoDaemon {
         missionId, nodeId, reason: 'turn_completed', turn: term.turn, statusMsg: term.status?.msg,
       });
     }
+    const completionIntent = reduceCompletionIntent(prevNode.completionId ?? null, {
+      kind: 'hc_live',
+      live: term.state === 'live',
+      shellFallback,
+      status: nextHcStatus,
+    });
     if (
       prevNode.hcStatus === nextHcStatus &&
       prevNode.lastTurn === term.turn &&
-      prevNode.reconcileState === nextReconcile
+      prevNode.reconcileState === nextReconcile &&
+      completionIntent.type === 'keep'
     ) {
       return;
     }
 
-    this.store.patchNodeRuntime(missionId, nodeId, {
+    const committed = this.store.patchNodeRuntime(missionId, nodeId, {
       hcStatus: nextHcStatus,
       lastTurn: term.turn,
       reconcileState: nextReconcile,
+      completionIntent,
     });
+    const statusVersion = this.bumpNodeStatusVersion(missionId, nodeId);
     this.trackActivityTransition(
       `node:${missionId}:${nodeId}`,
       missionId,
@@ -12533,9 +12756,14 @@ export class MuhoDaemon {
     this.broadcastMissionEvent(missionId, {
       type: 'node.status',
       nodeId,
+      hcAddress: term.address,
       hcStatus: nextHcStatus,
       hcStatusDetail: shellFallback ? null : term.status,
       turn: term.turn,
+      completionId: committed?.completionId ?? null,
+      seenCompletionId: committed?.seenCompletionId ?? null,
+      statusVersion,
+      daemonInstanceId: this.daemonInstanceId,
       state: shellFallback ? 'finished' : term.state,
       agentLost: shellFallback || (prevNode.client !== null && term.state !== 'live'),
       agentLostReason: shellFallback
@@ -12573,6 +12801,11 @@ export class MuhoDaemon {
     const addr = typeof ev.terminal === 'string' ? ev.terminal : ev.terminal?.address;
     if (!addr) return;
 
+    const ingressSeq = ++this.hcIngressSeq;
+    if (ev.type === 'status') {
+      this.latestStatusIngressByAddr.set(addr, ingressSeq);
+    }
+
     const prev = this.hcEventLocks.get(addr) ?? Promise.resolve();
     let release!: () => void;
     const next = new Promise<void>((resolve) => {
@@ -12582,7 +12815,7 @@ export class MuhoDaemon {
     this.hcEventLocks.set(addr, tail);
     await prev;
     try {
-      await this.handleHcEventUnlocked(addr, ev);
+      await this.handleHcEventUnlocked(addr, ev, ingressSeq);
     } finally {
       release();
       if (this.hcEventLocks.get(addr) === tail) {
@@ -12598,6 +12831,7 @@ export class MuhoDaemon {
       terminal?: string | HcTerminal;
       data?: Record<string, unknown>;
     },
+    ingressSeq = ++this.hcIngressSeq,
   ): Promise<void> {
     // Ignore lifecycle/status events from terminals intentionally killed by Muho (restart/delete/stop)
     if (this.isAddressIntentionallyKilled(addr)) {
@@ -12668,10 +12902,18 @@ export class MuhoDaemon {
           const statusObj = (ev.data.status ?? null) as HcTerminal['status'];
           const nextHcStatus = statusObj?.state ?? null;
           this.recoveryCircuitState.delete(`node:${cached.missionId}:${cached.nodeId}`);
-          this.store.patchNodeRuntime(cached.missionId, cached.nodeId, {
+          const completionIntent = reduceCompletionIntent(prevNode.completionId ?? null, {
+            kind: 'hc_live',
+            live: true,
+            shellFallback: false,
+            status: nextHcStatus,
+          });
+          const committed = this.store.patchNodeRuntime(cached.missionId, cached.nodeId, {
             hcStatus: nextHcStatus,
             reconcileState: 'synced',
+            completionIntent,
           });
+          const statusVersion = this.bumpNodeStatusVersion(cached.missionId, cached.nodeId);
           this.trackActivityTransition(
             `node:${cached.missionId}:${cached.nodeId}`,
             cached.missionId,
@@ -12681,9 +12923,14 @@ export class MuhoDaemon {
           this.broadcastMissionEvent(cached.missionId, {
             type: 'node.status',
             nodeId: cached.nodeId,
+            hcAddress: addr,
             hcStatus: nextHcStatus,
             hcStatusDetail: statusObj,
             turn: prevNode.lastTurn,
+            completionId: committed?.completionId ?? null,
+            seenCompletionId: committed?.seenCompletionId ?? null,
+            statusVersion,
+            daemonInstanceId: this.daemonInstanceId,
             state: 'live',
           });
           this.maybeNotifyNodeTransition({
@@ -12753,6 +13000,16 @@ export class MuhoDaemon {
       }
     }
 
+    // P0-B guard: discard queued snapshot probes that have already been superseded by a newer real status event.
+    const isProbe = ev.type === 'snapshot';
+    if (isProbe && (this.latestStatusIngressByAddr.get(addr) ?? 0) > ingressSeq) {
+      return;
+    }
+    const incomingStatusState =
+      ev.type === 'status' && ev.data && 'status' in ev.data
+        ? (((ev.data.status ?? null) as HcTerminal['status'])?.state ?? null)
+        : null;
+
     let term: HcTerminal;
     try {
       term = await projectAgyArtifactStatus(this.hc, await this.hc.terminalGet(addr));
@@ -12768,6 +13025,9 @@ export class MuhoDaemon {
           'stopped',
         );
       }
+      return;
+    }
+    if (isProbe && (this.latestStatusIngressByAddr.get(addr) ?? 0) > ingressSeq) {
       return;
     }
     const operatorId = term.labels['muho.operator_id'];
@@ -12850,11 +13110,27 @@ export class MuhoDaemon {
       this.recoveryCircuitState.delete(`node:${missionId}:${nodeId}`);
     }
 
-    this.store.patchNodeRuntime(missionId, nodeId, {
+    // P0-B guard: if a cache-miss `working` event fell through to terminalGet and read a later `done`,
+    // preserve the real `working` step before the terminalGet state so completion identity still rotates.
+    const observations: CompletionObservation[] = [];
+    if (incomingStatusState === 'working' && term.state === 'live' && !shellFallback) {
+      observations.push({ kind: 'hc_live', live: true, shellFallback: false, status: 'working' });
+    }
+    observations.push({
+      kind: 'hc_live',
+      live: term.state === 'live',
+      shellFallback,
+      status: nextHcStatus,
+    });
+    const completionIntent = reduceCompletionBatch(prevNode.completionId ?? null, observations);
+
+    const committed = this.store.patchNodeRuntime(missionId, nodeId, {
       hcStatus: nextHcStatus,
       lastTurn: term.turn,
       reconcileState: nextReconcile,
+      completionIntent,
     });
+    const statusVersion = this.bumpNodeStatusVersion(missionId, nodeId);
     this.trackActivityTransition(
       `node:${missionId}:${nodeId}`,
       missionId,
@@ -12865,9 +13141,14 @@ export class MuhoDaemon {
     this.broadcastMissionEvent(missionId, {
       type: 'node.status',
       nodeId,
+      hcAddress: term.address,
       hcStatus: nextHcStatus,
       hcStatusDetail: shellFallback ? null : term.status,
       turn: term.turn,
+      completionId: committed?.completionId ?? null,
+      seenCompletionId: committed?.seenCompletionId ?? null,
+      statusVersion,
+      daemonInstanceId: this.daemonInstanceId,
       state: shellFallback ? 'finished' : term.state,
       agentLost: shellFallback || (prevNode.client !== null && term.state !== 'live'),
       agentLostReason: shellFallback
@@ -13506,6 +13787,7 @@ export class MuhoDaemon {
                 channel: 'system',
                 desktopNotify: ws.data.desktopNotify,
                 serverId: this.identity.server_id,
+                daemonInstanceId: this.daemonInstanceId,
               }),
             );
             return;
@@ -13517,6 +13799,7 @@ export class MuhoDaemon {
                 type: 'connected',
                 channel: 'superagent',
                 serverId: this.identity.server_id,
+                daemonInstanceId: this.daemonInstanceId,
               }),
             );
             return;
@@ -13525,7 +13808,13 @@ export class MuhoDaemon {
             const set = this.missionEventSockets.get(ws.data.missionId) ?? new Set();
             set.add(ws);
             this.missionEventSockets.set(ws.data.missionId, set);
-            ws.send(JSON.stringify({ type: 'connected', missionId: ws.data.missionId }));
+            ws.send(
+              JSON.stringify({
+                type: 'connected',
+                missionId: ws.data.missionId,
+                daemonInstanceId: this.daemonInstanceId,
+              }),
+            );
             return;
           }
           ws.data.lastPongAt = Date.now();

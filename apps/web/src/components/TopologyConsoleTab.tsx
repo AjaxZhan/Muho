@@ -46,6 +46,7 @@ import {
   PowerOff,
 } from 'lucide-react';
 import {
+  getNodeDisplayStatus,
   GlossaryTriggerModifier,
   HarnessClient,
   Mission,
@@ -73,6 +74,7 @@ import {
 import { isMacPlatform } from '../utils/terminalLinks';
 import { shortHost, StatusDot } from './StatusBadge';
 import { NodeTerminalPanel } from './NodeTerminalPanel';
+import type { PtyPresentationState } from './XtermCanvas';
 import { MissionLogPanel } from './MissionLogPanel';
 import { ConstellationView } from './topology/ConstellationView';
 import { SwarmView } from './topology/SwarmView';
@@ -155,7 +157,7 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
         >
           {nodeDisplayName(node)}
         </span>
-        <NodeState status={node.status} />
+        <NodeState status={getNodeDisplayStatus(node)} />
       </div>
       {!data.compact && (
         <div className="truncate text-[13px] text-secondary" title={description}>
@@ -407,6 +409,8 @@ export interface TopologyConsoleTabProps {
   onCaptureGlossaryTerm?: (capture: TerminalTermCapture) => void;
   onOpenSystemUpdates?: () => void;
   forceLogPanelOpen?: boolean;
+  onNodePtyPresentationChange?: (nodeId: string, state: PtyPresentationState) => void;
+  onNodeUserInteraction?: (nodeId: string) => void;
 }
 
 const TopologyCanvasInner: React.FC<
@@ -752,6 +756,8 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
   onCaptureGlossaryTerm,
   onOpenSystemUpdates,
   forceLogPanelOpen = false,
+  onNodePtyPresentationChange,
+  onNodeUserInteraction,
 }) => {
   const [internalSplitPane, setInternalSplitPane] = useState<WorkspaceSplitPane>(null);
   const resolvedLegacySplit: WorkspaceSplitPane =
@@ -1137,7 +1143,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
         >
           {currentNode ? (
             <>
-              <StatusDot status={currentNode.status} size="sm" />
+              <StatusDot status={getNodeDisplayStatus(currentNode)} size="sm" />
               <NodeAppIcon node={currentNode} />
               <span className="truncate font-mono-code">
                 {nodeDisplayName(currentNode)}
@@ -1178,7 +1184,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                     }`}
                   >
                     <span className="flex min-w-0 items-center gap-1.5">
-                      <StatusDot status={node.status} size="sm" />
+                      <StatusDot status={getNodeDisplayStatus(node)} size="sm" />
                       <NodeAppIcon node={node} />
                       <span className="truncate font-mono-code">
                         {nodeDisplayName(node)}
@@ -1420,7 +1426,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                 }}
                 className="inline-flex h-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg pl-2.5 pr-1.5"
               >
-                <StatusDot status={node.status} size="sm" />
+                <StatusDot status={getNodeDisplayStatus(node)} size="sm" />
                 <NodeAppIcon node={node} />
                 <span className="truncate font-mono-code text-[11.5px]">
                   {nodeDisplayName(node)}
@@ -1971,6 +1977,16 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                 restarting={restartingNodeIds?.has(tabNode.id) ?? false}
                 onDeleteNode={() => onDeleteNode(tabNode.id)}
                 onOpenSessionMirror={() => onOpenSessionMirror(tabNode.id)}
+                onPtyPresentationChange={
+                  onNodePtyPresentationChange
+                    ? (st) => onNodePtyPresentationChange(tabNode.id, st)
+                    : undefined
+                }
+                onUserInteraction={
+                  onNodeUserInteraction
+                    ? () => onNodeUserInteraction(tabNode.id)
+                    : undefined
+                }
                 onJumpToDiff={() => onJumpToDiff(tabNode.id)}
                 onJumpToFiles={onJumpToFiles ? () => onJumpToFiles(tabNode.id) : undefined}
                 onOpenPathInFiles={
@@ -2088,7 +2104,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                         className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-primary hover:bg-elevated transition-colors cursor-pointer"
                       >
                         <span className="flex min-w-0 items-center gap-1.5">
-                          <StatusDot status={node.status} size="sm" />
+                          <StatusDot status={getNodeDisplayStatus(node)} size="sm" />
                           <NodeAppIcon node={node} />
                           <span className="truncate font-mono-code">
                             {nodeDisplayName(node)}

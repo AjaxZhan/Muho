@@ -36,8 +36,10 @@ import {
 } from 'lucide-react';
 import { HARNESS_CLIENTS, HARNESS_UI_META } from '../config/harnesses';
 import {
+  getNodeDisplayStatus,
   GlossaryTriggerModifier,
   HarnessClient,
+  isNodeDoneUnread,
   MuhoNode,
   nodeDisplayName,
   TerminalTermCapture,
@@ -48,7 +50,7 @@ import { AttachmentPickerContext } from '../utils/workbenchTips';
 import { messageQueueHint } from '../utils/messageQueue';
 import { daemonApi } from '../api/daemonClient';
 import { ReconcileStateBadge, shortHost, StatusBadge, StatusDot } from './StatusBadge';
-import { XtermCanvas, XtermCanvasHandle } from './XtermCanvas';
+import { type PtyPresentationState, XtermCanvas, XtermCanvasHandle } from './XtermCanvas';
 
 interface NodeTerminalPanelProps {
   missionId: string;
@@ -83,6 +85,8 @@ interface NodeTerminalPanelProps {
   restarting?: boolean;
   onDeleteNode?: () => void;
   onOpenSessionMirror: () => void;
+  onPtyPresentationChange?: (state: PtyPresentationState) => void;
+  onUserInteraction?: () => void;
   onJumpToDiff: () => void;
   onJumpToFiles?: () => void;
   onOpenPathInFiles?: (target: string, fallbackTarget?: string) => boolean;
@@ -164,6 +168,8 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   restarting = false,
   onDeleteNode,
   onOpenSessionMirror,
+  onPtyPresentationChange,
+  onUserInteraction,
   onJumpToDiff,
   onJumpToFiles,
   onOpenPathInFiles,
@@ -675,20 +681,24 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                 title={tr('在终端输入任务，按 Enter 发送')}
                 className="term-ready hidden @[300px]/term-bar:inline-flex shrink-0 items-center gap-1.5 rounded-md border border-hairline bg-surface px-2 py-1 text-[11px] font-medium text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
               >
-                <StatusDot status={node.status} size="sm" />
+                <StatusDot status={getNodeDisplayStatus(node)} size="sm" />
                 <span className={frost ? '' : 'hidden @[700px]/term-bar:inline'}>
-                  {node.status === 'idle' ? tr('空闲') : tr('本轮结束')}
+                  {node.status === 'idle'
+                    ? tr('空闲')
+                    : isNodeDoneUnread(node)
+                      ? tr('本轮结束')
+                      : tr('本轮结束 · 已查看')}
                   {!frost && ' · '}
                 </span>
                 {!frost && (node.status === 'idle' ? tr('输入任务') : tr('继续输入'))}
               </button>
             ) : (
               <span className="hidden @[300px]/term-bar:inline-flex shrink-0">
-                <StatusBadge status={node.status} compact />
+                <StatusBadge status={getNodeDisplayStatus(node)} compact />
               </span>
             )}
             <span className="inline-flex @[300px]/term-bar:hidden shrink-0">
-              <StatusDot status={node.status} size="sm" />
+              <StatusDot status={getNodeDisplayStatus(node)} size="sm" />
             </span>
             {node.hasPendingRequest && onOpenInbox && (
               <button
@@ -1272,6 +1282,8 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
             liveWsUrl={liveWsUrl}
             onModeSync={(obs) => setObserveOnly(obs)}
             onWsStatusChange={(st) => setWsStatus(st)}
+            onPtyPresentationChange={onPtyPresentationChange}
+            onUserInteraction={onUserInteraction}
             onSubmitInput={submitText}
             onInterrupt={
               isTerminal ? () => sendLiveOrDemoTerminalCommand('Ctrl+C') : undefined

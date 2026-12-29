@@ -22,8 +22,9 @@ import {
   patchMissionMetaInYaml,
   patchNodeRuntimeInYaml,
 } from '@muho/shared';
-import { and, desc, eq, gte, lt, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { parseDocument, stringify } from 'yaml';
+import { type CompletionIntent, newCompletionId } from '../daemon/completion-state.ts';
 import type { MuhoDb } from '../db/index.ts';
 import * as schema from '../db/schema.ts';
 import { redactSecrets } from './redact.ts';
@@ -899,8 +900,12 @@ export class MissionStore {
       interruptedAt?: number | null;
       autoResumeAttempts?: number;
       harnessVersion?: string | null;
+      completionId?: string | null;
+      seenCompletionId?: string | null;
+      /** Atomic completion transition evaluated against the latest committed DB row. */
+      completionIntent?: CompletionIntent;
     },
-  ): void {
+  ): { completionId: string | null; seenCompletionId: string | null } | null {
     const yamlPath = this.missionYamlPath(missionId);
     if (existsSync(yamlPath) && (patch.address !== undefined || patch.sessionId !== undefined)) {
       const current = readFileSync(yamlPath, 'utf8');
@@ -929,14 +934,98 @@ export class MissionStore {
     if (patch.interruptedAt !== undefined) dbSet.interruptedAt = patch.interruptedAt;
     if (patch.autoResumeAttempts !== undefined) dbSet.autoResumeAttempts = patch.autoResumeAttempts;
     if (patch.harnessVersion !== undefined) dbSet.harnessVersion = patch.harnessVersion;
+    if (patch.completionId !== undefined) dbSet.completionId = patch.completionId;
+    if (patch.seenCompletionId !== undefined) dbSet.seenCompletionId = patch.seenCompletionId;
+
+    if (patch.completionIntent && patch.completionIntent.type !== 'keep') {
+      if (patch.completionIntent.type === 'clear') {
+        dbSet.completionId = null;
+        dbSet.seenCompletionId = null;
+      } else if (patch.completionIntent.type === 'rotate') {
+        // Explicit rotation (e.g. cache-miss `working` followed by `done`): always mint fresh ID.
+        dbSet.completionId = newCompletionId();
+        dbSet.seenCompletionId = null;
+      } else if (patch.completionIntent.type === 'mint') {
+        // Re-check latest committed row so an async probe never replaces an already-minted ID
+        // or clobbers a concurrent seen_completion_id.
+        const latest = this.getNodeRow(missionId, nodeId);
+        if (latest && latest.completionId === null) {
+          dbSet.completionId = newCompletionId();
+          dbSet.seenCompletionId = null;
+        }
+      }
+    }
 
     if (Object.keys(dbSet).length > 0) {
-      this.db
+      const updated = this.db
         .update(schema.nodes)
         .set(dbSet)
         .where(and(eq(schema.nodes.missionId, missionId), eq(schema.nodes.id, nodeId)))
-        .run();
+        .returning({
+          completionId: schema.nodes.completionId,
+          seenCompletionId: schema.nodes.seenCompletionId,
+        })
+        .get();
+      return updated ?? null;
     }
+    const existing = this.getNodeRow(missionId, nodeId);
+    return existing
+      ? { completionId: existing.completionId ?? null, seenCompletionId: existing.seenCompletionId ?? null }
+      : null;
+  }
+
+  /**
+   * Atomically acknowledges a specific node completion ID.
+   * Rejects stale/cross-generation IDs with zero DB mutations and reports idempotent duplicates cleanly.
+   */
+  markNodeCompletionSeen(
+    missionId: string,
+    nodeId: string,
+    completionId: string,
+  ):
+    | { outcome: 'updated'; completionId: string; seenCompletionId: string }
+    | { outcome: 'already_seen'; completionId: string; seenCompletionId: string }
+    | { outcome: 'stale'; completionId: string | null; seenCompletionId: string | null }
+    | { outcome: 'not_found' } {
+    const updated = this.db
+      .update(schema.nodes)
+      .set({ seenCompletionId: completionId })
+      .where(
+        and(
+          eq(schema.nodes.missionId, missionId),
+          eq(schema.nodes.id, nodeId),
+          eq(schema.nodes.completionId, completionId),
+          or(isNull(schema.nodes.seenCompletionId), ne(schema.nodes.seenCompletionId, completionId)),
+        ),
+      )
+      .returning({
+        completionId: schema.nodes.completionId,
+        seenCompletionId: schema.nodes.seenCompletionId,
+      })
+      .get();
+
+    if (updated && updated.completionId && updated.seenCompletionId) {
+      return {
+        outcome: 'updated',
+        completionId: updated.completionId,
+        seenCompletionId: updated.seenCompletionId,
+      };
+    }
+
+    const row = this.getNodeRow(missionId, nodeId);
+    if (!row) return { outcome: 'not_found' };
+    if (row.completionId === completionId && row.seenCompletionId === completionId) {
+      return {
+        outcome: 'already_seen',
+        completionId: row.completionId,
+        seenCompletionId: row.seenCompletionId,
+      };
+    }
+    return {
+      outcome: 'stale',
+      completionId: row.completionId ?? null,
+      seenCompletionId: row.seenCompletionId ?? null,
+    };
   }
 
   /** Rotates the node's token generation counter in SQLite to revoke previously issued node tokens. */

@@ -461,6 +461,7 @@ export interface DaemonTurnDiffResponse {
 }
 
 export interface RawDaemonSnapshot {
+  daemon_instance_id?: string;
   mission: {
     id: string;
     name: string;
@@ -515,6 +516,10 @@ export interface RawDaemonSnapshot {
     hc_status_detail?: { state?: string; kind?: string | null; msg?: string } | null;
     hc_live?: boolean;
     last_turn: number;
+    completion_id?: string | null;
+    seen_completion_id?: string | null;
+    completion_pending?: boolean;
+    status_version?: number;
     queued_messages: number;
     delivery_hold?: string | null;
     harness_version?: string | null;
@@ -1199,6 +1204,7 @@ export function mapDaemonSnapshotToMission(
     }
     if (lastActiveAt > 0) bumpMissionTs(lastActiveAt);
 
+    const hasCompletionField = 'completion_id' in n;
     return {
       id: n.id,
       ...(n.name?.trim() ? { name: n.name.trim() } : {}),
@@ -1239,6 +1245,15 @@ export function mapDaemonSnapshotToMission(
       interruptReason: n.interrupt_reason ?? null,
       autoResumeAttempts: n.auto_resume_attempts ?? 0,
       status,
+      lastTurn: typeof n.last_turn === 'number' ? n.last_turn : prev?.lastTurn,
+      completionId: hasCompletionField ? (n.completion_id ?? null) : (prev?.completionId ?? null),
+      seenCompletionId: hasCompletionField
+        ? (n.seen_completion_id ?? null)
+        : (prev?.seenCompletionId ?? null),
+      completionPending: hasCompletionField ? Boolean(n.completion_pending) : false,
+      statusVersion: typeof n.status_version === 'number' ? n.status_version : prev?.statusVersion,
+      daemonInstanceId: snap.daemon_instance_id ?? prev?.daemonInstanceId ?? null,
+      legacyCompletionMode: !hasCompletionField,
       hasPendingRequest: pendingRequests.has(n.id),
       statusReason: n.hc_status_detail?.msg ?? prev?.statusReason,
       ...(lastActiveAt > 0 ? { lastActiveAt } : {}),
@@ -1441,6 +1456,7 @@ export function mapDaemonSnapshotToMission(
   });
 
   return {
+    daemonInstanceId: snap.daemon_instance_id ?? existing?.daemonInstanceId ?? null,
     id: snap.mission.id,
     name: snap.mission.name,
     background: snap.mission.background,
@@ -2462,6 +2478,29 @@ export const daemonApi = {
     return daemonFetch(
       `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}/resume`,
       { method: 'POST', body: JSON.stringify({ fresh: Boolean(options?.fresh) }) },
+    );
+  },
+
+  markNodeSeen(
+    missionId: string,
+    nodeId: string,
+    completionId: string,
+  ): Promise<{
+    ok: boolean;
+    updated: boolean;
+    alreadySeen?: boolean;
+    stale?: boolean;
+    completionId: string | null;
+    seenCompletionId: string | null;
+    statusVersion: number;
+    daemonInstanceId?: string;
+  }> {
+    return daemonFetch(
+      `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}/seen`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ completionId }),
+      },
     );
   },
 

@@ -2477,7 +2477,13 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
       { ...makeMinimalNode('fresh-idle', null), status: 'idle', lastActiveAt: now - 30 * 60_000 },
       { ...makeMinimalNode('fresh-done', null), status: 'done', lastActiveAt: now - 2 * 60 * 60_000 },
       { ...makeMinimalNode('cold-1', null), status: 'idle', lastActiveAt: oldTs },
-      { ...makeMinimalNode('cold-2', null), status: 'done', lastActiveAt: oldTs },
+      {
+        ...makeMinimalNode('cold-2', null),
+        status: 'done',
+        completionId: 'cmp_cold_2',
+        seenCompletionId: 'cmp_cold_2',
+        lastActiveAt: oldTs,
+      },
       { ...makeMinimalNode('cold-3', null), status: 'idle', lastActiveAt: oldTs },
       { ...makeMinimalNode('cold-4', null), status: 'idle', lastActiveAt: oldTs },
     ];
@@ -2565,6 +2571,77 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
     // Onboarding & Tips include split-screen discoverability
     expect(ONBOARDING_STEPS.find((s) => s.id === 'nodes')?.tip).toContain('分屏');
     expect(workbenchTips().some((t) => t.id === 'split')).toBe(true);
+
+    // Seen `done` node renders grey dot & "本轮结束 · 已查看" while unread `done` stays green and is never cold-folded
+    const seenDoneNode: MuhoNode = {
+      ...makeMinimalNode('seen-done', null),
+      agent: { client: 'agy', sessionId: 'sess-seen', role: 'dev' },
+      status: 'done',
+      completionId: 'cmp_seen_1',
+      seenCompletionId: 'cmp_seen_1',
+      lastActiveAt: oldTs,
+    };
+    const unreadDoneNode: MuhoNode = {
+      ...makeMinimalNode('unread-done', null),
+      status: 'done',
+      completionId: 'cmp_unread_2',
+      seenCompletionId: null,
+      lastActiveAt: oldTs,
+    };
+    const doneMixMission = makeEmptyMission('m-done-mix', [
+      { ...makeMinimalNode('live-1', null), status: 'working', lastActiveAt: now - 30_000 },
+      { ...makeMinimalNode('fresh-1', null), status: 'idle', lastActiveAt: now - 60_000 },
+      { ...makeMinimalNode('cold-a', null), status: 'idle', lastActiveAt: oldTs },
+      { ...makeMinimalNode('cold-b', null), status: 'idle', lastActiveAt: oldTs },
+      { ...makeMinimalNode('cold-c', null), status: 'idle', lastActiveAt: oldTs },
+      seenDoneNode,
+      unreadDoneNode,
+    ]);
+    const doneMixRailHtml = renderToStaticMarkup(
+      <LeftRail
+        theme="frost-light"
+        missions={[doneMixMission]}
+        activeMissionId="m-done-mix"
+        activeView="console"
+        activeTab="topology"
+        activePane="live-1"
+        collapsed={false}
+        onToggleCollapse={noop}
+        onChangeTab={noop}
+        onSelectOverview={noop}
+        onSelectOperator={noop}
+        onSelectMachines={noop}
+        onSelectMission={noop}
+        onSelectNode={noop}
+        onOpenSettings={noop}
+        onOpenWizard={noop}
+        onOpenCommandPalette={noop}
+      />,
+    );
+    // Unread done stays visible (never cold-folded), while old seen-done folds with idle cold nodes
+    expect(doneMixRailHtml).toContain('data-node-id="unread-done"');
+    expect(doneMixRailHtml).not.toContain('data-node-id="seen-done"');
+    expect(doneMixRailHtml).toContain('休眠 · 4 个');
+
+    const seenTermHtml = renderToStaticMarkup(
+      <NodeTerminalPanel
+        missionId="m-done-mix"
+        node={seenDoneNode}
+        theme="frost-light"
+        onSendMessage={noop}
+        onCompleteTurnFlush={noop}
+        onFlushQueuedSteer={noop}
+        onTerminalQuickCommand={noop}
+        onAppendTerminalLine={noop}
+        onOpenSpawnModal={noop}
+        onToggleWindowClose={noop}
+        onOpenSessionMirror={noop}
+        onJumpToDiff={noop}
+      />,
+    );
+    expect(seenTermHtml).toContain('bg-zinc-400');
+    expect(seenTermHtml).toContain('>idle<');
+    expect(seenTermHtml).not.toContain('bg-emerald-500');
 
     // Compact Activity24hWidget renders cleanly
     const compactActivityHtml = renderToStaticMarkup(

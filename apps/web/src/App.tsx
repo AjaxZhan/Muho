@@ -59,6 +59,14 @@ import { getXtermDisplayFacts } from './components/XtermCanvas';
 import { SEED_MISSIONS } from './data/seedMissions';
 import { computeMissionReconcileIssues, nowTimeStr } from './utils/missionYaml';
 import { resolveTerminalPathToMissionFile } from './utils/fileSandbox';
+import {
+  applyPartialNodeSeen,
+  applyWsNodeStatus,
+  evaluateAutoAckEligibility,
+  mergeSnapshotNodeRuntime,
+  optimisticSeenKey,
+} from './utils/doneSeen';
+import type { PtyPresentationState } from './components/XtermCanvas';
 import { LeftRail } from './components/LeftRail';
 import {
   RecentNodeSwitcher,
@@ -433,6 +441,30 @@ export const App: React.FC<AppProps> = ({
   daemonConnectedRef.current = daemonConnected;
   const refreshSeqRef = useRef(0);
   const nodeOrderSaves = useRef(new Map<string, Promise<string[]>>());
+  const daemonInstanceIdRef = useRef<string | null>(null);
+  const optimisticSeenRef = useRef<Set<string>>(new Set());
+  const ptyStateByNodeRef = useRef<Map<string, PtyPresentationState>>(new Map());
+  const [ptyStateTick, setPtyStateTick] = useState(0);
+  const focusedWorkingNodesRef = useRef<Set<string>>(new Set());
+  const eligibleBeforeSwitchRef = useRef<{
+    missionId: string;
+    nodeId: string;
+    completionId: string;
+    legacyMode: boolean;
+  } | null>(null);
+  const autoAckTimerRef = useRef<{
+    key: string;
+    timerId: number;
+  } | null>(null);
+  const [windowFocusState, setWindowFocusState] = useState<{
+    windowVisible: boolean;
+    documentFocused: boolean;
+    nativeFocused: boolean | null;
+  }>(() => ({
+    windowVisible: typeof document === 'undefined' ? true : document.visibilityState === 'visible',
+    documentFocused: typeof document === 'undefined' ? true : document.hasFocus(),
+    nativeFocused: null,
+  }));
 
   // Diff comments & toasts
   const [diffComments, setDiffComments] = useState<DiffComment[]>([]);
@@ -569,7 +601,15 @@ export const App: React.FC<AppProps> = ({
     try {
       const { mission: latest, machines } = await daemonApi.getMission(missionId);
       if (seq < refreshSeqRef.current) return;
+      if (latest.daemonInstanceId && daemonInstanceIdRef.current !== latest.daemonInstanceId) {
+        if (daemonInstanceIdRef.current !== null) {
+          optimisticSeenRef.current.clear();
+          focusedWorkingNodesRef.current.clear();
+        }
+        daemonInstanceIdRef.current = latest.daemonInstanceId;
+      }
       const preserveOrder = savingOrder || nodeOrderSaves.current.has(missionId);
+      const serverId = daemonHealth?.serverIdentity?.server_id ?? null;
       if (machines.length > 0) {
         setDaemonHealth((prev) => (prev ? { ...prev, machines } : prev));
       }
@@ -585,11 +625,20 @@ export const App: React.FC<AppProps> = ({
             ...latest,
             nodes: nodes.map((n) => {
               const old = oldNodes.get(n.id);
+              const merged = mergeSnapshotNodeRuntime(
+                old,
+                n,
+                optimisticSeenRef.current,
+                serverId,
+                missionId,
+              );
               return {
-                ...n,
-                diffs: n.diffs ?? old?.diffs,
-                sessionMirror: n.sessionMirror.length > 0 ? n.sessionMirror : (old?.sessionMirror ?? []),
-                terminalLines: n.terminalLines.length > 0 ? n.terminalLines : (old?.terminalLines ?? []),
+                ...merged,
+                diffs: merged.diffs ?? old?.diffs,
+                sessionMirror:
+                  merged.sessionMirror.length > 0 ? merged.sessionMirror : (old?.sessionMirror ?? []),
+                terminalLines:
+                  merged.terminalLines.length > 0 ? merged.terminalLines : (old?.terminalLines ?? []),
               };
             }),
           };
@@ -598,7 +647,82 @@ export const App: React.FC<AppProps> = ({
     } catch {
       // Ignore transient refresh failure
     }
-  }, []);
+  }, [daemonHealth?.serverIdentity?.server_id]);
+
+  const ackNodeCompletion = useCallback(
+    (missionId: string, nodeId: string, completionId: string, legacyMode = false) => {
+      const serverId = daemonHealth?.serverIdentity?.server_id ?? null;
+      const optKey = optimisticSeenKey(serverId, missionId, nodeId, completionId);
+      if (optimisticSeenRef.current.has(optKey)) return;
+      optimisticSeenRef.current.add(optKey);
+
+      const expectedInstance = daemonInstanceIdRef.current;
+      setMissions((prev) =>
+        prev.map((m) => {
+          if (m.id !== missionId) return m;
+          return {
+            ...m,
+            nodes: m.nodes.map((n) => {
+              if (n.id !== nodeId) return n;
+              const { node: nextNode } = applyPartialNodeSeen(n, {
+                completionId,
+                seenCompletionId: completionId,
+                daemonInstanceId: expectedInstance,
+              });
+              return nextNode;
+            }),
+          };
+        }),
+      );
+
+      if (legacyMode) return;
+
+      void daemonApi
+        .markNodeSeen(missionId, nodeId, completionId)
+        .then((res) => {
+          if (res.stale) {
+            optimisticSeenRef.current.delete(optKey);
+            void refreshActiveMissionFromDaemon(missionId);
+          } else if (res.ok && res.seenCompletionId === completionId) {
+            setMissions((prev) =>
+              prev.map((m) => {
+                if (m.id !== missionId) return m;
+                return {
+                  ...m,
+                  nodes: m.nodes.map((n) => {
+                    if (n.id !== nodeId) return n;
+                    return applyPartialNodeSeen(n, {
+                      completionId,
+                      seenCompletionId: completionId,
+                      daemonInstanceId: res.daemonInstanceId ?? expectedInstance,
+                    }).node;
+                  }),
+                };
+              }),
+            );
+          }
+        })
+        .catch(() => {
+          optimisticSeenRef.current.delete(optKey);
+          setMissions((prev) =>
+            prev.map((m) => {
+              if (m.id !== missionId) return m;
+              return {
+                ...m,
+                nodes: m.nodes.map((n) =>
+                  n.id === nodeId &&
+                  n.completionId === completionId &&
+                  n.seenCompletionId === completionId
+                    ? { ...n, seenCompletionId: null }
+                    : n,
+                ),
+              };
+            }),
+          );
+        });
+    },
+    [daemonHealth?.serverIdentity?.server_id, refreshActiveMissionFromDaemon],
+  );
 
   // Connect / reconnect to local Central Daemon (auto-exchanges ?bootstrap=<code> for HttpOnly cookie)
   const connectToDaemon = useCallback(
@@ -1279,28 +1403,64 @@ export const App: React.FC<AppProps> = ({
         const latest = await daemonApi.listMissions(missionsRef.current);
         if (cancelled) return;
         for (const id of nodeOrderSaves.current.keys()) savingOrder.add(id);
+        const serverId = daemonHealth?.serverIdentity?.server_id ?? null;
         setMissions((prev) => {
           const prevById = new Map(prev.map((m) => [m.id, m]));
           return latest.map((fresh) => {
             const existing = prevById.get(fresh.id);
-            // Keep active Mission driven by real-time WS; still merge live `runningApp` for sidebar icons
-            if (existing && fresh.id === activeMissionId) {
-              const freshAppById = new Map(fresh.nodes.map((n) => [n.id, n.runningApp ?? null]));
+            const oldNodes = existing ? new Map(existing.nodes.map((n) => [n.id, n])) : null;
+            // Keep active Mission driven by real-time WS; merge runningApp + version-guarded completion fields
+            if (existing && fresh.id === activeMissionId && oldNodes) {
+              const freshById = new Map(fresh.nodes.map((n) => [n.id, n]));
               let changed = false;
               const nextNodes = existing.nodes.map((n) => {
-                const nextApp = freshAppById.has(n.id) ? freshAppById.get(n.id) ?? null : n.runningApp ?? null;
-                if ((n.runningApp ?? null) !== nextApp) {
+                const incoming = freshById.get(n.id);
+                if (!incoming) return n;
+                const merged = mergeSnapshotNodeRuntime(
+                  n,
+                  {
+                    ...n,
+                    runningApp: incoming.runningApp ?? null,
+                    completionId: incoming.completionId,
+                    seenCompletionId: incoming.seenCompletionId,
+                    completionPending: incoming.completionPending,
+                    statusVersion: incoming.statusVersion,
+                    daemonInstanceId: incoming.daemonInstanceId,
+                    legacyCompletionMode: incoming.legacyCompletionMode,
+                  },
+                  optimisticSeenRef.current,
+                  serverId,
+                  fresh.id,
+                );
+                if (
+                  (n.runningApp ?? null) !== (merged.runningApp ?? null) ||
+                  n.completionId !== merged.completionId ||
+                  n.seenCompletionId !== merged.seenCompletionId ||
+                  n.completionPending !== merged.completionPending
+                ) {
                   changed = true;
-                  return { ...n, runningApp: nextApp };
+                  return merged;
                 }
                 return n;
               });
               return changed ? { ...existing, nodes: nextNodes } : existing;
             }
-            if (existing && savingOrder.has(fresh.id)) {
-              return { ...fresh, nodes: orderNodes(fresh.nodes, existing.nodes.map(n => n.id)) };
-            }
-            return fresh;
+            const baseNodes =
+              existing && savingOrder.has(fresh.id)
+                ? orderNodes(fresh.nodes, existing.nodes.map((n) => n.id))
+                : fresh.nodes;
+            return {
+              ...fresh,
+              nodes: baseNodes.map((n) =>
+                mergeSnapshotNodeRuntime(
+                  oldNodes?.get(n.id),
+                  n,
+                  optimisticSeenRef.current,
+                  serverId,
+                  fresh.id,
+                ),
+              ),
+            };
           });
         });
       } catch {
@@ -1410,18 +1570,62 @@ export const App: React.FC<AppProps> = ({
           const parsed = JSON.parse(String(ev.data)) as {
             type?: string;
             nodeId?: string;
+            hcAddress?: string | null;
             hcStatus?: string | null;
             hcStatusDetail?: { state?: string; kind?: string | null; msg?: string } | null;
+            turn?: number;
+            completionId?: string | null;
+            seenCompletionId?: string | null;
+            statusVersion?: number;
+            daemonInstanceId?: string | null;
             state?: string;
             agentLost?: boolean;
             agentLostReason?: 'shell_fallback' | 'terminal_finished' | 'terminal_missing' | null;
           };
-          if (parsed.type === 'connected') return;
+          if (parsed.type === 'connected') {
+            if (parsed.daemonInstanceId && daemonInstanceIdRef.current !== parsed.daemonInstanceId) {
+              const changed = daemonInstanceIdRef.current !== null;
+              daemonInstanceIdRef.current = parsed.daemonInstanceId;
+              if (changed) {
+                optimisticSeenRef.current.clear();
+                focusedWorkingNodesRef.current.clear();
+                void refreshActiveMissionFromDaemon(activeMission.id);
+              }
+            }
+            return;
+          }
+          if (parsed.type === 'node.seen' && parsed.nodeId && parsed.completionId && parsed.seenCompletionId) {
+            const targetId = parsed.nodeId;
+            const cid = parsed.completionId;
+            const scid = parsed.seenCompletionId;
+            let matchedAny = false;
+            setMissions((prev) =>
+              prev.map((m) => {
+                if (m.id !== activeMission.id) return m;
+                return {
+                  ...m,
+                  nodes: m.nodes.map((n) => {
+                    if (n.id !== targetId) return n;
+                    const res = applyPartialNodeSeen(n, {
+                      completionId: cid,
+                      seenCompletionId: scid,
+                      daemonInstanceId: parsed.daemonInstanceId ?? null,
+                    });
+                    if (res.matched) matchedAny = true;
+                    return res.node;
+                  }),
+                };
+              }),
+            );
+            if (!matchedAny) scheduleRefresh();
+            return;
+          }
           if (parsed.type === 'node.status' && parsed.nodeId) {
             const targetId = parsed.nodeId;
             const nextReconcile: ReconcileState = parsed.state === 'live' ? 'synced' : 'stopped';
             const nextStatus = mapHcStatusToNodeStatus(parsed.hcStatus ?? null, nextReconcile);
             const nextReason = parsed.hcStatusDetail?.msg;
+            const serverId = daemonHealth?.serverIdentity?.server_id ?? null;
             setMissions((prev) =>
               prev.map((m) => {
                 if (m.id !== activeMission.id) return m;
@@ -1429,24 +1633,29 @@ export const App: React.FC<AppProps> = ({
                   ...m,
                   nodes: m.nodes.map((n) =>
                     n.id === targetId
-                      ? {
-                          ...n,
-                          status: nextStatus,
-                          reconcileState: nextReconcile,
-                          ...(typeof parsed.agentLost === 'boolean'
-                            ? {
-                                agentLost: parsed.agentLost,
-                                agentLostReason: parsed.agentLostReason ?? null,
-                              }
-                            : nextReconcile === 'synced'
-                              ? { agentLost: false, agentLostReason: null }
-                              : {}),
-                          ...(nextReason ? { statusReason: nextReason } : {}),
-                        }
-                      : n
+                      ? applyWsNodeStatus(
+                          n,
+                          {
+                            hcAddress: parsed.hcAddress,
+                            status: nextStatus,
+                            reconcileState: nextReconcile,
+                            statusReason: nextReason,
+                            agentLost: parsed.agentLost,
+                            agentLostReason: parsed.agentLostReason,
+                            turn: parsed.turn,
+                            completionId: parsed.completionId,
+                            seenCompletionId: parsed.seenCompletionId,
+                            statusVersion: parsed.statusVersion,
+                            daemonInstanceId: parsed.daemonInstanceId,
+                          },
+                          optimisticSeenRef.current,
+                          serverId,
+                          activeMission.id,
+                        )
+                      : n,
                   ),
                 };
-              })
+              }),
             );
             return;
           }
@@ -1620,6 +1829,11 @@ export const App: React.FC<AppProps> = ({
           const parsed = JSON.parse(String(ev.data)) as {
             type?: string;
             status?: unknown;
+            missionId?: string;
+            nodeId?: string;
+            completionId?: string;
+            seenCompletionId?: string;
+            daemonInstanceId?: string | null;
             notification?: {
               id?: string;
               type?: string;
@@ -1631,6 +1845,47 @@ export const App: React.FC<AppProps> = ({
               nodeId?: string | null;
             };
           };
+          if (parsed.type === 'connected') {
+            if (parsed.daemonInstanceId && daemonInstanceIdRef.current !== parsed.daemonInstanceId) {
+              const changed = daemonInstanceIdRef.current !== null;
+              daemonInstanceIdRef.current = parsed.daemonInstanceId;
+              if (changed) {
+                optimisticSeenRef.current.clear();
+                focusedWorkingNodesRef.current.clear();
+              }
+            }
+            return;
+          }
+          if (
+            parsed.type === 'mission.node_seen' &&
+            parsed.missionId &&
+            parsed.nodeId &&
+            parsed.completionId &&
+            parsed.seenCompletionId
+          ) {
+            const mid = parsed.missionId;
+            const nid = parsed.nodeId;
+            const cid = parsed.completionId;
+            const scid = parsed.seenCompletionId;
+            setMissions((prev) =>
+              prev.map((m) => {
+                if (m.id !== mid) return m;
+                return {
+                  ...m,
+                  nodes: m.nodes.map((n) =>
+                    n.id === nid
+                      ? applyPartialNodeSeen(n, {
+                          completionId: cid,
+                          seenCompletionId: scid,
+                          daemonInstanceId: parsed.daemonInstanceId ?? null,
+                        }).node
+                      : n,
+                  ),
+                };
+              }),
+            );
+            return;
+          }
           if (parsed.type === 'system.notification' && parsed.notification && desktopNativeNotifReady) {
             const tauriInvoke = (
               window as Window & {
@@ -2496,6 +2751,285 @@ export const App: React.FC<AppProps> = ({
       onAction: () => handleOpenNodeInSplit(otherNodeId, targetMissionId, 'right'),
     });
   }, [activeView, activeTab, activePane, activeMission, pushToast, handleOpenNodeInSplit]);
+
+  // Track browser/Desktop foreground visibility & focus for accurate done->seen auto-ack
+  useEffect(() => {
+    const syncFocus = () => {
+      const visible = document.visibilityState === 'visible';
+      const focused = document.hasFocus();
+      if (!visible || !focused) {
+        eligibleBeforeSwitchRef.current = null;
+      }
+      setWindowFocusState((prev) =>
+        prev.windowVisible === visible && prev.documentFocused === focused
+          ? prev
+          : { ...prev, windowVisible: visible, documentFocused: focused },
+      );
+    };
+    const onBlurOrHide = () => {
+      eligibleBeforeSwitchRef.current = null;
+      setWindowFocusState((prev) => ({
+        ...prev,
+        windowVisible: document.visibilityState === 'visible',
+        documentFocused: false,
+      }));
+    };
+    const onNativeFocus = (event: Event) => {
+      const detail = (event as CustomEvent<{ focused?: boolean }>).detail;
+      if (typeof detail?.focused !== 'boolean') return;
+      if (!detail.focused) eligibleBeforeSwitchRef.current = null;
+      setWindowFocusState((prev) =>
+        prev.nativeFocused === detail.focused ? prev : { ...prev, nativeFocused: detail.focused! },
+      );
+    };
+    document.addEventListener('visibilitychange', syncFocus);
+    window.addEventListener('focus', syncFocus);
+    window.addEventListener('blur', onBlurOrHide);
+    window.addEventListener('pagehide', onBlurOrHide);
+    window.addEventListener('muho:window-focus', onNativeFocus);
+    return () => {
+      document.removeEventListener('visibilitychange', syncFocus);
+      window.removeEventListener('focus', syncFocus);
+      window.removeEventListener('blur', onBlurOrHide);
+      window.removeEventListener('pagehide', onBlurOrHide);
+      window.removeEventListener('muho:window-focus', onNativeFocus);
+    };
+  }, []);
+
+  // Determine the single actually-visible AND focused node pane (respects Zoom & multi-pane focus)
+  const focusedVisibleNodeId = useMemo(() => {
+    if (activeView !== 'console' || activeTab !== 'topology') return null;
+    if (zoomedLeafId) {
+      const zLeaf = findLeafById(paneTree, zoomedLeafId);
+      return zLeaf?.content.kind === 'node' ? zLeaf.content.nodeId : null;
+    }
+    const fLeaf = findLeafById(paneTree, focusedLeafId);
+    return fLeaf?.content.kind === 'node' ? fLeaf.content.nodeId : null;
+  }, [activeView, activeTab, paneTree, focusedLeafId, zoomedLeafId]);
+
+  const hasBlockingAckOverlay = Boolean(
+    showWizard ||
+      showMissionTree ||
+      showInbox ||
+      showReconcileModal ||
+      showCommandPalette ||
+      recentSwitcher !== null ||
+      currentTip !== null ||
+      spawnParentId !== undefined ||
+      editTargetNodeId !== null ||
+      editMissionId !== null ||
+      deleteMissionId !== null ||
+      archiveTargetNodeId !== null ||
+      restoreTargetArchive !== null ||
+      deleteTargetNodeId !== null ||
+      mirrorNodeId !== null,
+  );
+
+  // Track nodes observed live in `working` while focused so `working -> done` uses 1500ms confirmation
+  useEffect(() => {
+    if (!activeMission || !focusedVisibleNodeId) return;
+    const node = activeMission.nodes.find((n) => n.id === focusedVisibleNodeId);
+    if (!node) return;
+    const key = `${activeMission.id}:${node.id}`;
+    if (
+      node.status === 'working' &&
+      windowFocusState.windowVisible &&
+      windowFocusState.documentFocused &&
+      windowFocusState.nativeFocused !== false
+    ) {
+      focusedWorkingNodesRef.current.add(key);
+    } else if (node.status !== 'done') {
+      focusedWorkingNodesRef.current.delete(key);
+    }
+  }, [activeMission, focusedVisibleNodeId, windowFocusState]);
+
+  // Auto-ack timer + intentional switch-away immediate confirmation (P0-A + P1-4)
+  useEffect(() => {
+    const prevEligible = eligibleBeforeSwitchRef.current;
+    const focusedNode =
+      activeMission && focusedVisibleNodeId
+        ? activeMission.nodes.find((n) => n.id === focusedVisibleNodeId) ?? null
+        : null;
+
+    // If user intentionally switched away from a rendered, eligible unread `done` node while foregrounded, ack it immediately.
+    if (
+      prevEligible &&
+      windowFocusState.windowVisible &&
+      windowFocusState.documentFocused &&
+      windowFocusState.nativeFocused !== false &&
+      !hasBlockingAckOverlay &&
+      daemonConnected &&
+      onboardingPhase === 'idle' &&
+      (prevEligible.missionId !== (activeMission?.id ?? '') ||
+        prevEligible.nodeId !== (focusedNode?.id ?? ''))
+    ) {
+      eligibleBeforeSwitchRef.current = null;
+      ackNodeCompletion(
+        prevEligible.missionId,
+        prevEligible.nodeId,
+        prevEligible.completionId,
+        prevEligible.legacyMode,
+      );
+    }
+
+    const ptyKey =
+      activeMission && focusedNode ? `${activeMission.id}:${focusedNode.id}` : '';
+    const ptyState = ptyKey ? ptyStateByNodeRef.current.get(ptyKey) : undefined;
+    const observedLiveWorking = Boolean(
+      ptyKey && focusedWorkingNodesRef.current.has(ptyKey),
+    );
+
+    const gate = evaluateAutoAckEligibility({
+      daemonConnected,
+      isTourActive: onboardingPhase !== 'idle',
+      onboardingIdle: onboardingPhase === 'idle',
+      inTopologyConsole: activeView === 'console' && activeTab === 'topology',
+      hasBlockingOverlay: hasBlockingAckOverlay,
+      windowVisible: windowFocusState.windowVisible,
+      documentFocused: windowFocusState.documentFocused,
+      nativeFocused: windowFocusState.nativeFocused,
+      node: focusedNode,
+      paneVisible: Boolean(focusedNode),
+      paneFocused: Boolean(focusedNode),
+      ptyReady: Boolean(ptyState?.ready),
+      ptyAtBottom: Boolean(ptyState?.atBottom),
+      ptyAttachedTerminal: ptyState?.attachedTerminal ?? null,
+      observedLiveTransitionToDone: observedLiveWorking,
+    });
+
+    if (!gate.eligible || !gate.completionId || !activeMission || !focusedNode) {
+      if (autoAckTimerRef.current) {
+        window.clearTimeout(autoAckTimerRef.current.timerId);
+        autoAckTimerRef.current = null;
+      }
+      if (!gate.eligible) {
+        eligibleBeforeSwitchRef.current = null;
+      }
+      return;
+    }
+
+    const timerKey = `${activeMission.id}:${focusedNode.id}:${gate.completionId}`;
+    const legacyMode = Boolean(focusedNode.legacyCompletionMode);
+    eligibleBeforeSwitchRef.current = {
+      missionId: activeMission.id,
+      nodeId: focusedNode.id,
+      completionId: gate.completionId,
+      legacyMode,
+    };
+
+    // Never reset an already-running timer for the exact same completion identity
+    if (autoAckTimerRef.current?.key === timerKey) {
+      return;
+    }
+    if (autoAckTimerRef.current) {
+      window.clearTimeout(autoAckTimerRef.current.timerId);
+      autoAckTimerRef.current = null;
+    }
+
+    const targetMissionId = activeMission.id;
+    const targetNodeId = focusedNode.id;
+    const targetCompletionId = gate.completionId;
+    const timerId = window.setTimeout(() => {
+      if (autoAckTimerRef.current?.key === timerKey) {
+        autoAckTimerRef.current = null;
+      }
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
+      focusedWorkingNodesRef.current.delete(`${targetMissionId}:${targetNodeId}`);
+      eligibleBeforeSwitchRef.current = null;
+      ackNodeCompletion(targetMissionId, targetNodeId, targetCompletionId, legacyMode);
+    }, gate.delayMs);
+    autoAckTimerRef.current = { key: timerKey, timerId };
+  }, [
+    activeMission,
+    focusedVisibleNodeId,
+    activeView,
+    activeTab,
+    daemonConnected,
+    onboardingPhase,
+    hasBlockingAckOverlay,
+    windowFocusState,
+    ptyStateTick,
+    ackNodeCompletion,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      if (autoAckTimerRef.current) {
+        window.clearTimeout(autoAckTimerRef.current.timerId);
+        autoAckTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleNodePtyPresentationChange = useCallback(
+    (nodeId: string, state: PtyPresentationState) => {
+      const mid = activeMission?.id;
+      if (!mid) return;
+      const key = `${mid}:${nodeId}`;
+      const prev = ptyStateByNodeRef.current.get(key);
+      if (
+        prev &&
+        prev.ready === state.ready &&
+        prev.attachedTerminal === state.attachedTerminal &&
+        prev.atBottom === state.atBottom
+      ) {
+        return;
+      }
+      ptyStateByNodeRef.current.set(key, state);
+      setPtyStateTick((v) => v + 1);
+    },
+    [activeMission?.id],
+  );
+
+  const handleNodeUserInteraction = useCallback(
+    (nodeId: string) => {
+      if (!activeMission || focusedVisibleNodeId !== nodeId) return;
+      const node = activeMission.nodes.find((n) => n.id === nodeId) ?? null;
+      const ptyState = ptyStateByNodeRef.current.get(`${activeMission.id}:${nodeId}`);
+      const gate = evaluateAutoAckEligibility({
+        daemonConnected,
+        isTourActive: onboardingPhase !== 'idle',
+        onboardingIdle: onboardingPhase === 'idle',
+        inTopologyConsole: activeView === 'console' && activeTab === 'topology',
+        hasBlockingOverlay: hasBlockingAckOverlay,
+        windowVisible: windowFocusState.windowVisible,
+        documentFocused: windowFocusState.documentFocused,
+        nativeFocused: windowFocusState.nativeFocused,
+        node,
+        paneVisible: true,
+        paneFocused: true,
+        ptyReady: Boolean(ptyState?.ready),
+        ptyAtBottom: Boolean(ptyState?.atBottom),
+        ptyAttachedTerminal: ptyState?.attachedTerminal ?? null,
+        observedLiveTransitionToDone: false,
+      });
+      if (gate.eligible && gate.completionId && node) {
+        if (autoAckTimerRef.current) {
+          window.clearTimeout(autoAckTimerRef.current.timerId);
+          autoAckTimerRef.current = null;
+        }
+        focusedWorkingNodesRef.current.delete(`${activeMission.id}:${nodeId}`);
+        eligibleBeforeSwitchRef.current = null;
+        ackNodeCompletion(
+          activeMission.id,
+          nodeId,
+          gate.completionId,
+          Boolean(node.legacyCompletionMode),
+        );
+      }
+    },
+    [
+      activeMission,
+      focusedVisibleNodeId,
+      daemonConnected,
+      onboardingPhase,
+      activeView,
+      activeTab,
+      hasBlockingAckOverlay,
+      windowFocusState,
+      ackNodeCompletion,
+    ],
+  );
 
   const handleSwapSplitPanes = useCallback(() => {
     const leaves = collectLeaves(paneTreeRef.current);
@@ -6546,6 +7080,8 @@ export const App: React.FC<AppProps> = ({
                   onCaptureGlossaryTerm={(capture) => void handleCaptureGlossaryTerm(capture)}
                   onOpenSystemUpdates={() => openSettings('system')}
                   forceLogPanelOpen={Boolean(currentTourStep?.requireLogPanel)}
+                  onNodePtyPresentationChange={handleNodePtyPresentationChange}
+                  onNodeUserInteraction={handleNodeUserInteraction}
                 />
               )}
 

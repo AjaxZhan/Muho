@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo } from 'react';
 import { CornerDownLeft, History } from 'lucide-react';
 import { tr } from '../i18n';
-import { Mission, MuhoNode, nodeDisplayName } from '../types/muho';
+import { getNodeDisplayStatus, Mission, MuhoNode, nodeDisplayName } from '../types/muho';
 import { MissionMonogram } from './MissionMonogram';
 import { NodeAppIcon } from './NodeAppIcon';
 import { shortHost, StatusDot, WorkingSpinner } from './StatusBadge';
@@ -222,7 +222,7 @@ export const RecentNodeSwitcher: React.FC<RecentNodeSwitcherProps> = ({
                     {item.node.status === 'working' ? (
                       <WorkingSpinner size="xs" />
                     ) : (
-                      <StatusDot status={item.node.status} size="sm" />
+                      <StatusDot status={getNodeDisplayStatus(item.node)} size="sm" />
                     )}
                     <NodeAppIcon node={item.node} />
                     <span className="min-w-0 flex-1">

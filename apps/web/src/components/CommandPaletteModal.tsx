@@ -11,7 +11,7 @@ import {
   FileDiff,
   Columns2,
 } from 'lucide-react';
-import { Mission, nodeDisplayName } from '../types/muho';
+import { getNodeDisplayStatus, Mission, nodeDisplayName } from '../types/muho';
 import { matchesTip, type TipId, workbenchTips } from '../utils/workbenchTips';
 import { StatusDot } from './StatusBadge';
 import { formatCompactRelativeTime } from '../utils/relativeTime';
@@ -145,7 +145,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
           keywords: `${n.id} ${displayName} ${n.hc.machine} ${n.hc.tag} ${n.description} ${n.agent?.role ?? ''} ${m.id} ${m.name}`,
           icon: (
             <span className="inline-flex items-center gap-1.5">
-              <StatusDot status={n.status} size="sm" />
+              <StatusDot status={getNodeDisplayStatus(n)} size="sm" />
               {n.agent ? (
                 <Bot className="h-3.5 w-3.5 text-secondary" />
               ) : (

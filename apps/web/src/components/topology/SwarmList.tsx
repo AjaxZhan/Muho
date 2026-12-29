@@ -1,7 +1,7 @@
 import { tr } from '../../i18n';
 import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
-import { nodeDisplayName, type MuhoNode } from '../../types/muho';
+import { getNodeDisplayStatus, nodeDisplayName, type MuhoNode } from '../../types/muho';
 import { NodeAppIcon } from '../NodeAppIcon';
 import { shortHost } from '../StatusBadge';
 import { buildForest } from './forest';
@@ -119,7 +119,7 @@ export function SwarmList({ nodes, tree, selectedNodeId, onOpenNodeTab }: ListPr
                 {shortHost(node.hc.machine)}
               </span>
               <span className="flex w-[60px] shrink-0 justify-end">
-                <NodeState status={node.status} />
+                <NodeState status={getNodeDisplayStatus(node)} />
               </span>
             </button>
           </div>

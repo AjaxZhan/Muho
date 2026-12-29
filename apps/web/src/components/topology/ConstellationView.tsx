@@ -1,7 +1,7 @@
 import { tr } from '../../i18n';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Boxes, Crosshair } from 'lucide-react';
-import { type MuhoNode, nodeDisplayName } from '../../types/muho';
+import { getNodeDisplayStatus, type MuhoNode, nodeDisplayName } from '../../types/muho';
 import { shortHost, StatusDot } from '../StatusBadge';
 import { NodeAppIcon } from '../NodeAppIcon';
 import { groupBranches } from './forest';
@@ -226,7 +226,7 @@ export function ConstellationView({
             {center ? nodeDisplayName(center) : mission.name || mission.id}
           </span>
           <span className="flex items-center gap-2 text-[12px] opacity-80">
-            {center && <NodeState status={center.status} />}
+            {center && <NodeState status={getNodeDisplayStatus(center)} />}
             {total} {tr('个节点')}
           </span>
         </span>
@@ -373,7 +373,7 @@ export function ConstellationView({
                       {nodeDisplayName(lead)}
                     </span>
                     <span className="mt-0.5 flex items-center gap-2">
-                      <NodeState status={lead.status} />
+                      <NodeState status={getNodeDisplayStatus(lead)} />
                       <span className="truncate text-xs text-muted">
                         {lead.agent?.client ?? tr('终端')}
                       </span>
@@ -394,7 +394,7 @@ export function ConstellationView({
                         <span className="relative flex size-[22px] items-center justify-center rounded-md border border-hairline bg-rail">
                           <NodeAppIcon node={member} className="size-3.5" />
                           <span className="absolute -right-0.5 -bottom-0.5 flex rounded-full bg-surface ring-1 ring-[var(--bg-surface)]">
-                            <StatusDot status={member.status} size="sm" />
+                            <StatusDot status={getNodeDisplayStatus(member)} size="sm" />
                           </span>
                         </span>
                       </button>
@@ -417,7 +417,7 @@ export function ConstellationView({
           >
             <div className="flex items-center justify-between gap-2">
               <strong className="truncate text-primary">{nodeDisplayName(hovered)}</strong>
-              <NodeState status={hovered.status} />
+              <NodeState status={getNodeDisplayStatus(hovered)} />
             </div>
             <div className="mt-1 truncate">
               {shortHost(hovered.hc.machine)} · {hovered.agent?.client ?? tr('终端')}

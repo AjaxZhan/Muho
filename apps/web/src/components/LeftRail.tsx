@@ -35,6 +35,8 @@ import {
 } from 'lucide-react';
 import {
   ConsoleTab,
+  getNodeDisplayStatus,
+  isNodeDoneUnread,
   ThemeId,
   isFrostTheme,
   GitSyncStatusMap,
@@ -272,7 +274,7 @@ function buildTreeEntries(
     let needHuman = 0;
     for (const h of hidden) {
       visited.add(h.id);
-      if (h.status === 'done') done += 1;
+      if (getNodeDisplayStatus(h) === 'done') done += 1;
       else if (h.status === 'blocked') blocked += 1;
       else if (h.status === 'need_human') needHuman += 1;
     }
@@ -340,7 +342,7 @@ function summarizeMissionStatuses(mission: Mission) {
     else if (n.status === 'need_human') {
       needHuman += 1;
       needHumanNodeIds.add(n.id);
-    } else if (n.status === 'done') done += 1;
+    } else if (getNodeDisplayStatus(n) === 'done') done += 1;
     else if (n.status === 'disconnected') disconnected += 1;
     else idle += 1;
   }
@@ -1020,7 +1022,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                   }`}
                 >
                   <span className="flex min-w-0 items-center gap-1.5">
-                    <StatusDot status={n.status} size="sm" />
+                    <StatusDot status={getNodeDisplayStatus(n)} size="sm" />
                     <NodeAppIcon node={n} />
                     <span className="truncate text-[11.5px]">{displayName}</span>
                   </span>
@@ -1221,7 +1223,8 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                       (isSelected && activeTab === 'topology' && activePane === n.id) ||
                       splitNodeId === n.id ||
                       Boolean(splitNodeIds?.has(n.id));
-                    const isColdStatus = n.status === 'idle' || n.status === 'done';
+                    const isColdStatus =
+                      n.status === 'idle' || (n.status === 'done' && !isNodeDoneUnread(n));
                     const isStaleTime =
                       typeof n.lastActiveAt === 'number'
                         ? nowMs - n.lastActiveAt >= COLD_NODE_AGE_MS
@@ -1656,7 +1659,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                     <GripVertical className="size-3.5" />
                                   </span>
                                 )}
-                                <StatusDot status={node.status} size="sm" />
+                                <StatusDot status={getNodeDisplayStatus(node)} size="sm" />
                                 <NodeAppIcon node={node} />
                                 <span className="truncate text-[13.5px]">{displayName}</span>
                                 {isSplitNode && (
@@ -2014,7 +2017,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                     className="group flex items-center justify-between gap-1.5 rounded-lg pr-2 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                   >
                     <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                      <StatusDot status={node.status} size="sm" />
+                      <StatusDot status={getNodeDisplayStatus(node)} size="sm" />
                       <NodeAppIcon node={node} />
                       <span className="truncate text-[12.5px]">{displayName}</span>
                     </span>

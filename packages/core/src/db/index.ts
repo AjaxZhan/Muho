@@ -1,4 +1,5 @@
 import { Database } from 'bun:sqlite';
+import { randomBytes } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { type BunSQLiteDatabase, drizzle } from 'drizzle-orm/bun-sqlite';
@@ -54,9 +55,16 @@ CREATE TABLE IF NOT EXISTS nodes (
   ownership TEXT NOT NULL DEFAULT 'managed',
   interrupt_reason TEXT,
   interrupted_at INTEGER,
-  auto_resume_attempts INTEGER NOT NULL DEFAULT 0
+  auto_resume_attempts INTEGER NOT NULL DEFAULT 0,
+  completion_id TEXT,
+  seen_completion_id TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS nodes_mission_id_idx ON nodes (mission_id, id);
+
+CREATE TABLE IF NOT EXISTS schema_meta (
+  key TEXT PRIMARY KEY NOT NULL,
+  value TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY NOT NULL,
@@ -395,6 +403,8 @@ const MIGRATION_COLUMNS: Array<{ table: string; column: string; definition: stri
   { table: 'nodes', column: 'delivery_hold', definition: 'TEXT' },
   { table: 'nodes', column: 'permissions_json', definition: 'TEXT' },
   { table: 'nodes', column: 'token_generation', definition: 'INTEGER NOT NULL DEFAULT 1' },
+  { table: 'nodes', column: 'completion_id', definition: 'TEXT' },
+  { table: 'nodes', column: 'seen_completion_id', definition: 'TEXT' },
   { table: 'operator_sessions', column: 'harness_version', definition: 'TEXT' },
   { table: 'operator_sessions', column: 'pause_id', definition: 'TEXT' },
   { table: 'operator_sessions', column: 'epoch_turns', definition: 'INTEGER NOT NULL DEFAULT 0' },
@@ -416,6 +426,30 @@ function applyColumnMigrations(sqlite: Database): void {
   }
 }
 
+function applyDataMigrations(sqlite: Database): void {
+  const doneMigKey = 'done_completion_migrated_v1';
+  const run = sqlite.transaction(() => {
+    const flag = sqlite
+      .query('SELECT value FROM schema_meta WHERE key = ?1')
+      .get(doneMigKey) as { value: string } | null;
+    if (flag) return;
+    const rows = sqlite
+      .query("SELECT mission_id, id FROM nodes WHERE hc_status = 'done' AND completion_id IS NULL")
+      .all() as Array<{ mission_id: string; id: string }>;
+    const updateStmt = sqlite.query(
+      'UPDATE nodes SET completion_id = ?1 WHERE mission_id = ?2 AND id = ?3 AND completion_id IS NULL',
+    );
+    for (const row of rows) {
+      const migId = `cmp_mig_${randomBytes(6).toString('hex')}`;
+      updateStmt.run(migId, row.mission_id, row.id);
+    }
+    sqlite
+      .query('INSERT OR REPLACE INTO schema_meta (key, value) VALUES (?1, ?2)')
+      .run(doneMigKey, '1');
+  });
+  run();
+}
+
 /**
  * Opens or initializes `$MUHO_HOME/muho.db` in SQLite WAL mode with foreign keys enabled.
  * Accepts `':memory:'` for fast isolated unit tests.
@@ -427,6 +461,7 @@ export function openMuhoDatabase(dbPath: string): MuhoDatabaseHandle {
   const sqlite = new Database(dbPath, { create: true });
   sqlite.exec(INIT_SQL);
   applyColumnMigrations(sqlite);
+  applyDataMigrations(sqlite);
   sqlite.exec('CREATE UNIQUE INDEX IF NOT EXISTS superagent_action_idx ON superagent_tracks(action_key)');
   const db = drizzle(sqlite, { schema });
   return {

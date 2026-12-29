@@ -309,6 +309,20 @@ export interface MuhoNode {
   autoResumeAttempts?: number;
   status: NodeStatus;
   statusReason?: string;
+  /** Latest known hc-core turn counter for this node. */
+  lastTurn?: number;
+  /** Unique ID minted by Daemon for the current live `done` completion. */
+  completionId?: string | null;
+  /** Completion ID acknowledged by a human Operator/UI client. */
+  seenCompletionId?: string | null;
+  /** True when live `done` observation is still pending binding/event confirmation (pause auto-ack). */
+  completionPending?: boolean;
+  /** Process-scoped monotonic state commit version from Daemon. */
+  statusVersion?: number;
+  /** Process-instance ID that issued `statusVersion`. */
+  daemonInstanceId?: string | null;
+  /** True only when talking to a legacy Daemon whose snapshot omits `completion_id` entirely. */
+  legacyCompletionMode?: boolean;
   /** Explicit ask-human requests can stay open while the terminal continues working. */
   hasPendingRequest?: boolean;
   /** Epoch milliseconds of the most recent known activity for this node. */
@@ -510,7 +524,32 @@ export function nodeDisplayName(node: { id: string; name?: string | null }): str
   return node.name?.trim() || node.id;
 }
 
+/** True when a node is in `done` and its current completion has not yet been acknowledged. */
+export function isNodeDoneUnread(
+  node: Pick<MuhoNode, 'status' | 'completionId' | 'seenCompletionId' | 'completionPending'>,
+): boolean {
+  if (node.status !== 'done') return false;
+  if (node.completionPending) return true;
+  if (!node.completionId) return true;
+  return node.seenCompletionId !== node.completionId;
+}
+
+/**
+ * Unified visual status selector: maps acknowledged `done` completions to grey `idle`
+ * without mutating business `node.status` (preserving completion rates, lastActiveAt, and delivery logic).
+ */
+export function getNodeDisplayStatus(
+  node: Pick<MuhoNode, 'status' | 'completionId' | 'seenCompletionId' | 'completionPending'>,
+): NodeStatus {
+  if (node.status === 'done' && !isNodeDoneUnread(node)) {
+    return 'idle';
+  }
+  return node.status;
+}
+
 export interface Mission {
+  /** Process-instance ID of the Daemon that produced this snapshot. */
+  daemonInstanceId?: string | null;
   id: string;
   name: string;
   background: string;

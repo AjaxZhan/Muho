@@ -55,6 +55,7 @@ import {
   MissionFileReadResponse,
   MissionFileScope,
   MuhoNode,
+  getNodeDisplayStatus,
   nodeDisplayName,
 } from '../../types/muho';
 import {
@@ -2921,7 +2922,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                         {isGitMode ? (
                           <GitBranch className="h-3.5 w-3.5 shrink-0 text-accent" />
                         ) : activeScopeNode ? (
-                          <StatusDot status={activeScopeNode.status} size="sm" />
+                          <StatusDot status={getNodeDisplayStatus(activeScopeNode)} size="sm" />
                         ) : (
                           <HardDrive className="h-3.5 w-3.5 shrink-0 text-muted" />
                         )}
@@ -3016,7 +3017,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                             >
                               <div className="flex items-center justify-between gap-1.5 w-full">
                                 <span className="flex items-center gap-1.5 min-w-0 font-mono-code font-medium truncate">
-                                  <StatusDot status={node.status} size="sm" />
+                                  <StatusDot status={getNodeDisplayStatus(node)} size="sm" />
                                   <span className="truncate">{nodeDisplayName(node)}</span>
                                 </span>
                                 <span className="font-mono-code text-[10px] text-muted shrink-0">
@@ -3634,7 +3635,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                 title={tr('切换文件视图到左侧当前会话 {0} 的工作区', nodeDisplayName(followNode))}
                 className="inline-flex h-6 max-w-[140px] shrink-0 items-center gap-1 rounded-md border border-[var(--accent)]/35 bg-accent-soft/60 px-1.5 text-[10.5px] font-medium text-accent hover:bg-accent-soft transition-colors cursor-pointer"
               >
-                <StatusDot status={followNode.status} size="sm" />
+                <StatusDot status={getNodeDisplayStatus(followNode)} size="sm" />
                 <span className="truncate">{tr('跟随 {0}', nodeDisplayName(followNode))}</span>
               </button>
             )}
