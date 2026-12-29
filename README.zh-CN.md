@@ -17,6 +17,8 @@ Muho 把不同机器、不同编程 CLI 与割裂的上下文统合成同一个 
   <a href="https://github.com/MoonshotAI/kimi-code" title="兼容 Kimi Code"><img src="./docs/assets/cli/kimi-code.svg" height="32" alt="Kimi Code" /></a>
   <a href="https://antigravity.google/product/antigravity-cli/" title="兼容 Antigravity"><img src="./docs/assets/cli/antigravity.svg" height="32" alt="Antigravity" /></a>
   <a href="https://github.com/earendil-works/pi" title="兼容 Pi"><img src="./docs/assets/cli/pi.svg" height="32" alt="Pi" /></a>
+  <a href="https://github.com/can1357/oh-my-pi" title="兼容 Oh My Pi (OMP)"><img src="./docs/assets/cli/omp.svg" height="32" alt="Oh My Pi" /></a>
+  <a href="https://github.com/MiniMax-AI/minimax-code" title="兼容 MiniMax Code"><img src="./docs/assets/cli/minimax-code.svg" height="32" alt="MiniMax Code" /></a>
 </p>
 
 [**下载桌面版**](https://github.com/AjaxZhan/muho/releases/latest) · [**官网与文档站**](https://ajaxzhan.github.io/muho/) · [背后故事](#为什么做-muho) · [核心特色](#核心特色) · [架构设计](#架构设计) · [快速开始](#快速开始) · [English](./README.md)
@@ -53,7 +55,7 @@ https://github.com/user-attachments/assets/4e738afc-86a0-4fbc-8e5e-9cb10c5ab5d5
 围绕 **Mission** 统一承载项目背景、参考资料指针、团队规范（`AGENTS.md`）、跨机共享目录（`shared/`）、DAG 看板（`shared/kanban/`）与跨机会话镜像（`muho session read`）。新起或恢复的 Agent 醒来即掌握全貌——**零 FUSE 挂载、无需反复复述背景**。
 
 ### 2. 跨机器、跨 CLI 自由混编
-自由组合 **Claude Code、Codex、OpenCode、Kimi Code、Antigravity（`agy`）、Pi** 与**纯终端**，横跨笔记本、Mac Mini 与远端 SSH GPU / 研发服务器。每台机器保持各自本地代码目录与隔离 **Git Worktree**；Muho 自动推送零依赖 POSIX `muho` 薄客户端并同步精选 Skill。
+自由组合 **Claude Code、Codex、OpenCode、Kimi Code、Antigravity（`agy`）、Pi、Oh My Pi（`omp`）、MiniMax Code（`mcode`）** 与**纯终端**，横跨笔记本、Mac Mini 与远端 SSH GPU / 研发服务器。每台机器保持各自本地代码目录与隔离 **Git Worktree**；Muho 自动推送零依赖 POSIX `muho` 薄客户端并同步精选 Skill。
 
 ### 3. 可视化动态节点树 & 非破坏性 Reconcile
 在实时**节点树**（`结构图 / 星图 / 甲板`）中一眼看清父子派生、跨机通信流、Worktree 状态与逐行 Diff。声明式 **Reconcile** 将 `mission.yaml` 与实时终端对齐——支持 `--dry-run`、绝不静默误杀、断网自愈，以及一键收编已有 Herdr 终端。
@@ -87,7 +89,7 @@ https://github.com/user-attachments/assets/4e738afc-86a0-4fbc-8e5e-9cb10c5ab5d5
 
 先在运行 Muho Server 的机器上安装 [Herdr Core](https://herdr.dev/core/)（`hc`），用它来托管终端。使用桌面版内置的 Server 时，装在本机即可。在哪台机器上跑 Agent，就在哪台机器上装好相应的 CLI 并登录。
 
-**支持的 CLI** · Codex（`codex`）· Claude Code（`claude`）· OpenCode（`opencode`）· Kimi Code（`kimi`）· Antigravity（`agy`）· Pi（`pi`）
+**支持的 CLI** · Codex（`codex`）· Claude Code（`claude`）· OpenCode（`opencode`）· Kimi Code（`kimi`）· Antigravity（`agy`）· Pi（`pi`）· Oh My Pi（`omp`）· MiniMax Code（`mcode`）
 
 ### 桌面版（推荐）
 

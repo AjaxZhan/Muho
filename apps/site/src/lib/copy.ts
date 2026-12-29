@@ -370,7 +370,7 @@ const EN_COPY: SiteCopy = {
       },
       {
         title: 'Mix Any CLI Across Any Machine',
-        body: 'Combine Claude Code, Codex, OpenCode, Kimi Code, Antigravity (agy), Pi, and Pure Terminals across laptops, Mac Minis, and SSH GPU servers with isolated Git Worktrees per node.',
+        body: 'Combine Claude Code, Codex, OpenCode, Kimi Code, Antigravity (agy), Pi, Oh My Pi (omp), MiniMax Code (mcode), and Pure Terminals across laptops, Mac Minis, and SSH GPU servers with isolated Git Worktrees per node.',
         detail: 'Auto-pushed POSIX Thin Client · Skill sync',
       },
       {
@@ -442,7 +442,7 @@ const EN_COPY: SiteCopy = {
       'Muho Desktop (or CLI + Web) is recommended for daily work. The mobile companion app (apps/mobile) is currently in early beta.',
     copied: 'Copied',
     copy: 'Copy',
-    supportedClisLabel: 'Supported CLIs: Codex · Claude Code · OpenCode · Kimi Code · Antigravity (agy) · Pi · Pure Terminals',
+    supportedClisLabel: 'Supported CLIs: Codex · Claude Code · OpenCode · Kimi Code · Antigravity (agy) · Pi · Oh My Pi (omp) · MiniMax Code (mcode) · Pure Terminals',
     readDocsCta: 'Read the Quickstart Guide',
   },
   docs: {
@@ -675,7 +675,7 @@ const ZH_COPY: SiteCopy = {
       },
       {
         title: '跨机器、跨 CLI 自由混编',
-        body: '自由组合 Claude Code、Codex、OpenCode、Kimi Code、Antigravity（agy）、Pi 与纯终端，横跨笔记本、Mac Mini 与远端 SSH GPU 服务器，按节点隔离 Git Worktree。',
+        body: '自由组合 Claude Code、Codex、OpenCode、Kimi Code、Antigravity（agy）、Pi、Oh My Pi（omp）、MiniMax Code（mcode）与纯终端，横跨笔记本、Mac Mini 与远端 SSH GPU 服务器，按节点隔离 Git Worktree。',
         detail: '自动推送 POSIX 薄客户端 · Skill 同步',
       },
       {
@@ -744,7 +744,7 @@ const ZH_COPY: SiteCopy = {
     mobileNote: '日常使用推荐 Muho 桌面版（或 CLI + Web 界面）。移动端 App（apps/mobile）目前仍处于早期 Beta 阶段。',
     copied: '已复制',
     copy: '复制',
-    supportedClisLabel: '支持的 CLI：Codex · Claude Code · OpenCode · Kimi Code · Antigravity (agy) · Pi · 纯终端',
+    supportedClisLabel: '支持的 CLI：Codex · Claude Code · OpenCode · Kimi Code · Antigravity (agy) · Pi · Oh My Pi (omp) · MiniMax Code (mcode) · 纯终端',
     readDocsCta: '阅读 5 分钟快速开始',
   },
   docs: {

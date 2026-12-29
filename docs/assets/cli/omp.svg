@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="32" viewBox="0 0 108 32">
+  <title>Oh My Pi</title>
+  <style>
+    svg { color: #24292f }
+    .surface { fill: #f6f8fa; stroke: #d1d9e0 }
+    @media (prefers-color-scheme: dark) {
+      svg { color: #f0f6fc }
+      .surface { fill: #212830; stroke: #3d444d }
+    }
+  </style>
+  <rect class="surface" x="0.5" y="0.5" width="107" height="31" rx="9"/>
+  <svg x="10" y="7" height="18" viewBox="0 0 24 24" width="18" fill="none">
+    <circle cx="12" cy="12" r="9.5" stroke="#0d9488" stroke-width="2"/>
+    <path d="M7.2 8.8H16.8M9.6 8.8V16.2M14.4 8.8V15C14.4 15.8 15 16.2 15.9 16.2" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <text x="35" y="21" fill="currentColor" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="bold">Oh My Pi</text>
+</svg>

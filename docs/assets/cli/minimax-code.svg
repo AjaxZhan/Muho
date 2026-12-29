@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="144" height="32" viewBox="0 0 144 32">
+  <title>MiniMax Code</title>
+  <style>
+    svg { color: #24292f }
+    .surface { fill: #f6f8fa; stroke: #d1d9e0 }
+    @media (prefers-color-scheme: dark) {
+      svg { color: #f0f6fc }
+      .surface { fill: #212830; stroke: #3d444d }
+    }
+  </style>
+  <rect class="surface" x="0.5" y="0.5" width="143" height="31" rx="9"/>
+  <svg x="10" y="7" height="18" viewBox="0 0 24 24" width="18" fill="none">
+    <path d="M3.5 18.8V6.2L9.2 12.6L12 9.1L14.8 12.6L20.5 6.2V18.8" stroke="#c026d3" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>
+  </svg>
+  <text x="35" y="21" fill="currentColor" font-family="Arial, Helvetica, sans-serif" font-size="14" font-weight="bold">MiniMax Code</text>
+</svg>

@@ -17,6 +17,8 @@ with a visual node tree, non-interrupting messaging, a central **Muho Bot**, and
   <a href="https://github.com/MoonshotAI/kimi-code" title="Works with Kimi Code"><img src="./docs/assets/cli/kimi-code.svg" height="32" alt="Kimi Code" /></a>
   <a href="https://antigravity.google/product/antigravity-cli/" title="Works with Antigravity"><img src="./docs/assets/cli/antigravity.svg" height="32" alt="Antigravity" /></a>
   <a href="https://github.com/earendil-works/pi" title="Works with Pi"><img src="./docs/assets/cli/pi.svg" height="32" alt="Pi" /></a>
+  <a href="https://github.com/can1357/oh-my-pi" title="Works with Oh My Pi (OMP)"><img src="./docs/assets/cli/omp.svg" height="32" alt="Oh My Pi" /></a>
+  <a href="https://github.com/MiniMax-AI/minimax-code" title="Works with MiniMax Code"><img src="./docs/assets/cli/minimax-code.svg" height="32" alt="MiniMax Code" /></a>
 </p>
 
 [**Download Desktop**](https://github.com/AjaxZhan/muho/releases/latest) · [**Website & Docs**](https://ajaxzhan.github.io/muho/) · [The Story](#why-muho) · [Features](#what-makes-muho-different) · [Architecture](#architecture) · [Quick start](#quick-start) · [简体中文](./README.zh-CN.md)
@@ -53,7 +55,7 @@ Your notes and draft live on your laptop (**Claude Code**). Your experiments run
 Organize work around a **Mission** with shared background, reference pointers, team rules (`AGENTS.md`), a `shared/` folder, a DAG task board (`shared/kanban/`), and readable session mirrors (`muho session read`). Every new or resumed agent wakes up aligned — **no FUSE mounts, no repeated briefings**.
 
 ### 2. Mix the Best CLI Across Any Machine
-Run **Claude Code, Codex, OpenCode, Kimi Code, Antigravity (`agy`), Pi**, and **Pure Terminals** together across your laptop, Mac Mini, and SSH GPU/dev servers. Each machine keeps its own checkout and isolated **Git Worktrees**; Muho auto-pushes a zero-dep POSIX `muho` client and syncs your skills.
+Run **Claude Code, Codex, OpenCode, Kimi Code, Antigravity (`agy`), Pi, Oh My Pi (`omp`), MiniMax Code (`mcode`)**, and **Pure Terminals** together across your laptop, Mac Mini, and SSH GPU/dev servers. Each machine keeps its own checkout and isolated **Git Worktrees**; Muho auto-pushes a zero-dep POSIX `muho` client and syncs your skills.
 
 ### 3. Live Visual Node Tree & Safe Reconcile
 Track parent-child delegations, cross-node message flows, worktrees, and inline diffs in a live **Node Tree** (`Hierarchy`, `Constellation`, `Flight Deck`). Declarative **Reconcile** keeps `mission.yaml` aligned with live terminals — `--dry-run` preview, zero silent kills, auto-resume, and one-click adoption of running Herdr panes.
@@ -87,7 +89,7 @@ Spot an unfamiliar paper term, CUDA flag, or acronym in live agent output? Captu
 
 Install [Herdr Core](https://herdr.dev/core/) (`hc`) on the machine running Muho Server (for a local Desktop setup, that's your own computer). Install and sign in to each coding CLI on the machines where you plan to run it.
 
-**Supported CLIs** · Codex (`codex`) · Claude Code (`claude`) · OpenCode (`opencode`) · Kimi Code (`kimi`) · Antigravity (`agy`) · Pi (`pi`)
+**Supported CLIs** · Codex (`codex`) · Claude Code (`claude`) · OpenCode (`opencode`) · Kimi Code (`kimi`) · Antigravity (`agy`) · Pi (`pi`) · Oh My Pi (`omp`) · MiniMax Code (`mcode`)
 
 ### Desktop (Recommended)
 
