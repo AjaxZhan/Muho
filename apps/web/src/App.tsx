@@ -113,6 +113,9 @@ import { SuperAgentPanel } from './components/superagent/SuperAgentPanel';
 import { GlossaryDrawer, GlossaryDrawerTab } from './components/GlossaryDrawer';
 import { MachinesTabId, MachinesView } from './components/MachinesView';
 import {
+  ComponentAvailableNotice,
+  ComponentUpdateProgress,
+  ComponentUpdateSummary,
   DISMISSED_UPDATE_NOTICE_SESSION_KEY,
   IGNORED_COMPONENT_UPDATE_STORAGE_KEY,
   resolveUpdateNotice,
@@ -392,6 +395,11 @@ export const App: React.FC<AppProps> = ({
   const [hcUpdateCheck, setHcUpdateCheck] = useState<HcUpdateCheckResult | null>(null);
   const [harnessUpdateCheck, setHarnessUpdateCheck] = useState<HarnessUpdateCheckResult | null>(null);
   const [startingMuhoUpdate, setStartingMuhoUpdate] = useState(false);
+  const [componentUpdateProgress, setComponentUpdateProgress] =
+    useState<ComponentUpdateProgress | null>(null);
+  const [componentUpdateSummary, setComponentUpdateSummary] =
+    useState<ComponentUpdateSummary | null>(null);
+  const [refreshingIdleSessions, setRefreshingIdleSessions] = useState(false);
   const [dismissedUpdateKeys, setDismissedUpdateKeys] = useState<Set<string>>(() => {
     try {
       if (typeof window === 'undefined') return new Set<string>();
@@ -934,6 +942,8 @@ export const App: React.FC<AppProps> = ({
       setMuhoUpdateStatus(null);
       setHcUpdateCheck(null);
       setHarnessUpdateCheck(null);
+      setComponentUpdateProgress(null);
+      setComponentUpdateSummary(null);
       return;
     }
     let cancelled = false;
@@ -1078,6 +1088,178 @@ export const App: React.FC<AppProps> = ({
     [daemonConnected, handleDismissUpdateNotice, pushToast],
   );
 
+  const handleStartComponentUpdatesFromNotice = useCallback(
+    async (notice: ComponentAvailableNotice) => {
+      if (!daemonConnected || componentUpdateProgress?.active) return;
+      type UpdateTask =
+        | { kind: 'hc'; label: string }
+        | { kind: 'harness'; client: HarnessClient; label: string };
+      const tasks: UpdateTask[] = [];
+      if (notice.hc) {
+        tasks.push({ kind: 'hc', label: 'hc-core' });
+      }
+      for (const h of notice.harnesses) {
+        if (h.canAutoUpdate) {
+          tasks.push({ kind: 'harness', client: h.client, label: h.displayName });
+        }
+      }
+      if (tasks.length === 0) return;
+
+      setComponentUpdateSummary(null);
+      // Clear any previous dismissal of the updating key so progress shows cleanly
+      setDismissedUpdateKeys((prev) => {
+        const updatingKey = `components-updating:${tasks.length}`;
+        if (!prev.has(updatingKey)) return prev;
+        const next = new Set(prev);
+        next.delete(updatingKey);
+        return next;
+      });
+
+      const updatedLabels: string[] = [];
+      const failedLabels: string[] = [];
+      const updatedHarnessClients = new Set<HarnessClient>();
+      let completed = 0;
+
+      for (const task of tasks) {
+        setComponentUpdateProgress({
+          active: true,
+          total: tasks.length,
+          completed,
+          currentLabel: task.label,
+        });
+        try {
+          if (task.kind === 'hc') {
+            const res = await daemonApi.updateHcLocal({ syncRemotes: false });
+            updatedLabels.push(
+              res.currentVersion ? `hc-core ${res.currentVersion}` : 'hc-core',
+            );
+          } else {
+            const res = await daemonApi.updateLocalHarness(task.client);
+            if (res.ok) {
+              updatedHarnessClients.add(task.client);
+              updatedLabels.push(
+                res.currentVersion ? `${task.label} v${res.currentVersion}` : task.label,
+              );
+            } else {
+              failedLabels.push(task.label);
+            }
+          }
+        } catch {
+          failedLabels.push(task.label);
+        }
+        completed += 1;
+      }
+
+      setComponentUpdateProgress(null);
+
+      // Refresh cached component statuses to collect exact post-update stale sessions
+      const [freshHc, freshHarness] = await Promise.all([
+        daemonApi.checkHcUpdates(false).catch(() => null),
+        daemonApi.checkHarnessUpdates(false).catch(() => null),
+      ]);
+      if (freshHc) setHcUpdateCheck(freshHc);
+      if (freshHarness) setHarnessUpdateCheck(freshHarness);
+
+      const idleStaleClientSet = new Set<HarnessClient>();
+      let idleStaleCount = 0;
+      let workingStaleCount = 0;
+
+      for (const entry of freshHarness?.harnesses ?? []) {
+        if (!updatedHarnessClients.has(entry.client)) continue;
+        for (const sn of entry.staleNodes ?? []) {
+          if (sn.status === 'working') {
+            workingStaleCount += 1;
+          } else {
+            idleStaleCount += 1;
+            idleStaleClientSet.add(entry.client);
+          }
+        }
+      }
+
+      if (failedLabels.length > 0) {
+        pushToast({
+          tone: 'warning',
+          title:
+            updatedLabels.length > 0 ? tr('部分组件更新失败') : tr('组件更新失败'),
+          description: failedLabels.join(' · '),
+          actionLabel: tr('查看详情'),
+          onAction: () => {
+            if (activeView !== 'settings') {
+              setPrevNonSettingsView(activeView);
+            }
+            setSettingsSection('system');
+            setActiveView('settings');
+          },
+        });
+      }
+
+      if (idleStaleCount > 0 || workingStaleCount > 0) {
+        setComponentUpdateSummary({
+          id: `${Date.now()}`,
+          updatedLabels,
+          failedLabels,
+          idleStaleClients: Array.from(idleStaleClientSet),
+          idleStaleCount,
+          workingStaleCount,
+        });
+      } else if (updatedLabels.length > 0) {
+        pushToast({
+          tone: 'success',
+          title: tr('组件更新完成'),
+          description: updatedLabels.join(' · '),
+        });
+      }
+    },
+    [daemonConnected, componentUpdateProgress?.active, activeView, pushToast],
+  );
+
+  const handleRestartIdleSessionsFromNotice = useCallback(
+    async (summary: ComponentUpdateSummary) => {
+      if (!daemonConnected || refreshingIdleSessions) return;
+      setRefreshingIdleSessions(true);
+      let totalRefreshed = 0;
+      let totalFailed = 0;
+      try {
+        for (const client of summary.idleStaleClients) {
+          try {
+            const res = await daemonApi.refreshStaleHarnessNodes(client, {
+              includeWorking: false,
+            });
+            totalRefreshed += res.refreshed;
+            totalFailed += res.failed;
+          } catch {
+            totalFailed += 1;
+          }
+        }
+        const freshHarness = await daemonApi.checkHarnessUpdates(false).catch(() => null);
+        if (freshHarness) setHarnessUpdateCheck(freshHarness);
+        setComponentUpdateSummary(null);
+
+        if (totalFailed > 0) {
+          pushToast({
+            tone: 'warning',
+            title: tr('部分旧会话重启失败'),
+            description: tr('成功 {0} 个，失败 {1} 个', totalRefreshed, totalFailed),
+          });
+        } else if (totalRefreshed > 0) {
+          pushToast({
+            tone: 'success',
+            title: tr('已重启 {0} 个空闲旧会话', totalRefreshed),
+            description: tr('原会话上下文已无损恢复，新版本已生效'),
+          });
+        } else {
+          pushToast({
+            tone: 'info',
+            title: tr('当前没有需要重启的空闲旧会话'),
+          });
+        }
+      } finally {
+        setRefreshingIdleSessions(false);
+      }
+    },
+    [daemonConnected, refreshingIdleSessions, pushToast],
+  );
+
   const activeUpdateNotice = useMemo(() => {
     if (!daemonConnected) return null;
     if (activeView === 'settings' && settingsSection === 'system') return null;
@@ -1086,6 +1268,8 @@ export const App: React.FC<AppProps> = ({
       muhoUpdate: muhoUpdateStatus,
       hcUpdate: hcUpdateCheck,
       harnessUpdate: harnessUpdateCheck,
+      componentUpdateProgress,
+      componentUpdateSummary,
       dismissedKeys: dismissedUpdateKeys,
       ignoredComponentFingerprint: ignoredComponentUpdate,
     });
@@ -1097,6 +1281,8 @@ export const App: React.FC<AppProps> = ({
     muhoUpdateStatus,
     hcUpdateCheck,
     harnessUpdateCheck,
+    componentUpdateProgress,
+    componentUpdateSummary,
     dismissedUpdateKeys,
     ignoredComponentUpdate,
   ]);
@@ -6945,7 +7131,15 @@ export const App: React.FC<AppProps> = ({
             }
             startingUpdate={startingMuhoUpdate}
             restarting={restartingDaemon}
+            refreshingIdleSessions={refreshingIdleSessions}
             onStartMuhoUpdate={(version) => void handleStartMuhoUpdateFromNotice(version)}
+            onStartComponentUpdates={(notice) =>
+              void handleStartComponentUpdatesFromNotice(notice)
+            }
+            onRestartIdleSessions={(summary) =>
+              void handleRestartIdleSessionsFromNotice(summary)
+            }
+            onDismissComponentSummary={() => setComponentUpdateSummary(null)}
             onRestartToApply={() => void handleRelaunchAfterUpdateFromNotice()}
             onOpenUpdates={() => openSettings('system')}
             onSkipMuhoVersion={(version) => void handleSkipMuhoVersionFromNotice(version)}

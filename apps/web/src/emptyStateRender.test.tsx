@@ -2865,12 +2865,66 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
       ]),
     });
     expect(multiNotice?.kind).toBe('components_available');
+    if (multiNotice?.kind === 'components_available') {
+      expect(multiNotice.canAutoUpdate).toBe(true);
+    }
+
+    // Background component updating progress & post-update idle session restart prompt
+    const updatingNotice = resolveUpdateNotice({
+      muhoUpdate: makeMuhoStatus(),
+      hcUpdate: hcAvail,
+      harnessUpdate: makeHarnessCheck(),
+      componentUpdateProgress: {
+        active: true,
+        total: 2,
+        completed: 1,
+        currentLabel: 'Codex',
+      },
+    });
+    expect(updatingNotice?.kind).toBe('components_updating');
+
+    const updatedIdleNotice = resolveUpdateNotice({
+      muhoUpdate: makeMuhoStatus(),
+      hcUpdate: makeHcCheck(),
+      harnessUpdate: makeHarnessCheck(),
+      componentUpdateSummary: {
+        id: 'done-1',
+        updatedLabels: ['Codex v0.41.0'],
+        failedLabels: [],
+        idleStaleClients: ['codex'],
+        idleStaleCount: 2,
+        workingStaleCount: 1,
+      },
+    });
+    expect(updatedIdleNotice?.kind).toBe('components_updated');
+
+    const updatedWorkingOnlyNotice = resolveUpdateNotice({
+      muhoUpdate: makeMuhoStatus(),
+      hcUpdate: makeHcCheck(),
+      harnessUpdate: makeHarnessCheck(),
+      componentUpdateSummary: {
+        id: 'done-2',
+        updatedLabels: ['Codex v0.41.0', 'Claude Code v2.1.0'],
+        failedLabels: [],
+        idleStaleClients: [],
+        idleStaleCount: 0,
+        workingStaleCount: 2,
+      },
+    });
+    expect(updatedWorkingOnlyNotice?.kind).toBe('components_updated');
 
     // SSR smoke rendering across all notice kinds in both zh-CN and en locales
-    const notices = [noticeMuho, progressNotice, readyNotice, noticeFallback, multiNotice].filter(
-      (n): n is NonNullable<typeof n> => n !== null,
-    );
-    expect(notices.length).toBe(5);
+    const notices = [
+      noticeMuho,
+      progressNotice,
+      readyNotice,
+      updatingNotice,
+      updatedIdleNotice,
+      updatedWorkingOnlyNotice,
+      noticeFallback,
+      multiNotice,
+    ].filter((n): n is NonNullable<typeof n> => n !== null);
+    expect(notices.length).toBe(8);
     try {
       for (const locale of ['zh-CN', 'en'] as const) {
         setLanguage(locale);
@@ -2879,6 +2933,9 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
             <UpdateNoticeCard
               notice={notice}
               onStartMuhoUpdate={noop}
+              onStartComponentUpdates={noop}
+              onRestartIdleSessions={noop}
+              onDismissComponentSummary={noop}
               onRestartToApply={noop}
               onOpenUpdates={noop}
               onSkipMuhoVersion={noop}
@@ -2888,6 +2945,12 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
           );
           expect(html).toContain(`data-update-notice="${notice.kind}"`);
           expect(html).not.toContain('undefined');
+          if (notice.kind === 'components_available' && notice.canAutoUpdate) {
+            expect(html).toContain(locale === 'zh-CN' ? '帮我更新' : 'Update for me');
+          }
+          if (notice.kind === 'components_updated' && notice.summary.idleStaleCount > 0) {
+            expect(html).toContain(locale === 'zh-CN' ? '重启空闲会话' : 'Restart idle sessions');
+          }
         }
       }
     } finally {
