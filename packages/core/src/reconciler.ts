@@ -135,6 +135,13 @@ export function isTerminalForegroundShell(term: HcTerminal | null | undefined): 
   return isPlainInteractiveShellArgv(term.argv);
 }
 
+export interface ReconcileLaunchContext {
+  missionId: string;
+  node: NodeConfig;
+  action: 'spawn' | 'resume';
+  effectiveWorkspacePath: string;
+}
+
 export interface ReconcileLaunchSpec {
   argv?: string[];
   line?: string;
@@ -171,12 +178,7 @@ export interface ReconcileMissionOptions {
   /** Optional hook invoked right before Reconciler kills a stale bare-shell terminal during replacement. */
   onBeforeKillTerminal?: (address: string) => void;
   /** Custom launch spec resolver; falls back to HarnessAdapter / plain shell when omitted. */
-  resolveLaunch?: (ctx: {
-    missionId: string;
-    node: NodeConfig;
-    action: 'spawn' | 'resume';
-    effectiveWorkspacePath: string;
-  }) => ReconcileLaunchSpec | Promise<ReconcileLaunchSpec>;
+  resolveLaunch?: (ctx: ReconcileLaunchContext) => ReconcileLaunchSpec | Promise<ReconcileLaunchSpec>;
 }
 
 export interface ReconcileMissionResult {
@@ -542,12 +544,7 @@ async function fetchObservedTerminals(
   return Array.from(byAddr.values());
 }
 
-function defaultResolveLaunch(ctx: {
-  missionId: string;
-  node: NodeConfig;
-  action: 'spawn' | 'resume';
-  effectiveWorkspacePath: string;
-}): ReconcileLaunchSpec {
+function defaultResolveLaunch(ctx: ReconcileLaunchContext): ReconcileLaunchSpec {
   const adapter = ctx.node.agent ? getHarnessAdapter(ctx.node.agent.client) : new TerminalAdapter();
   const launchCtx = {
     missionId: ctx.missionId,
@@ -626,7 +623,7 @@ export async function reconcileMission(
     recentLaunchAtByNode: options.recentLaunchAtByNode,
   });
 
-  // Resolve effective workspaces using live parent cwds when not explicitly provided
+  // Resolve paths in launch order so children can inherit a newly provisioned worktree.
   const liveCwdByNodeId = new Map<string, string>();
   for (const t of observedBefore) {
     if (t.state === 'live' && t.labels['muho.mission'] === missionId && t.labels['muho.node']) {
@@ -634,27 +631,6 @@ export async function reconcileMission(
     }
   }
   const effectiveWorkspaces: Record<string, string> = { ...(options.effectiveWorkspaces ?? {}) };
-  for (const node of sortedNodes) {
-    if (!effectiveWorkspaces[node.id]) {
-      const inherited = node.workspace.inherit_from
-        ? (effectiveWorkspaces[node.workspace.inherit_from] ??
-          liveCwdByNodeId.get(node.workspace.inherit_from))
-        : undefined;
-      effectiveWorkspaces[node.id] =
-        inherited ?? liveCwdByNodeId.get(node.id) ?? node.workspace.path;
-    }
-  }
-
-  if (dryRun) {
-    return {
-      before,
-      applied: [],
-      after: before,
-      updatedNodes: desiredNodes.map((n) => ({ ...n, hc: { ...n.hc } })),
-      effectiveWorkspaces,
-    };
-  }
-
   const planByNodeId = new Map(before.map((e) => [e.nodeId, e]));
   const machineByNodeId = new Map(sortedNodes.map((n) => [n.id, n.hc.machine]));
   const addressByNodeId = new Map<string, string>();
@@ -668,6 +644,15 @@ export async function reconcileMission(
   const spawnedAtByNode = new Map<string, number>(options.recentLaunchAtByNode ?? []);
 
   for (const node of sortedNodes) {
+    if (!effectiveWorkspaces[node.id]) {
+      const inherited = node.workspace.inherit_from
+        ? (effectiveWorkspaces[node.workspace.inherit_from] ??
+          liveCwdByNodeId.get(node.workspace.inherit_from))
+        : undefined;
+      effectiveWorkspaces[node.id] =
+        inherited ?? liveCwdByNodeId.get(node.id) ?? node.workspace.path;
+    }
+    if (dryRun) continue;
     const entry = planByNodeId.get(node.id);
     if (!entry) continue;
 
@@ -710,6 +695,7 @@ export async function reconcileMission(
       action,
       effectiveWorkspacePath,
     });
+    const cwd = launch.cwd ?? effectiveWorkspacePath;
 
     const parentAddress = node.parent
       ? resolveHcParentForTargetMachine({
@@ -721,7 +707,7 @@ export async function reconcileMission(
     const spawned = await hc.terminalRun({
       on: node.hc.machine !== 'local' ? node.hc.machine : undefined,
       name: launch.name,
-      cwd: launch.cwd ?? effectiveWorkspacePath,
+      cwd,
       argv: launch.argv,
       line: launch.line,
       env: launch.env,
@@ -736,6 +722,7 @@ export async function reconcileMission(
       size: launch.size,
     });
 
+    effectiveWorkspaces[node.id] = cwd;
     addressByNodeId.set(node.id, spawned.address);
     spawnedAtByNode.set(node.id, Date.now());
 
@@ -748,7 +735,7 @@ export async function reconcileMission(
           spaceName: node.hc.space,
           existingSpaceId: options.herdrSpaceByName?.[node.hc.space],
           tabName,
-          cwd: launch.cwd ?? effectiveWorkspacePath,
+          cwd,
           address: spawned.address,
           previousAddress: entry.hcAddress,
         })
@@ -762,8 +749,18 @@ export async function reconcileMission(
       nodeId: node.id,
       action,
       hcAddress: spawned.address,
-      effectiveWorkspacePath,
+      effectiveWorkspacePath: cwd,
     });
+  }
+
+  if (dryRun) {
+    return {
+      before,
+      applied: [],
+      after: before,
+      updatedNodes: desiredNodes.map((n) => ({ ...n, hc: { ...n.hc } })),
+      effectiveWorkspaces,
+    };
   }
 
   const updatedNodes = desiredNodes.map((n) => ({

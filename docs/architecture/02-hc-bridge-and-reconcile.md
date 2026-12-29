@@ -27,6 +27,7 @@ diagram: ../diagrams/03-reconcile-state-machine.html
 - **已有终端无损接入（`ownership: adopted`）**：接入现存 `hc` 终端（含 Herdr Space 中已运行的 Codex / Claude / Agy / Pi / OpenCode / Kimi Agent 会话或 `bun` / `npm run dev` / `uvicorn` 普通终端）时，自动根据 `status.app` 与 `foreground` 识别运行中的 Agent 客户端及真实 `foreground.cwd`，支持按父子拓扑顺序原子批量接入；仅经 `terminal.label` 叠加 `muho.*` + `muho.ownership=adopted`，**绝不覆写已有的 `herdr.space` / `herdr.tab` / `herdr.seen` / `where`**。对已接入的 Agent 会话，Daemon 自动落盘受限权限的 `$MUHO_HOME/node-env/<mission>/<node>.env`（配合 `muho --as <mission>/<node>` 与可选 `--bootstrap` 非打断通知，无需重启原进程即可按受管 Node 身份协作）；解绑、归档或删除 Mission 时默认仅剥离 `muho.*` 标签（保留原进程继续运行），且 Reconciler 拒绝跨 Mission 抢占已归属其他 Mission 的活终端。
 
 ## 3. Worktree 生命周期与子节点路径继承
+- 新开、恢复和 Reconcile 重建节点时，按当前 `workspace.path`、隔离方式和继承关系解析启动目录。本机展开 `~` 和相对路径。启动成功后将传入 `terminal.run.cwd` 的路径回写到 `effective_workspace_path`，同一轮启动的子节点可直接继承该路径。
 - 节点开启 `isolation: git-worktree` 时，经 `hc machine.exec` 在 `<repo>/.muho-worktrees/<mission_id>/<node_id>` 创建独立 worktree（并登记 `.git/info/exclude` 防污染 `git status`），持久化为 **`effective_workspace_path`**。
 - 纯 Terminal 子节点（如 `exp_runner_r2`）默认启用 `workspace.inherit_from: <parent_node_id>`，直接落在父节点的 `effective_workspace_path` 内运行训练，避免误跑未修改的主仓库。
 

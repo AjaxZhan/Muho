@@ -686,6 +686,13 @@ describe('ADR-0008: Session-Centric Archiving & Multi-Harness Native Resume', ()
             workspace: { path: repoDir, isolation: 'git-worktree' },
             agent: { client: 'codex', role: 'Worker' },
           },
+          {
+            id: 'runner',
+            parent: 'wt_node',
+            hc: { machine: 'local', space: 'main', tag: 'runner' },
+            workspace: { path: repoDir, inherit_from: 'wt_node' },
+            agent: null,
+          },
         ],
       }),
     );
@@ -700,6 +707,17 @@ describe('ADR-0008: Session-Centric Archiving & Multi-Harness Native Resume', ()
     expect(daemon.store.getNodeRow('wt-qa', 'wt_node')?.effectiveWorkspacePath).toBe(
       expectedWtPath,
     );
+    const runner = daemon.store.getNodeRow('wt-qa', 'runner')!;
+    expect((await hc.terminalGet(runner.hcAddress!)).cwd).toBe(expectedWtPath);
+    const restart = await fetch(`${info.url}/api/ui/missions/wt-qa/nodes/runner/resume`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ workspace: muhoHome }),
+    });
+    expect(restart.status).toBe(200);
+    const moved = daemon.store.getNodeRow('wt-qa', 'runner')!;
+    expect(moved.inheritFrom).toBeNull();
+    expect((await hc.terminalGet(moved.hcAddress!)).cwd).toBe(muhoHome);
 
     // Minor #10: worktree-status reports clean, then dirty after uncommitted file creation
     const cleanSt = await (

@@ -31,6 +31,15 @@ import { redactSecrets } from './redact.ts';
 export const GLOBAL_ACTIVITY_MISSION_ID = '_global';
 export const ACTIVITY_HOUR_MS = 3_600_000;
 
+export function nodeWorkspaceChanged(previous: typeof schema.nodes.$inferSelect, node: NodeConfig) {
+  return (
+    previous.hcMachine !== node.hc.machine ||
+    previous.workspacePath !== node.workspace.path ||
+    previous.isolation !== node.workspace.isolation ||
+    previous.inheritFrom !== (node.workspace.inherit_from ?? null)
+  );
+}
+
 export interface Activity24hBucket {
   bucketTs: number;
   busyMs: number;
@@ -783,6 +792,10 @@ export class MissionStore {
 
     for (const node of nodes) {
       const prev = existingRows.get(node.id);
+      const effectiveWorkspacePath =
+        prev && !nodeWorkspaceChanged(prev, node)
+          ? (prev.effectiveWorkspacePath ?? node.workspace.path)
+          : node.workspace.path;
       const hcAddress = node.hc.address ?? prev?.hcAddress ?? null;
       const clientChanged = Boolean(
         prev?.client && node.agent?.client && prev.client !== node.agent.client,
@@ -806,7 +819,7 @@ export class MissionStore {
           hcTag: node.hc.tag,
           hcAddress,
           workspacePath: node.workspace.path,
-          effectiveWorkspacePath: prev?.effectiveWorkspacePath ?? node.workspace.path,
+          effectiveWorkspacePath,
           isolation: node.workspace.isolation,
           inheritFrom: node.workspace.inherit_from ?? null,
           client: node.agent?.client ?? null,
@@ -837,6 +850,7 @@ export class MissionStore {
             hcTag: node.hc.tag,
             hcAddress,
             workspacePath: node.workspace.path,
+            effectiveWorkspacePath,
             isolation: node.workspace.isolation,
             inheritFrom: node.workspace.inherit_from ?? null,
             client: node.agent?.client ?? null,
@@ -1054,6 +1068,13 @@ export class MissionStore {
             }
           : existing.agent,
     };
+    if (
+      patch.workspace?.path !== undefined &&
+      patch.workspace.path !== existing.workspace.path &&
+      patch.workspace.inherit_from === undefined
+    ) {
+      delete merged.workspace.inherit_from;
+    }
     if (merged.agent && !mergedConfig) {
       delete merged.agent.config;
     }

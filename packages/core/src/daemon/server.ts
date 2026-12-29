@@ -107,6 +107,7 @@ import {
 import {
   buildManagedLabels,
   isAgentTerminalFallenBackToShell,
+  type ReconcileLaunchContext,
   reconcileMission,
   resolveHcParentForTargetMachine,
   stripMuhoLabels,
@@ -123,6 +124,7 @@ import { SkillSyncService } from '../skills/skill-sync.ts';
 import {
   GLOBAL_ACTIVITY_MISSION_ID,
   MissionStore,
+  nodeWorkspaceChanged,
   sha256Hex,
   writeAtomicFile,
 } from '../storage/mission-store.ts';
@@ -2156,19 +2158,12 @@ export class MuhoDaemon {
 
     let spawned = false;
     try {
-      const existingRow = this.store.getNodeRow(missionId, dispatcherId);
-      const effectiveWorkspaces: Record<string, string> = {
-        [dispatcherId]: existingRow?.effectiveWorkspacePath
-          ? this.resolveLocalWorkspacePath(existingRow.effectiveWorkspacePath)
-          : this.resolveLocalWorkspacePath(dispatcherCfg.workspace.path),
-      };
       const herdrSpaceByName = await this.getHerdrSpaceMap();
       const rec = await reconcileMission({
         missionId,
         desiredNodes: [dispatcherCfg],
         hc: this.hc,
         respawnStopped: true,
-        effectiveWorkspaces,
         herdrSpaceByName,
         herdrSync: this.activeHerdrSync,
         resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
@@ -2374,6 +2369,14 @@ export class MuhoDaemon {
       throw new Error(`Node "${nodeId}" not in mission.yaml`);
     }
 
+    // Prepare the target before stopping the current terminal, including on a change of repo.
+    const inheritedFrom = nodeCfg.workspace.inherit_from;
+    const source = inheritedFrom ? this.store.getNodeRow(missionId, inheritedFrom) : undefined;
+    const resolvedCwd = await this.prepareLaunchWorkspace(
+      missionId,
+      nodeCfg,
+      source?.effectiveWorkspacePath ?? source?.workspacePath,
+    );
     const prevAddress = nodeRow.hcAddress;
     // Kill old live managed PTY (or stale bare-shell fallback PTY on adopted Agent Nodes) before launching replacement
     if (nodeRow.hcAddress) {
@@ -2385,7 +2388,6 @@ export class MuhoDaemon {
       this.terminalAddrToNode.delete(nodeRow.hcAddress);
     }
 
-    const rawEffectiveWorkspace = nodeRow.effectiveWorkspacePath ?? nodeCfg.workspace.path;
     // Prefer SQLite runtime sessionId (latest from hooks/discovery) over a potentially stale
     // mission.yaml pin, and keep both stores synchronized below.
     let effectiveSessionId = options?.forceFresh
@@ -2404,10 +2406,6 @@ export class MuhoDaemon {
         nodeRow.lastTurn === 0 &&
         nodeRow.hcStatus !== 'working';
       if (adapter.capabilities.supportsResume && !neverStartedHookedNode) {
-        const resolvedCwd =
-          nodeCfg.hc.machine === 'local'
-            ? this.resolveLocalWorkspacePath(rawEffectiveWorkspace)
-            : rawEffectiveWorkspace;
         const discovered = await adapter
           .discoverSessionFallback(
             {
@@ -2457,11 +2455,11 @@ export class MuhoDaemon {
 
     const action: 'spawn' | 'resume' =
       effectiveNodeCfg.agent && effectiveSessionId ? 'resume' : 'spawn';
-    const launch = await this.buildLaunchForNode({
+    const launch = await this.buildPreparedLaunch({
       missionId,
       node: effectiveNodeCfg,
       action,
-      effectiveWorkspacePath: rawEffectiveWorkspace,
+      effectiveWorkspacePath: resolvedCwd,
     });
     const parentRow = nodeCfg.parent
       ? (this.store.getNodeRow(missionId, nodeCfg.parent) ?? null)
@@ -2520,6 +2518,7 @@ export class MuhoDaemon {
       (effectiveSessionId !== nodeCfg.agent?.session_id || effectiveSessionId !== nodeRow.sessionId);
     this.store.patchNodeRuntime(missionId, nodeId, {
       address: spawned.address,
+      effectiveWorkspacePath: launch.cwd,
       reconcileState: 'synced',
       hcStatus: spawned.status?.state ?? 'idle',
       interruptReason: null,
@@ -3005,25 +3004,10 @@ export class MuhoDaemon {
       throw new GateError('已达到 Mission 节点上限');
     this.store.addNodeToMission(missionId, node);
     try {
-      const path =
-        node.workspace.isolation === 'git-worktree'
-          ? await ensureNodeWorktree({
-              hc: this.hc,
-              machine: node.hc.machine,
-              repoPath: node.workspace.path,
-              missionId,
-              nodeId: node.id,
-            })
-          : node.workspace.path;
-      if (node.workspace.isolation === 'git-worktree' && (!path || path === node.workspace.path))
-        throw new GateError('无法确认独立工作区');
       const rec = await reconcileMission({
         missionId,
         desiredNodes: [node],
         hc: this.hc,
-        effectiveWorkspaces: {
-          [node.id]: node.hc.machine === 'local' ? this.resolveLocalWorkspacePath(path) : path,
-        },
         herdrSpaceByName: await this.getHerdrSpaceMap(),
         herdrSync: this.activeHerdrSync,
         resolveLaunch: (ctx) =>
@@ -3067,16 +3051,55 @@ export class MuhoDaemon {
     }
   }
 
-  private async buildLaunchForNode(ctx: {
-    missionId: string;
-    node: NodeConfig;
-    action: 'spawn' | 'resume';
-    effectiveWorkspacePath: string;
-  }) {
-    const resolvedCwd =
-      ctx.node.hc.machine === 'local'
-        ? this.resolveLocalWorkspacePath(ctx.effectiveWorkspacePath)
-        : ctx.effectiveWorkspacePath;
+  private initialWorkspaces(missionId: string): Record<string, string> {
+    const paths: Record<string, string> = {};
+    for (const row of this.store.listNodeRows(missionId)) {
+      // Retain provisioned worktrees for stopped or offline nodes. Resolve children in launch order.
+      if (row.isolation === 'git-worktree' && row.effectiveWorkspacePath) {
+        paths[row.id] = row.effectiveWorkspacePath;
+      } else if (!row.inheritFrom) {
+        paths[row.id] = row.hcMachine === 'local'
+          ? this.resolveLocalWorkspacePath(row.workspacePath)
+          : row.workspacePath;
+      }
+    }
+    return paths;
+  }
+
+  private async prepareLaunchWorkspace(
+    missionId: string,
+    node: NodeConfig,
+    inheritedPath?: string,
+  ): Promise<string> {
+    // A cached cwd can predate a workspace edit, even when the stored declaration is current.
+    const { path, isolation, inherit_from: inheritFrom } = node.workspace;
+    const target = inheritFrom && isolation === 'none' ? (inheritedPath ?? path) : path;
+    const machine = node.hc.machine;
+    const cwd = machine === 'local' ? this.resolveLocalWorkspacePath(target) : target;
+    if (isolation !== 'git-worktree') return cwd;
+
+    const worktree = await ensureNodeWorktree({
+      hc: this.hc,
+      machine,
+      repoPath: cwd,
+      missionId,
+      nodeId: node.id,
+    });
+    if (!worktree || worktree === cwd) throw new GateError('无法确认独立工作区');
+    return worktree;
+  }
+
+  private async buildLaunchForNode(ctx: ReconcileLaunchContext) {
+    const effectiveWorkspacePath = await this.prepareLaunchWorkspace(
+      ctx.missionId,
+      ctx.node,
+      ctx.effectiveWorkspacePath,
+    );
+    return this.buildPreparedLaunch({ ...ctx, effectiveWorkspacePath });
+  }
+
+  private async buildPreparedLaunch(ctx: ReconcileLaunchContext) {
+    const resolvedCwd = ctx.effectiveWorkspacePath;
     const nodeToken = this.auth.issueNodeToken(ctx.missionId, ctx.node.id);
     const route = await this.tunnelManager.ensureRoute(ctx.node.hc.machine);
 
@@ -7259,46 +7282,7 @@ export class MuhoDaemon {
         const respawnStopped = c.req.query('respawn_stopped') === 'true';
         const missionFile = this.store.readMissionYaml(id);
 
-        // Prepare git-worktrees for any missing nodes with isolation: 'git-worktree' when applying
-        const effectiveWorkspaces: Record<string, string> = {};
-        for (const nr of this.store.listNodeRows(id)) {
-          if (nr.effectiveWorkspacePath) effectiveWorkspaces[nr.id] = nr.effectiveWorkspacePath;
-        }
-        if (!dryRun) {
-          for (const node of missionFile.nodes) {
-            const expectedWtSegment = join('.muho-worktrees', id, node.id);
-            const currentEff = effectiveWorkspaces[node.id];
-            const needsWorktree =
-              node.workspace.isolation === 'git-worktree' &&
-              !currentEff?.includes(expectedWtSegment);
-            if (needsWorktree) {
-              const repoPath =
-                node.hc.machine === 'local'
-                  ? this.resolveLocalWorkspacePath(node.workspace.path)
-                  : node.workspace.path;
-              try {
-                effectiveWorkspaces[node.id] = await ensureNodeWorktree({
-                  hc: this.hc,
-                  machine: node.hc.machine,
-                  repoPath,
-                  missionId: id,
-                  nodeId: node.id,
-                });
-              } catch {
-                effectiveWorkspaces[node.id] = repoPath;
-              }
-            }
-          }
-        }
-
         const herdrSpaceByName = dryRun ? undefined : await this.getHerdrSpaceMap();
-        for (const node of missionFile.nodes) {
-          if (node.hc.machine === 'local') {
-            effectiveWorkspaces[node.id] = this.resolveLocalWorkspacePath(
-              effectiveWorkspaces[node.id] ?? node.workspace.path,
-            );
-          }
-        }
         const recentLaunchForMission = new Map<string, number>();
         for (const node of missionFile.nodes) {
           const ts = this.recentNodeLaunchAt.get(`${id}:${node.id}`);
@@ -7310,7 +7294,7 @@ export class MuhoDaemon {
           hc: this.hc,
           dryRun,
           respawnStopped,
-          effectiveWorkspaces,
+          effectiveWorkspaces: this.initialWorkspaces(id),
           herdrSpaceByName,
           herdrSync: dryRun ? undefined : this.activeHerdrSync,
           recentLaunchAtByNode: recentLaunchForMission,
@@ -8025,46 +8009,12 @@ export class MuhoDaemon {
           });
 
           if (body.spawn) {
-            const effectiveWorkspaces: Record<string, string> = {};
-            for (const nr of this.store.listNodeRows(id)) {
-              if (nr.effectiveWorkspacePath) {
-                effectiveWorkspaces[nr.id] = nr.effectiveWorkspacePath;
-              }
-            }
-            const expectedWtSegment = join('.muho-worktrees', id, node.id);
-            const currentEff = effectiveWorkspaces[node.id];
-            if (
-              node.workspace.isolation === 'git-worktree' &&
-              !currentEff?.includes(expectedWtSegment)
-            ) {
-              const repoPath =
-                node.hc.machine === 'local'
-                  ? this.resolveLocalWorkspacePath(node.workspace.path)
-                  : node.workspace.path;
-              try {
-                effectiveWorkspaces[node.id] = await ensureNodeWorktree({
-                  hc: this.hc,
-                  machine: node.hc.machine,
-                  repoPath,
-                  missionId: id,
-                  nodeId: node.id,
-                });
-              } catch {
-                effectiveWorkspaces[node.id] = repoPath;
-              }
-            }
-
-            if (node.hc.machine === 'local') {
-              effectiveWorkspaces[node.id] = this.resolveLocalWorkspacePath(
-                effectiveWorkspaces[node.id] ?? node.workspace.path,
-              );
-            }
             const herdrSpaceByName = await this.getHerdrSpaceMap();
             const rec = await reconcileMission({
               missionId: id,
               desiredNodes: this.store.readMissionYaml(id).nodes,
               hc: this.hc,
-              effectiveWorkspaces,
+              effectiveWorkspaces: this.initialWorkspaces(id),
               herdrSpaceByName,
               herdrSync: this.activeHerdrSync,
               resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),
@@ -8204,7 +8154,10 @@ export class MuhoDaemon {
           );
           const prevConfigJson = existing.configJson ?? null;
           const nextConfigJson = updatedCfg?.agent ? JSON.stringify(updatedCfg.agent) : null;
-          const agentRuntimeChanged = clientChanged || prevConfigJson !== nextConfigJson;
+          const runtimeChanged =
+            clientChanged ||
+            prevConfigJson !== nextConfigJson ||
+            Boolean(updatedCfg && nodeWorkspaceChanged(existing, updatedCfg));
           let restarted = false;
 
           if (updatedCfg && body.restart) {
@@ -8247,7 +8200,7 @@ export class MuhoDaemon {
             node: this.store.getNodeRow(id, nid),
             restarted,
             clientChanged,
-            needsRestart: !restarted && agentRuntimeChanged && Boolean(existing.hcAddress),
+            needsRestart: !restarted && runtimeChanged && Boolean(existing.hcAddress),
           });
         } catch (err) {
           return c.json(
@@ -10184,28 +10137,11 @@ export class MuhoDaemon {
 
             let rec: Awaited<ReturnType<typeof reconcileMission>>;
             try {
-              let effectivePath = childNode.workspace.path;
-              if (childNode.workspace.isolation === 'git-worktree') {
-                effectivePath = await ensureNodeWorktree({
-                  hc: this.hc,
-                  machine: childNode.hc.machine,
-                  repoPath: childNode.workspace.path,
-                  missionId,
-                  nodeId: childNode.id,
-                }).catch(() => childNode.workspace.path);
-              }
-
               const herdrSpaceByName = await this.getHerdrSpaceMap();
               rec = await reconcileMission({
                 missionId,
                 desiredNodes: this.store.readMissionYaml(missionId).nodes,
                 hc: this.hc,
-                effectiveWorkspaces: {
-                  [childNode.id]:
-                    childNode.hc.machine === 'local'
-                      ? this.resolveLocalWorkspacePath(effectivePath)
-                      : effectivePath,
-                },
                 herdrSpaceByName,
                 herdrSync: this.activeHerdrSync,
                 resolveLaunch: (ctx) => this.buildLaunchForNode(ctx),

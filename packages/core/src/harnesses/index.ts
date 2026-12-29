@@ -1,3 +1,4 @@
+import { isAbsolute } from 'node:path';
 import type { HcClient } from '@muho/hc-client';
 import type { ArchivedSession, HarnessClient, NodeConfig } from '@muho/shared';
 import type { SkillSyncService } from '../skills/skill-sync.ts';
@@ -381,6 +382,8 @@ export class CodexAdapter implements HarnessAdapter {
 
   private buildConfigFlags(ctx: NodeLaunchContext): string[] {
     const flags: string[] = ['--no-daemon', '--dangerously-bypass-hook-trust'];
+    // Pin the root on resume as well. Relative paths are already resolved by terminal.run.
+    if (isAbsolute(ctx.effectiveWorkspacePath)) flags.push('--cd', ctx.effectiveWorkspacePath);
     const cfg = ctx.node.agent?.config;
     if (cfg?.model) flags.push('-c', `model=${tomlQuote(cfg.model)}`);
     if (cfg?.effort) flags.push('-c', `model_reasoning_effort=${tomlQuote(cfg.effort)}`);
@@ -1430,8 +1433,8 @@ export function listHarnessMetadata(): Array<{
   return [
     {
       client: 'codex',
-      launchSyntax: 'codex --no-daemon --yolo [-c model=...] [-c model_reasoning_effort=...]',
-      resumeSyntax: 'codex --no-daemon --yolo ... resume <session_id>',
+      launchSyntax: 'codex --no-daemon [--cd <workspace>] --yolo [-c model=...] [-c model_reasoning_effort=...]',
+      resumeSyntax: 'codex --no-daemon [--cd <workspace>] --yolo ... resume <session_id>',
       capabilities: ADAPTER_REGISTRY.codex.capabilities,
       providerMode: 'native_inherited',
     },

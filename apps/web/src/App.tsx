@@ -2453,9 +2453,9 @@ export const App: React.FC<AppProps> = ({
           description: res.restarted
             ? res.clientChanged
               ? tr('已清空原会话并以新 Harness 启动')
-              : tr('新模型/参数已重启生效')
+              : tr('节点已按新配置启动')
             : res.needsRestart
-              ? tr('已写入 mission.yaml；请重启该节点使新 Harness/模型生效')
+              ? tr('配置已保存，重启节点后生效')
               : tr('已同步写入 mission.yaml'),
         });
       } catch (err) {

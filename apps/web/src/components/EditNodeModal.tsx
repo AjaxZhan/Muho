@@ -161,7 +161,10 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
   const clientChanged = !isTerminal && client !== (node.agent?.client ?? 'codex');
   const modelChanged = !isTerminal && model.trim() !== (node.agent?.config?.model ?? '');
   const effortChanged = !isTerminal && effort !== (node.agent?.config?.effort ?? '');
-  const agentRuntimeChanged = clientChanged || modelChanged || effortChanged;
+  const targetPath = workspacePath.trim() || node.workspace.path;
+  const workspaceChanged =
+    targetPath !== node.workspace.path || isolation !== (node.workspace.isolation ?? 'none');
+  const agentRuntimeChanged = clientChanged || modelChanged || effortChanged || workspaceChanged;
   const isRoleMissing = !isTerminal && !role.trim();
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -179,7 +182,7 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
           tag: tag.trim() || node.id,
         },
         workspace: {
-          path: workspacePath.trim() || node.workspace.path,
+          path: targetPath,
           isolation: isTerminal ? 'none' : isolation,
         },
         ...(isTerminal
@@ -378,7 +381,9 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
                   <div>
                     {clientChanged
                       ? tr('切换 Harness 将自动清空原会话 ID 并以新 Harness 重新启动（不影响看板与通信账本）。')
-                      : tr('变更模型或 Effort 需要重启当前节点终端后生效。')}
+                      : workspaceChanged
+                        ? tr('重启节点后，Agent 将在新的工作区中运行。')
+                        : tr('变更模型或 Effort 需要重启当前节点终端后生效。')}
                   </div>
                   {liveMode && (
                     <label className="inline-flex items-center gap-2 cursor-pointer text-[12px] font-medium">

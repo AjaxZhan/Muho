@@ -32,7 +32,7 @@ export interface HarnessAdapter {
 ```
 
 ## 2. Codex 无损集成规范（实测 `codex-cli 0.174.0`，严禁覆盖 `CODEX_HOME`）
-1. **必带 `--no-daemon`**：避免命令逃逸出 `hc` 控制。
+1. **必带 `--no-daemon`**：避免命令逃逸出 `hc` 控制。新开和恢复会话时，若启动目录为绝对路径，额外传入 `--cd <workspace>`，使 Codex 的工作根目录与 `terminal.run.cwd` 一致。
 2. **薄客户端与环境注入**：
    - `prepareRemoteAssets` 经 `hc file.write` 将零依赖 `muho` 薄客户端同步至远端 `~/.muho/bin/muho`（按 SHA-256 差量更新）。
    - `terminal.run` 注入环境变量：`PATH="$HOME/.muho/bin:$PATH"`、`MUHO_NODE_TOKEN`、`MUHO_MISSION`、`MUHO_NODE`、`MUHO_HUB_URL`（或 `MUHO_HUB_SOCK`）。
@@ -66,7 +66,7 @@ export interface HarnessAdapter {
 
 | Harness (`client`) | 默认免审批方式 | 启动语法 (`buildLaunchArgv`) | 原生 Resume 语法 (`buildResumeArgv`) | 规则注入方式 | Skill 同步路径 | Hooks 与会话兜底发现 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`codex`** (`0.175+`) | `--yolo` | `codex --no-daemon --dangerously-bypass-hook-trust --yolo [-c model=...] [-c model_reasoning_effort=...] [-c developer_instructions=...] [--add-dir <sockDir>]` | `codex <flags...> resume <id>` | `-c developer_instructions=...` | `~/.agents/skills/muho/SKILL.md` | `~/.codex/hooks.json`；兜底 `~/.codex/state_5.sqlite` `threads` |
+| **`codex`** (`0.175+`) | `--yolo` | `codex --no-daemon [--cd <workspace>] --dangerously-bypass-hook-trust --yolo [-c model=...] [-c model_reasoning_effort=...] [-c developer_instructions=...] [--add-dir <sockDir>]` | `codex <flags...> resume <id>` | `-c developer_instructions=...` | `~/.agents/skills/muho/SKILL.md` | `~/.codex/hooks.json`；兜底 `~/.codex/state_5.sqlite` `threads` |
 | **`claude`** (`2.1+`) | `--dangerously-skip-permissions` | `claude [--model <m>] [--effort <lvl>] --dangerously-skip-permissions [--append-system-prompt <txt>] [--add-dir <sockDir>]` | `claude --resume <id> <flags...>` | `--append-system-prompt` | `~/.agents/skills/muho/SKILL.md` + `~/.claude/skills/muho/SKILL.md` | `~/.claude/settings.json`（`hooks` 字段）；兜底 `~/.claude/projects/<encoded-cwd>/*.jsonl` |
 | **`agy`** (`1.5+`) | `--dangerously-skip-permissions` | `agy [--model <m>] [--effort <lvl>] --dangerously-skip-permissions [--add-dir <sockDir>]`（模型名已带 `-low/-medium/-high/-xhigh` 后缀时不重复传 `--effort`） | `agy --conversation <id> <flags...>` | `SessionStart` Hook 返回 protojson `injectSteps` | `~/.agents/skills/muho/SKILL.md` + `~/.gemini/config/skills/muho/SKILL.md` | `~/.gemini/config/hooks.json`（`"muho"` 键，camelCase protojson）；兜底按 `Node Identity` 或 `~/.gemini/antigravity-cli/conversation_summaries.db` `workspace_uris` 精确匹配（绝不全局兜底到最新会话，且跨 Mission 校验归属防抢占） |
 | **`pi`** (`pi-coding-agent`) | 原生默认免审批（无独立 flag） | `pi [--model <m>] [--thinking <lvl>] [--append-system-prompt <txt>] [--skill <path>]` | `pi --session <id_or_path> <flags...>` | `--append-system-prompt` | `~/.agents/skills/muho/SKILL.md` + `~/.pi/agent/skills/muho/SKILL.md` | 兜底 `~/.pi/agent/sessions/--<encoded-cwd>--/*.jsonl` |
