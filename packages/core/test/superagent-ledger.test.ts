@@ -75,7 +75,12 @@ async function setup(empty = false) {
     const errors: string[] = [];
     const code = await runCli(args, {
       cwd: home,
-      env: { MUHO_HOME: home, ...(routerMode ? { MUHO_SUPERAGENT: '1' } : {}) },
+      env: {
+        MUHO_HOME: home,
+        ...(routerMode
+          ? { MUHO_SUPERAGENT: '1', MUHO_SUPERAGENT_TOKEN: daemon.auth.secrets.superagentToken }
+          : {}),
+      },
       isTty: false,
       stdout: (s) => out.push(s),
       stderr: (s) => errors.push(s),

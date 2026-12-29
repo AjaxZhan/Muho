@@ -186,7 +186,12 @@ import { FeishuService } from '../feishu/service.ts';
 import { OpenVikingMemory } from '../superagent/openviking.ts';
 import { MemoryError } from '../superagent/openviking-client.ts';
 import type { FeishuTransport } from '../feishu/transport.ts';
-import { DaemonAuthManager, type DaemonRuntimeInfo, isLoopbackIp } from './auth.ts';
+import {
+  DaemonAuthManager,
+  type DaemonRuntimeInfo,
+  isLoopbackIp,
+  type OperatorAuthDetail,
+} from './auth.ts';
 import { loadOrCreateServerIdentity } from './identity.ts';
 
 export interface MuhoDaemonOptions {
@@ -275,6 +280,7 @@ type WsData =
       display?: HcDisplayFacts;
       attachStream?: HcAttachStream;
       msgQueue?: Promise<void>;
+      pendingMessages?: number;
       clientTokenId?: string | null;
       windowId?: string | null;
       lastPongAt?: number;
@@ -290,6 +296,7 @@ type WsData =
       display?: HcDisplayFacts;
       attachStream?: HcAttachStream;
       msgQueue?: Promise<void>;
+      pendingMessages?: number;
       clientTokenId?: string | null;
       windowId?: string | null;
       lastPongAt?: number;
@@ -315,6 +322,84 @@ const MIME_BY_EXT: Record<string, string> = {
 };
 
 const MAX_FS_IMAGE_BYTES = 16 * 1024 * 1024;
+const MAX_AUTH_BODY_BYTES = 8 * 1024;
+const MAX_JSON_API_BODY_BYTES = 4 * 1024 * 1024;
+const MAX_SERVER_REQUEST_BODY_BYTES = 24 * 1024 * 1024;
+const MAX_WS_PAYLOAD_BYTES = 1024 * 1024;
+const MAX_WS_PENDING_MESSAGES = 256;
+const ASK_HUMAN_RATE_WINDOW_MS = 60_000;
+const ASK_HUMAN_RATE_LIMIT_PER_NODE = 12;
+
+function clampInt(raw: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(raw)) return fallback;
+  return Math.max(min, Math.min(max, Math.trunc(raw)));
+}
+
+function clampWsCols(raw: unknown, fallback = 120): number {
+  const n = typeof raw === 'number' ? raw : Number.parseInt(String(raw ?? ''), 10);
+  return clampInt(n, 10, 500, fallback);
+}
+
+function clampWsRows(raw: unknown, fallback = 40): number {
+  const n = typeof raw === 'number' ? raw : Number.parseInt(String(raw ?? ''), 10);
+  return clampInt(n, 4, 200, fallback);
+}
+
+function clampWsHistory(raw: unknown, fallback = 500): number {
+  const n = typeof raw === 'number' ? raw : Number.parseInt(String(raw ?? ''), 10);
+  return clampInt(n, 0, 10_000, fallback);
+}
+
+function hasRawPathTraversal(rawUrl: string): boolean {
+  const schemeIdx = rawUrl.indexOf('://');
+  const pathStart = schemeIdx >= 0 ? rawUrl.indexOf('/', schemeIdx + 3) : 0;
+  if (pathStart < 0) return false;
+  const queryIdx = rawUrl.indexOf('?', pathStart);
+  const hashIdx = rawUrl.indexOf('#', pathStart);
+  const endIdx =
+    queryIdx >= 0 && hashIdx >= 0
+      ? Math.min(queryIdx, hashIdx)
+      : queryIdx >= 0
+        ? queryIdx
+        : hashIdx >= 0
+          ? hashIdx
+          : rawUrl.length;
+  const rawPath = rawUrl.slice(pathStart, endIdx);
+  if (rawPath.includes('..') || rawPath.includes('\\') || rawPath.includes('//')) {
+    return true;
+  }
+  const lower = rawPath.toLowerCase();
+  if (lower.includes('%2e') || lower.includes('%2f') || lower.includes('%5c')) {
+    return true;
+  }
+  return false;
+}
+
+const ALLOWED_HUMAN_OPERATOR_SENDERS = new Set(['user:web', 'operator:cli', 'user:feishu']);
+
+function sanitizeOperatorSender(
+  rawFrom: unknown,
+  isSuperAgent: boolean,
+  actorHeader: string | undefined,
+): string {
+  if (isSuperAgent) return 'operator:superagent';
+  if (typeof rawFrom === 'string') {
+    const trimmed = rawFrom.trim();
+    if (ALLOWED_HUMAN_OPERATOR_SENDERS.has(trimmed)) return trimmed;
+  }
+  if (actorHeader === 'operator:cli') return 'operator:cli';
+  return 'user:web';
+}
+
+function isBinaryUploadApiPath(reqPath: string): boolean {
+  return (
+    reqPath.endsWith('/attachments') ||
+    reqPath.endsWith('/pasted-images') ||
+    reqPath.endsWith('/files/upload') ||
+    reqPath.endsWith('/files/content') ||
+    reqPath.endsWith('/shared/upload')
+  );
+}
 
 async function readBoundedBody(c: Context, maxWireBytes: number): Promise<Uint8Array> {
   const stream = c.req.raw.body;
@@ -984,6 +1069,8 @@ export class MuhoDaemon {
     bg: '#ffffff',
     cursor: '#1f2328',
   };
+  private readonly initialPort: number;
+  private readonly askHumanBuckets = new Map<string, number[]>();
   private runtimeInfo: DaemonRuntimeInfo | null = null;
 
   constructor(options: MuhoDaemonOptions) {
@@ -1008,6 +1095,7 @@ export class MuhoDaemon {
     });
 
     const initialPort = options.port ?? 3721;
+    this.initialPort = initialPort;
     this.dbHandle = openMuhoDatabase(join(this.muhoHome, 'muho.db'));
     this.store = new MissionStore({ muhoHome: this.muhoHome, db: this.dbHandle.db });
     this.sharedSpace = new SharedSpaceService(this.store);
@@ -3739,7 +3827,13 @@ export class MuhoDaemon {
     const envWithTheme: Record<string, string> = {
       ...built.env,
       COLORFGBG: isLightBg ? '0;15' : '15;0',
-      ...(isSuperAgent ? { MUHO_SUPERAGENT: '1' } : {}),
+      ...(isSuperAgent
+        ? {
+            MUHO_SUPERAGENT: '1',
+            MUHO_SUPERAGENT_TOKEN: this.auth.secrets.superagentToken,
+            ...(this.runtimeInfo?.url ? { MUHO_HUB_URL: this.runtimeInfo.url } : {}),
+          }
+        : {}),
     };
 
     const herdrSpaceByName = await this.getHerdrSpaceMap();
@@ -4011,6 +4105,37 @@ export class MuhoDaemon {
   private buildHonoApp(): Hono {
     const app = new Hono();
 
+    // Baseline security headers & payload size caps on all API routes
+    app.use('/api/*', async (c, next) => {
+      const reqPath = c.req.path;
+      const isAuthRoute = reqPath.startsWith('/api/auth/') || reqPath.startsWith('/api/ui/auth/');
+      c.header('X-Content-Type-Options', 'nosniff');
+      c.header('X-Frame-Options', 'DENY');
+      c.header('Referrer-Policy', 'no-referrer');
+      if (isAuthRoute) {
+        c.header('Cache-Control', 'no-store');
+      }
+      const rawLen = c.req.header('content-length');
+      if (rawLen) {
+        const declared = Number.parseInt(rawLen, 10);
+        if (Number.isFinite(declared) && declared >= 0) {
+          if (isAuthRoute && declared > MAX_AUTH_BODY_BYTES) {
+            return c.json(
+              { error: { kind: 'payload_too_large', message: 'Auth request body exceeds 8 KiB limit' } },
+              413,
+            );
+          }
+          if (!isAuthRoute && !isBinaryUploadApiPath(reqPath) && declared > MAX_JSON_API_BODY_BYTES) {
+            return c.json(
+              { error: { kind: 'payload_too_large', message: 'JSON API request body exceeds 4 MiB limit' } },
+              413,
+            );
+          }
+        }
+      }
+      await next();
+    });
+
     // 1) Web UI one-time bootstrap code -> HttpOnly; SameSite=Strict session cookie
     const issueBootstrapCookieHeader = (c: import('hono').Context): string => {
       const peerIp = this.requestPeerIps.get(c.req.raw) ?? null;
@@ -4060,13 +4185,32 @@ export class MuhoDaemon {
       if (origin && !this.auth.isOriginAllowed(origin)) {
         return c.json({ error: { kind: 'forbidden', message: 'Disallowed Origin' } }, 403);
       }
-      const body = (await c.req.json().catch(() => ({}))) as {
+      let rawBytes: Uint8Array;
+      try {
+        rawBytes = await readBoundedBody(c, MAX_AUTH_BODY_BYTES);
+      } catch {
+        return c.json(
+          { error: { kind: 'payload_too_large', message: 'Pairing request body exceeds 8 KiB limit' } },
+          413,
+        );
+      }
+      let body: {
         code?: unknown;
         client_name?: unknown;
         clientName?: unknown;
         client_machine_id?: unknown;
         clientMachineId?: unknown;
-      };
+      } = {};
+      if (rawBytes.byteLength > 0) {
+        try {
+          const parsed = JSON.parse(Buffer.from(rawBytes).toString('utf8')) as unknown;
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            body = parsed as typeof body;
+          }
+        } catch {
+          body = {};
+        }
+      }
       const code = typeof body.code === 'string' ? body.code : '';
       const clientName =
         (typeof body.client_name === 'string' && body.client_name.trim()) ||
@@ -4077,14 +4221,23 @@ export class MuhoDaemon {
         (typeof body.clientMachineId === 'string' && body.clientMachineId.trim()) ||
         null;
       const peerIp = this.requestPeerIps.get(c.req.raw) ?? null;
-      // Only trust X-Forwarded-For / X-Real-IP when the direct TCP peer is a local reverse proxy (loopback)
-      const clientIp =
-        (isLoopbackIp(peerIp)
-          ? c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ||
-            c.req.header('x-real-ip')?.trim()
-          : null) ||
-        peerIp ||
-        'unknown';
+      const xffHeader = c.req.header('x-forwarded-for');
+      const xRealIpHeader = c.req.header('x-real-ip');
+      const hasForwardedFor = Boolean(xffHeader?.trim() || xRealIpHeader?.trim());
+      // Only trust forwarded IP headers when the direct TCP peer is a local reverse proxy (loopback).
+      // Use the rightmost X-Forwarded-For entry appended by the trusted proxy rather than client-spoofable leftmost hops.
+      const forwardedClientIp = (() => {
+        if (!isLoopbackIp(peerIp)) return null;
+        if (xffHeader) {
+          const hops = xffHeader
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean);
+          if (hops.length > 0) return hops[hops.length - 1];
+        }
+        return xRealIpHeader?.trim() || null;
+      })();
+      const clientIp = forwardedClientIp || peerIp || 'unknown';
 
       const result = this.auth.consumePairingCode({
         code,
@@ -4094,6 +4247,7 @@ export class MuhoDaemon {
         peerIp,
         requestUrl: c.req.url,
         forwardedProto: c.req.header('x-forwarded-proto'),
+        hasForwardedFor,
         allowInsecureHttp: this.allowInsecureHttpPairing,
       });
 
@@ -4143,6 +4297,7 @@ export class MuhoDaemon {
       if (!authDetail) {
         return c.json({ error: { kind: 'unauthorized', message: 'Authentication required' } }, 401);
       }
+      c.set('operatorAuth' as never, authDetail as never);
       c.set('operatorId' as never, (authDetail.tokenId ?? 'local') as never);
       if (isMutation && authDetail.mode === 'cookie' && !this.auth.isOriginAllowed(origin, true)) {
         return c.json(
@@ -4155,11 +4310,40 @@ export class MuhoDaemon {
           403,
         );
       }
-      if (isMutation && c.req.header('x-muho-actor') === 'operator:superagent' && this.superagent.paused) {
+
+      // SuperAgent identity is derived cryptographically from its scoped `msa1_*` token,
+      // NEVER from the self-declared `X-Muho-Actor` header.
+      const isSuperAgent = authDetail.role === 'superagent';
+      if (isSuperAgent) {
+        const p = c.req.path;
+        // Block SuperAgent from minting/revoking operator tokens, creating pairing codes,
+        // mutating Feishu/SuperAgent/daemon control-plane settings, or unpausing itself.
+        if (
+          p.includes('/server/tokens') ||
+          p.endsWith('/server/pair') ||
+          p.endsWith('/superagent/stop') ||
+          p.endsWith('/superagent/resume') ||
+          p.endsWith('/superagent/restart') ||
+          (isMutation && p.endsWith('/superagent/config')) ||
+          (isMutation && p.includes('/feishu')) ||
+          (isMutation && p.endsWith('/system/restart'))
+        ) {
+          return c.json(
+            {
+              error: {
+                kind: 'forbidden',
+                message: 'SuperAgent Router token cannot access Operator control-plane auth or lifecycle endpoints',
+              },
+            },
+            403,
+          );
+        }
+      }
+      if (isMutation && isSuperAgent && this.superagent.paused) {
         return c.json({ error: { kind: 'conflict', message: 'Muho Bot 已暂停' } }, 409);
       }
-      const routerAction = c.req.header('x-muho-actor') === 'operator:superagent' &&
-        !c.req.path.endsWith('/send') && !c.req.path.includes('/superagent');
+      const routerAction =
+        isSuperAgent && !c.req.path.endsWith('/send') && !c.req.path.includes('/superagent');
       const origins = routerAction
         ? this.superagent.toolOrigins(c.req.header('x-muho-origin-entry-ids')?.split(','))
         : [];
@@ -6431,11 +6615,15 @@ export class MuhoDaemon {
       });
 
       // ADR-0011: Global SuperAgent Router endpoints (`/api/ui/superagent/*`)
+      const isSuperAgentRequest = (c: Context): boolean => {
+        const detail = c.get('operatorAuth' as never) as OperatorAuthDetail | undefined;
+        return detail?.role === 'superagent';
+      };
       app.get(`${prefix}/superagent/tasks`, (c) => c.json(this.tasks.list()));
       app.post(`${prefix}/superagent/tasks/:action`, async (c) => {
         try {
           const action = c.req.param('action');
-          if (action !== 'cancel' && c.req.header('x-muho-actor') !== 'operator:superagent')
+          if (action !== 'cancel' && !isSuperAgentRequest(c))
             throw new GateError('仅 Router 可处理委托', 403);
           return c.json(await this.tasks.action(action, await c.req.json()));
         } catch (error) {
@@ -6488,7 +6676,7 @@ export class MuhoDaemon {
 
       app.get(`${prefix}/superagent/openviking`, (c) => c.json(this.memory.status()));
       app.post(`${prefix}/superagent/openviking/test`, async (c) => {
-        if (c.req.header('x-muho-actor') === 'operator:superagent')
+        if (isSuperAgentRequest(c))
           return gateError(c, new GateError('仅用户可测试记忆服务', 403));
         try {
           return c.json({ version: await this.memory.test(await c.req.json()) });
@@ -6498,7 +6686,7 @@ export class MuhoDaemon {
         }
       });
       app.put(`${prefix}/superagent/openviking`, async (c) => {
-        if (c.req.header('x-muho-actor') === 'operator:superagent')
+        if (isSuperAgentRequest(c))
           return gateError(c, new GateError('仅用户可修改记忆服务', 403));
         try {
           return c.json(this.memory.save(await c.req.json()));
@@ -6540,7 +6728,7 @@ export class MuhoDaemon {
       });
 
       app.post(`${prefix}/superagent/messages`, async (c) => {
-        if (c.req.header('x-muho-actor') === 'operator:superagent')
+        if (isSuperAgentRequest(c))
           return gateError(c,new GateError('Router 不能代替用户发起委托',403));
         const body = (await c.req.json().catch(() => ({}))) as {
           text?: string;
@@ -8700,12 +8888,12 @@ export class MuhoDaemon {
           origin_entry_ids?: string[];
           idempotency_key?: string;
         };
-        const isSuperAgentSender =
-          body.from === 'operator:superagent' ||
-          c.req.header('x-muho-actor') === 'operator:superagent';
-        const effectiveFrom = isSuperAgentSender
-          ? 'operator:superagent'
-          : (body.from ?? 'user:web');
+        const isSuperAgentSender = isSuperAgentRequest(c);
+        const effectiveFrom = sanitizeOperatorSender(
+          body.from,
+          isSuperAgentSender,
+          c.req.header('x-muho-actor'),
+        );
         try {
           const input = {
             missionId: id,
@@ -8824,7 +9012,11 @@ export class MuhoDaemon {
             normalized.length <= 140 ? normalized : `${normalized.slice(0, 139).trimEnd()}…`;
           this.store.appendEvent({
             missionId: id,
-            actorNode: body.from ?? 'user:web',
+            actorNode: sanitizeOperatorSender(
+              body.from,
+              isSuperAgentRequest(c),
+              c.req.header('x-muho-actor'),
+            ),
             targetNode: nid,
             kind: 'terminal.exec',
             payload: {
@@ -9547,10 +9739,7 @@ export class MuhoDaemon {
         const cardId = c.req.param('cardId');
         try {
           const input = operatorInput.parse(await c.req.json());
-          if (
-            c.req.header('x-muho-actor') === 'operator:superagent' &&
-            input.action !== 'request'
-          ) {
+          if (isSuperAgentRequest(c) && input.action !== 'request') {
             throw new GateError('需要用户确认当前版本', 403);
           }
           const requirement = this.scheduler.review.operate(missionId, cardId, input);
@@ -10322,6 +10511,33 @@ export class MuhoDaemon {
 
     app.post('/api/agent/ask-human', async (c) => {
       const { missionId, nodeId } = getIdentity(c);
+      const now = Date.now();
+      const bucketKey = `${missionId}:${nodeId}`;
+      const recent = (this.askHumanBuckets.get(bucketKey) ?? []).filter(
+        (ts) => now - ts < ASK_HUMAN_RATE_WINDOW_MS,
+      );
+      if (recent.length >= ASK_HUMAN_RATE_LIMIT_PER_NODE) {
+        this.askHumanBuckets.set(bucketKey, recent);
+        return c.json(
+          {
+            error: {
+              kind: 'rate_limited',
+              message: `Node "${nodeId}" exceeded ask-human rate limit (${ASK_HUMAN_RATE_LIMIT_PER_NODE}/min)`,
+              hint: 'Batch questions into a single ask-human request and wait before retrying.',
+            },
+          },
+          429,
+        );
+      }
+      recent.push(now);
+      this.askHumanBuckets.set(bucketKey, recent);
+      if (this.askHumanBuckets.size > 1024) {
+        for (const [k, list] of this.askHumanBuckets) {
+          const kept = list.filter((ts) => now - ts < ASK_HUMAN_RATE_WINDOW_MS);
+          if (kept.length === 0) this.askHumanBuckets.delete(k);
+          else this.askHumanBuckets.set(k, kept);
+        }
+      }
       const body = (await c.req.json()) as {
         title: string;
         summary?: string;
@@ -12748,6 +12964,7 @@ export class MuhoDaemon {
             continue;
           }
           if (ws.data.kind === 'node_terminal' || ws.data.kind === 'operator_terminal') {
+            ws.data.closed = true;
             const key =
               ws.data.kind === 'operator_terminal'
                 ? `operator:${ws.data.operatorId}`
@@ -12833,6 +13050,7 @@ export class MuhoDaemon {
     this.server = Bun.serve<WsData>({
       hostname: this.host,
       port: requestedPort,
+      maxRequestBodySize: MAX_SERVER_REQUEST_BODY_BYTES,
       fetch: async (req, server) => {
         const peerAddr = server.requestIP(req)?.address;
         if (peerAddr) {
@@ -12840,6 +13058,9 @@ export class MuhoDaemon {
         }
         const url = new URL(req.url);
         if (url.pathname.startsWith('/ws/')) {
+          if (hasRawPathTraversal(req.url)) {
+            return new Response('Bad Request: invalid WebSocket path', { status: 400 });
+          }
           const origin = req.headers.get('origin');
           // CSWSH protection: strictly require allowed Origin when browser Origin header is sent,
           // and enforce valid Cookie or Local/Client Operator Bearer token
@@ -12874,16 +13095,16 @@ export class MuhoDaemon {
           }
 
           // ADR-0014 D3/D4: Server-relayed Raw TCP-over-WebSocket port forwarding.
-          // Strictly Bearer-only and non-browser (reject Cookie auth & any Origin header) to
+          // Strictly Bearer-only and non-browser (reject Cookie auth, SuperAgent token, & any Origin header) to
           // prevent cross-port CSWSH from browser pages (ADR-0014 P0-1).
           if (url.pathname === '/ws/ports/tunnel') {
-            if (origin || authDetail.mode !== 'bearer') {
+            if (origin || authDetail.mode !== 'bearer' || authDetail.role === 'superagent') {
               return new Response(
                 JSON.stringify({
                   error: {
                     kind: 'forbidden',
                     message:
-                      'Port forwarding WebSocket requires native Bearer authentication without browser Origin',
+                      'Port forwarding WebSocket requires native Operator Bearer authentication without browser Origin',
                   },
                 }),
                 { status: 403, headers: { 'content-type': 'application/json' } },
@@ -12981,9 +13202,9 @@ export class MuhoDaemon {
           if (termMatch) {
             const nodeId = decodeURIComponent(termMatch[1]);
             const missionId = url.searchParams.get('mission') ?? '';
-            const cols = Number.parseInt(url.searchParams.get('cols') ?? '120', 10) || 120;
-            const rows = Number.parseInt(url.searchParams.get('rows') ?? '40', 10) || 40;
-            const history = Number.parseInt(url.searchParams.get('history') ?? '500', 10) || 500;
+            const cols = clampWsCols(url.searchParams.get('cols'), 120);
+            const rows = clampWsRows(url.searchParams.get('rows'), 40);
+            const history = clampWsHistory(url.searchParams.get('history'), 500);
             // Default to observe: true (read-only) so multiple tabs never fight over RESIZE
             const observe = url.searchParams.get('observe') !== 'false';
             const windowId = url.searchParams.get('window_id')?.trim() || null;
@@ -13029,9 +13250,9 @@ export class MuhoDaemon {
 
           if (url.pathname === '/ws/superagent/terminal') {
             this.superagent.ensureOperatorRow();
-            const cols = Number.parseInt(url.searchParams.get('cols') ?? '120', 10) || 120;
-            const rows = Number.parseInt(url.searchParams.get('rows') ?? '40', 10) || 40;
-            const history = Number.parseInt(url.searchParams.get('history') ?? '500', 10) || 500;
+            const cols = clampWsCols(url.searchParams.get('cols'), 120);
+            const rows = clampWsRows(url.searchParams.get('rows'), 40);
+            const history = clampWsHistory(url.searchParams.get('history'), 500);
             const observe = url.searchParams.get('observe') !== 'false';
             const windowId = url.searchParams.get('window_id')?.trim() || null;
             const fg = url.searchParams.get('fg')?.trim() || undefined;
@@ -13069,9 +13290,9 @@ export class MuhoDaemon {
           const opTermMatch = /^\/ws\/operators\/([^/]+)\/terminal$/.exec(url.pathname);
           if (opTermMatch) {
             const operatorId = decodeURIComponent(opTermMatch[1]);
-            const cols = Number.parseInt(url.searchParams.get('cols') ?? '120', 10) || 120;
-            const rows = Number.parseInt(url.searchParams.get('rows') ?? '40', 10) || 40;
-            const history = Number.parseInt(url.searchParams.get('history') ?? '500', 10) || 500;
+            const cols = clampWsCols(url.searchParams.get('cols'), 120);
+            const rows = clampWsRows(url.searchParams.get('rows'), 40);
+            const history = clampWsHistory(url.searchParams.get('history'), 500);
             const observe = url.searchParams.get('observe') !== 'false';
             const windowId = url.searchParams.get('window_id')?.trim() || null;
             const fg = url.searchParams.get('fg')?.trim() || undefined;
@@ -13113,6 +13334,7 @@ export class MuhoDaemon {
       },
       websocket: {
         backpressureLimit: MAX_WS_BACKPRESSURE_BYTES,
+        maxPayloadLength: MAX_WS_PAYLOAD_BYTES,
         open: (ws) => {
           this.registerTokenSocket(ws);
           if (ws.data.kind === 'port_tunnel') {
@@ -13201,10 +13423,28 @@ export class MuhoDaemon {
           }
           if (ws.data.kind !== 'node_terminal' && ws.data.kind !== 'operator_terminal') return;
           ws.data.lastPongAt = Date.now();
+          const pending = (ws.data.pendingMessages ?? 0) + 1;
+          if (pending > MAX_WS_PENDING_MESSAGES) {
+            ws.data.closed = true;
+            ws.data.attachStream?.close();
+            ws.data.attachStream = undefined;
+            try {
+              ws.close(1008, 'message_queue_overflow');
+            } catch {
+              // Ignore
+            }
+            return;
+          }
+          ws.data.pendingMessages = pending;
           const prev = ws.data.msgQueue ?? Promise.resolve();
           ws.data.msgQueue = prev
             .then(() => this.handleTerminalWsMessage(ws, message))
-            .catch(() => {});
+            .catch(() => {})
+            .finally(() => {
+              if (ws.data.kind === 'node_terminal' || ws.data.kind === 'operator_terminal') {
+                ws.data.pendingMessages = Math.max(0, (ws.data.pendingMessages ?? 1) - 1);
+              }
+            });
         },
         drain: (ws) => {
           if (ws.data.kind === 'port_tunnel') {
@@ -13258,11 +13498,7 @@ export class MuhoDaemon {
 
     const boundPort = this.server.port ?? requestedPort;
     this.tunnelManager.setLocalPort(boundPort);
-    this.auth.allowedOrigins.add(`http://127.0.0.1:${boundPort}`);
-    this.auth.allowedOrigins.add(`http://localhost:${boundPort}`);
-    if (this.host !== '127.0.0.1' && this.host !== 'localhost' && this.host !== '0.0.0.0') {
-      this.auth.allowedOrigins.add(`http://${this.host}:${boundPort}`);
-    }
+    this.auth.replacePortOrigins(this.initialPort, boundPort);
 
     const localBindHost = this.host === '0.0.0.0' ? '127.0.0.1' : this.host;
     const bootstrapCode = this.auth.createBootstrapCode();
@@ -13452,6 +13688,14 @@ export class MuhoDaemon {
 
       stream.onData((chunk) => {
         try {
+          if (ws.getBufferedAmount() > MAX_WS_BACKPRESSURE_BYTES) {
+            if (ws.data.kind === 'node_terminal' || ws.data.kind === 'operator_terminal') {
+              ws.data.closed = true;
+            }
+            stream.close();
+            ws.close(1008, 'backpressure_exceeded');
+            return;
+          }
           ws.send(chunk);
         } catch {
           stream.close();
@@ -13529,8 +13773,8 @@ export class MuhoDaemon {
       try {
         if (cmd.type === 'takeover') {
           if (typeof cmd.cols === 'number' && typeof cmd.rows === 'number') {
-            ws.data.cols = cmd.cols;
-            ws.data.rows = cmd.rows;
+            ws.data.cols = clampWsCols(cmd.cols, ws.data.cols);
+            ws.data.rows = clampWsRows(cmd.rows, ws.data.rows);
           }
           if (
             !ws.data.observe &&
@@ -13538,7 +13782,7 @@ export class MuhoDaemon {
             ws.data.attachStream
           ) {
             if (typeof cmd.cols === 'number' && typeof cmd.rows === 'number') {
-              ws.data.attachStream.resize(cmd.cols, cmd.rows);
+              ws.data.attachStream.resize(ws.data.cols, ws.data.rows);
             }
             return;
           }
@@ -13614,10 +13858,10 @@ export class MuhoDaemon {
         }
 
         if (cmd.type === 'resize' && typeof cmd.cols === 'number' && typeof cmd.rows === 'number') {
-          ws.data.cols = cmd.cols;
-          ws.data.rows = cmd.rows;
+          ws.data.cols = clampWsCols(cmd.cols, ws.data.cols);
+          ws.data.rows = clampWsRows(cmd.rows, ws.data.rows);
           if (!ws.data.observe && this.terminalControllers.get(key) === ws) {
-            ws.data.attachStream?.resize(cmd.cols, cmd.rows);
+            ws.data.attachStream?.resize(ws.data.cols, ws.data.rows);
           }
           return;
         }

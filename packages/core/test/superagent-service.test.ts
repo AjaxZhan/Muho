@@ -81,6 +81,7 @@ describe('ADR-0011 M2: Global SuperAgent Router runtime, JSONL transcript bridge
       (c) => c.labels?.['muho.operator_id'] === SUPERAGENT_OPERATOR_ID,
     );
     expect(saLaunch?.env?.MUHO_SUPERAGENT).toBe('1');
+    expect(saLaunch?.env?.MUHO_SUPERAGENT_TOKEN).toBe(daemon.auth.secrets.superagentToken);
     expect(saLaunch?.env?.MUHO_NODE_TOKEN).toBeUndefined();
     expect(saLaunch?.cwd).toContain('superagent');
     expect(saLaunch?.argv?.join(' ')).toContain('muho superagent task route -');
@@ -182,7 +183,11 @@ describe('ADR-0011 M2: Global SuperAgent Router runtime, JSONL transcript bridge
       const out: string[] = [];
       const code = await runCli(args, {
         cwd: daemon.superagent.superagentDir,
-        env: { MUHO_HOME: home, MUHO_SUPERAGENT: '1' },
+        env: {
+          MUHO_HOME: home,
+          MUHO_SUPERAGENT: '1',
+          MUHO_SUPERAGENT_TOKEN: daemon.auth.secrets.superagentToken,
+        },
         isTty: false,
         stdout: (s) => out.push(s),
         stderr: () => {},

@@ -1,6 +1,6 @@
 import type { Database } from 'bun:sqlite';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ClientTokenInfo, PairingPayload } from '@muho/shared';
 import { writeAtomicFile } from '../storage/mission-store.ts';
@@ -9,6 +9,7 @@ import { PairingPayloadSchema } from '@muho/shared';
 export interface AuthSecrets {
   uiToken: string;
   cookieSecret: string;
+  superagentToken: string;
   createdAt: number;
 }
 
@@ -35,6 +36,7 @@ export interface OperatorAuthDetail {
   mode: 'bearer' | 'cookie';
   tokenId: string | null;
   isLegacyMaster: boolean;
+  role: 'operator' | 'superagent';
 }
 
 export interface PairingSessionResult {
@@ -148,6 +150,7 @@ export function isSecurePairingRequest(
     peerIp?: string | null;
     allowInsecureHttp?: boolean;
     forwardedProto?: string | null;
+    hasForwardedFor?: boolean;
   },
 ): boolean {
   if (options?.allowInsecureHttp) return true;
@@ -155,9 +158,15 @@ export function isSecurePairingRequest(
   const peerIsLoopback = isLoopbackIp(peerIp);
 
   // Only trust X-Forwarded-Proto when the direct TCP peer is a local reverse proxy (loopback).
-  // If the local proxy explicitly reports plaintext HTTP, do NOT treat it as direct loopback.
-  if (peerIsLoopback && options?.forwardedProto) {
-    return options.forwardedProto.trim().toLowerCase() === 'https';
+  // If the local proxy reports plaintext HTTP — or forwards X-Forwarded-For/X-Real-IP without
+  // asserting X-Forwarded-Proto=https — fail closed instead of treating it as direct loopback.
+  if (peerIsLoopback) {
+    if (options?.forwardedProto) {
+      return options.forwardedProto.trim().toLowerCase() === 'https';
+    }
+    if (options?.hasForwardedFor) {
+      return false;
+    }
   }
 
   // If we have a real socket peer IP, check it directly (never trust spoofable Host header!)
@@ -194,6 +203,7 @@ export class DaemonAuthManager {
   readonly muhoHome: string;
   readonly secrets: AuthSecrets;
   readonly allowedOrigins: Set<string>;
+  private readonly host?: string;
   private readonly sqlite?: Database;
   private bootstrapCodes = new Map<string, number>();
   private static readonly BOOTSTRAP_CODE_TTL_MS = 10 * 60_000;
@@ -207,6 +217,7 @@ export class DaemonAuthManager {
   private static readonly MAX_PAIR_ATTEMPTS_PER_CODE = 3;
   private static readonly PAIR_RATE_WINDOW_MS = 60_000;
   private static readonly PAIR_RATE_LIMIT_PER_IP = 10;
+  private static readonly MAX_PAIR_IP_BUCKETS = 4096;
 
   constructor(options: {
     muhoHome: string;
@@ -216,6 +227,7 @@ export class DaemonAuthManager {
     sqlite?: Database;
   }) {
     this.muhoHome = options.muhoHome;
+    this.host = options.host;
     this.sqlite = options.sqlite;
     this.secrets = this.loadOrCreateSecrets();
 
@@ -252,25 +264,76 @@ export class DaemonAuthManager {
     }
   }
 
+  /** Replaces initial speculative port origins when the HTTP server binds a different port. */
+  replacePortOrigins(oldPort: number, newPort: number): void {
+    if (oldPort !== newPort) {
+      this.allowedOrigins.delete(`http://127.0.0.1:${oldPort}`);
+      this.allowedOrigins.delete(`http://localhost:${oldPort}`);
+      if (
+        this.host &&
+        this.host !== '127.0.0.1' &&
+        this.host !== 'localhost' &&
+        this.host !== '0.0.0.0'
+      ) {
+        this.allowedOrigins.delete(`http://${this.host}:${oldPort}`);
+      }
+    }
+    this.allowedOrigins.add(`http://127.0.0.1:${newPort}`);
+    this.allowedOrigins.add(`http://localhost:${newPort}`);
+    if (
+      this.host &&
+      this.host !== '127.0.0.1' &&
+      this.host !== 'localhost' &&
+      this.host !== '0.0.0.0'
+    ) {
+      this.allowedOrigins.add(`http://${this.host}:${newPort}`);
+    }
+  }
+
   private loadOrCreateSecrets(): AuthSecrets {
     const authPath = join(this.muhoHome, 'auth.json');
     if (existsSync(authPath)) {
+      let parsed: Partial<AuthSecrets>;
       try {
-        const parsed = JSON.parse(readFileSync(authPath, 'utf8')) as Partial<AuthSecrets>;
-        if (parsed.uiToken && parsed.cookieSecret) {
-          return {
-            uiToken: parsed.uiToken,
-            cookieSecret: parsed.cookieSecret,
-            createdAt: parsed.createdAt ?? Date.now(),
-          };
-        }
-      } catch {
-        // Re-generate corrupted auth.json
+        parsed = JSON.parse(readFileSync(authPath, 'utf8')) as Partial<AuthSecrets>;
+      } catch (err) {
+        throw new Error(
+          `Refusing to overwrite corrupted ${authPath}: ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
+      if (!parsed || typeof parsed.uiToken !== 'string' || !parsed.uiToken || typeof parsed.cookieSecret !== 'string' || !parsed.cookieSecret) {
+        throw new Error(
+          `Refusing to overwrite invalid ${authPath}: missing uiToken or cookieSecret`,
+        );
+      }
+      if (process.platform !== 'win32') {
+        try {
+          chmodSync(authPath, 0o600);
+        } catch {
+          // Best-effort permission tightening
+        }
+      }
+      if (typeof parsed.superagentToken === 'string' && parsed.superagentToken.startsWith('msa1_')) {
+        return {
+          uiToken: parsed.uiToken,
+          cookieSecret: parsed.cookieSecret,
+          superagentToken: parsed.superagentToken,
+          createdAt: parsed.createdAt ?? Date.now(),
+        };
+      }
+      const upgraded: AuthSecrets = {
+        uiToken: parsed.uiToken,
+        cookieSecret: parsed.cookieSecret,
+        superagentToken: `msa1_${randomBytes(32).toString('hex')}`,
+        createdAt: parsed.createdAt ?? Date.now(),
+      };
+      writeAtomicFile(authPath, `${JSON.stringify(upgraded, null, 2)}\n`, { mode: 0o600 });
+      return upgraded;
     }
     const fresh: AuthSecrets = {
       uiToken: randomBytes(32).toString('hex'),
       cookieSecret: randomBytes(32).toString('hex'),
+      superagentToken: `msa1_${randomBytes(32).toString('hex')}`,
       createdAt: Date.now(),
     };
     writeAtomicFile(authPath, `${JSON.stringify(fresh, null, 2)}\n`, { mode: 0o600 });
@@ -481,6 +544,7 @@ export class DaemonAuthManager {
     peerIp?: string | null;
     requestUrl: string;
     forwardedProto?: string | null;
+    hasForwardedFor?: boolean;
     allowInsecureHttp?: boolean;
   }): ConsumePairingResult {
     const now = Date.now();
@@ -491,6 +555,7 @@ export class DaemonAuthManager {
         peerIp: input.peerIp,
         allowInsecureHttp: input.allowInsecureHttp,
         forwardedProto: input.forwardedProto,
+        hasForwardedFor: input.hasForwardedFor,
       })
     ) {
       return {
@@ -512,8 +577,15 @@ export class DaemonAuthManager {
       }
     }
 
-    // Per-IP sliding window rate limit
+    // Per-IP sliding window rate limit (bounded total bucket count)
     const ipKey = normalizeIpAddress(input.clientIp) || 'unknown';
+    if (!this.pairIpAttempts.has(ipKey)) {
+      while (this.pairIpAttempts.size >= DaemonAuthManager.MAX_PAIR_IP_BUCKETS) {
+        const oldest = this.pairIpAttempts.keys().next().value;
+        if (!oldest) break;
+        this.pairIpAttempts.delete(oldest);
+      }
+    }
     const recent = (this.pairIpAttempts.get(ipKey) ?? []).filter(
       (ts) => now - ts < DaemonAuthManager.PAIR_RATE_WINDOW_MS,
     );
@@ -705,11 +777,14 @@ export class DaemonAuthManager {
       if (m) {
         const token = m[1];
         if (constantTimeEquals(token, this.secrets.uiToken)) {
-          return { mode: 'bearer', tokenId: null, isLegacyMaster: true };
+          return { mode: 'bearer', tokenId: null, isLegacyMaster: true, role: 'operator' };
+        }
+        if (constantTimeEquals(token, this.secrets.superagentToken)) {
+          return { mode: 'bearer', tokenId: null, isLegacyMaster: false, role: 'superagent' };
         }
         const row = this.lookupActiveClientToken(token);
         if (row) {
-          return { mode: 'bearer', tokenId: row.id, isLegacyMaster: false };
+          return { mode: 'bearer', tokenId: row.id, isLegacyMaster: false, role: 'operator' };
         }
       }
     }
@@ -718,11 +793,11 @@ export class DaemonAuthManager {
       const session = cookies.muho_session;
       if (session) {
         if (constantTimeEquals(session, this.secrets.uiToken)) {
-          return { mode: 'cookie', tokenId: null, isLegacyMaster: true };
+          return { mode: 'cookie', tokenId: null, isLegacyMaster: true, role: 'operator' };
         }
         const row = this.lookupActiveClientToken(session);
         if (row) {
-          return { mode: 'cookie', tokenId: row.id, isLegacyMaster: false };
+          return { mode: 'cookie', tokenId: row.id, isLegacyMaster: false, role: 'operator' };
         }
       }
     }

@@ -95,6 +95,8 @@ export function resolveCliContext(options: {
   let token: string | null = null;
   let serverId: string | null = null;
 
+  const superagentToken = mode === 'operator' ? env.MUHO_SUPERAGENT_TOKEN?.trim() || null : null;
+
   if (mode === 'node') {
     if (env.MUHO_HUB_SOCK?.trim()) {
       transport = { kind: 'unix', socketPath: env.MUHO_HUB_SOCK.trim() };
@@ -106,6 +108,20 @@ export function resolveCliContext(options: {
       transport = { kind: 'hc-relay' };
     }
     token = nodeToken;
+  } else if (superagentToken) {
+    // SuperAgent Router mode: always bind to the local hub with its scoped msa1_* token
+    // so profile switching or daemon.json fallback never elevates to master uiToken.
+    if (env.MUHO_HUB_SOCK?.trim()) {
+      transport = { kind: 'unix', socketPath: env.MUHO_HUB_SOCK.trim() };
+    } else if (env.MUHO_HUB_URL?.trim()) {
+      transport = { kind: 'http', url: env.MUHO_HUB_URL.trim() };
+    } else if (daemonInfo?.url) {
+      transport = { kind: 'http', url: daemonInfo.url };
+    } else if (env.MUHO_TRANSPORT === 'hc-relay') {
+      transport = { kind: 'hc-relay' };
+    }
+    token = superagentToken;
+    serverId = 'local';
   } else {
     // Operator mode precedence (ADR-0010 P1-5):
     // Explicit --server > MUHO_HUB_SOCK > MUHO_HUB_URL > active/MUHO_SERVER profile > local daemon.json
@@ -146,7 +162,7 @@ export function resolveCliContext(options: {
     missionId,
     nodeId: mode === 'node' ? (env.MUHO_NODE?.trim() ?? null) : null,
     serverId,
-    isSuperAgent: mode === 'operator' && env.MUHO_SUPERAGENT === '1',
+    isSuperAgent: mode === 'operator' && (Boolean(superagentToken) || env.MUHO_SUPERAGENT === '1'),
     transport,
     token,
   };
