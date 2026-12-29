@@ -9,6 +9,7 @@ export const HARNESS_CLIENTS: readonly HarnessClient[] = [
   'opencode',
   'kimi',
   'omp',
+  'mcode',
 ] as const;
 
 export const VALID_HARNESS_CLIENTS: ReadonlySet<HarnessClient> = new Set(HARNESS_CLIENTS);
@@ -150,6 +151,23 @@ export const HARNESS_UI_META: Record<HarnessClient, WebHarnessMeta> = {
     fallbackEfforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'persistent', 'auto'],
     demoModel: 'anthropic/claude-sonnet-4-5',
     iconKind: 'bot',
+  },
+  mcode: {
+    id: 'mcode',
+    displayName: 'MiniMax Code',
+    shortLabel: 'MiniMax',
+    compactLabel: 'MCode',
+    terminalLabel: 'MiniMax Code',
+    cmd: 'mcode',
+    aliases: ['mcode', 'minimax', 'minimax-code'],
+    dotClass: 'bg-fuchsia-500',
+    textColorClass: 'text-fuchsia-600 dark:text-fuchsia-400',
+    accentAnsi: '\x1b[95m',
+    noApprovalMeta: 'hook:ordinary',
+    resumeHint: 'mcode --session <id>',
+    fallbackEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    demoModel: 'minimax/MiniMax-M2.5',
+    iconKind: 'sparkles',
   },
 };
 

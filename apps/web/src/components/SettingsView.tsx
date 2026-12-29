@@ -91,14 +91,14 @@ const NAV_ITEMS: SettingsNavItem[] = [
     id: 'operator',
     group: '总控',
     get label() { return tr('SuperAgent 路由'); },
-    keywords: 'superagent operator 总控 全局 路由 harness model effort rotate memory codex claude agy kimi pi opencode omp 飞书 feishu openviking 长期记忆',
+    keywords: 'superagent operator 总控 全局 路由 harness model effort rotate memory codex claude agy kimi pi opencode omp mcode minimax 飞书 feishu openviking 长期记忆',
     icon: <Sparkles className="h-4 w-4" />,
   },
   {
     id: 'models',
     group: 'Dispatch',
     get label() { return tr('模型管理'); },
-    keywords: 'dispatch model effort provider codex claude agy pi opencode kimi omp 模型 档位',
+    keywords: 'dispatch model effort provider codex claude agy pi opencode kimi omp mcode minimax 模型 档位',
     icon: <Cpu className="h-4 w-4" />,
   },
   {
@@ -148,7 +148,7 @@ const NAV_ITEMS: SettingsNavItem[] = [
     group: '通用',
     get label() { return tr('系统与更新'); },
     keywords:
-      'system daemon restart update hc-core harness codex claude agy kimi pi opencode omp cli version github release remote pair token 重启 更新 升级 检测 版本 远程 配对 令牌 运行时 诊断',
+      'system daemon restart update hc-core harness codex claude agy kimi pi opencode omp mcode minimax cli version github release remote pair token 重启 更新 升级 检测 版本 远程 配对 令牌 运行时 诊断',
     icon: <Server className="h-4 w-4" />,
   },
 ];

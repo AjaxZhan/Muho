@@ -2182,3 +2182,27 @@ test('OMP harness metadata, alias resolution, NodeAppIcon, and console view rend
   );
   expect(consoleHtml).toContain('omp-dev');
 });
+
+test('MiniMax Code (mcode) harness metadata, alias resolution, NodeAppIcon, and console view render cleanly', () => {
+  expect(HARNESS_CLIENTS).toContain('mcode');
+  expect(HARNESS_UI_META.mcode.shortLabel).toBe('MiniMax');
+  expect(HARNESS_UI_META.mcode.displayName).toBe('MiniMax Code');
+  expect(HARNESS_UI_META.mcode.resumeHint).toContain('mcode --session');
+  expect(resolveWebHarnessAlias('/Users/u/.minimax-code/bin/mcode')).toBe('mcode');
+  expect(resolveWebHarnessAlias('minimax')).toBe('mcode');
+  expect(resolveWebHarnessAlias('minimax-code')).toBe('mcode');
+
+  const mcodeNode = makeMinimalNode('mcode-dev', null);
+  mcodeNode.agent = { client: 'mcode', sessionId: 'mvs_s1', role: 'MiniMax worker' };
+  const iconHtml = renderToStaticMarkup(<NodeAppIcon node={mcodeNode} />);
+  expect(iconHtml).toContain('mcode');
+  expect(iconHtml).toContain('<svg');
+
+  const consoleHtml = renderToStaticMarkup(
+    React.createElement(App, {
+      initialMissions: [makeEmptyMission('mcode-mission', [mcodeNode])],
+      initialView: 'console',
+    }),
+  );
+  expect(consoleHtml).toContain('mcode-dev');
+});

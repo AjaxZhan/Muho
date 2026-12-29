@@ -178,6 +178,13 @@ describe('daemonClient defensive mapping & malformed payload resilience', () => 
       proactive_callbacks: true,
     });
 
+    expect(normalizeSuperAgentConfig({ client: 'mcode', model: 'minimax/MiniMax-M2.5' })).toEqual({
+      client: 'mcode',
+      model: 'minimax/MiniMax-M2.5',
+      auto_rotate_turns: 40,
+      proactive_callbacks: true,
+    });
+
     const state = normalizeSuperAgentState({
       client: 'claude',
       hc_status: 'unknown-status',

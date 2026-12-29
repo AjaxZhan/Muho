@@ -11,11 +11,11 @@ diagram: ../diagrams/05-harness-adapter-class.html
 ## 1. 统一 `HarnessAdapter` 抽象
 
 Windows 本机保留原生 PATH 分隔符和盘符，优先直接执行 Harness 的 `.exe`。需要 POSIX 工具的 Git 操作和 npm 脚本通过 Git for Windows 的 Bash 运行。受管节点通过 `MUHO_BIN_DIR\muho.cmd` 回连，本机 Hook 使用 PowerShell 检查节点令牌，再经标准输入转交 JSON。Windows 本机 Skill 目录用 junction。远端 POSIX 执行机使用目标机的 PATH 和 shell。
-由于 v1.0 采用统一 `muho` 薄客户端 CLI（见 [ADR-0006](../adr/0006-unified-cli-over-mcp-in-v1.md)），**所有 Harness 均无需维护各自脆弱的 MCP 配置注入**，只需按需适配启动参数、规则注入、Skill 路径、Hooks 与会话捕获。目前已完整接入七大 Coding Harness（`CodexAdapter`、`ClaudeAdapter`、`AgyAdapter`、`PiAdapter`、`OpenCodeAdapter`、`KimiAdapter`、`OmpAdapter`）以及纯终端 `TerminalAdapter`（`agent: null`），跨层元数据统一收敛至 `packages/shared/src/harnesses.ts`：
+由于 v1.0 采用统一 `muho` 薄客户端 CLI（见 [ADR-0006](../adr/0006-unified-cli-over-mcp-in-v1.md)），**所有 Harness 均无需维护各自脆弱的 MCP 配置注入**，只需按需适配启动参数、规则注入、Skill 路径、Hooks 与会话捕获。目前已完整接入八大 Coding Harness（`CodexAdapter`、`ClaudeAdapter`、`AgyAdapter`、`PiAdapter`、`OpenCodeAdapter`、`KimiAdapter`、`OmpAdapter`、`McodeAdapter`）以及纯终端 `TerminalAdapter`（`agent: null`），跨层元数据统一收敛至 `packages/shared/src/harnesses.ts`：
 
 ```ts
 export interface HarnessAdapter {
-  readonly client: 'codex' | 'claude' | 'agy' | 'pi' | 'opencode' | 'kimi' | 'omp' | 'terminal';
+  readonly client: 'codex' | 'claude' | 'agy' | 'pi' | 'opencode' | 'kimi' | 'omp' | 'mcode' | 'terminal';
   readonly capabilities: {
     emitsOsc7501: boolean;
     supportsHooks: boolean;
@@ -60,7 +60,7 @@ export interface HarnessAdapter {
 
 飞书输入在 `ui_focus` 携带不透明的 `source`，沿同来源和引用链核对上下文。Router 只给面向用户的结论加 `[reply_to=…]`，分渠道答复。Server 对转录中匹配原批次的显式回答记录 `meta.explicit_answer`。Harness 明确标注的中间消息、工具调用和推理回退文本排除在外。仅由单项批次推断出的关联保留在工作台。受管节点的 `ask-human` 标题、问题与选项可能回传，应只包含决策必要信息。Server 自行读取 `feishu.json`，PreToolUse 拦截受管节点读取该文件。
 
-## 4. 七大 Harness 启动、免审批默认参数、Hooks、Skill 与原生 Resume 适配矩阵（ADR-0008）
+## 4. 八大 Harness 启动、免审批默认参数、Hooks、Skill 与原生 Resume 适配矩阵（ADR-0008）
 
 默认情况下，Muho 为所有受管 Agent 节点开启**免审批（No-Approval）模式**（除非在 `node.agent.config` 中显式指定受限的 `approval_policy` / `permission_mode` / `sandbox` / `mode: plan`）：
 
@@ -73,6 +73,7 @@ export interface HarnessAdapter {
 | **`opencode`** | `OPENCODE_PERMISSION='{"*":"allow"}'` | `opencode [--model <provider/model>] [--variant <lvl>] [--agent <name>]`（附带 `OPENCODE_PERMISSION`） | `opencode --session <id> <flags...>` | `OPENCODE_CONFIG_CONTENT={"instructions":[<file>]}` | `~/.agents/skills/muho/SKILL.md` + `~/.config/opencode/skills/muho/SKILL.md` | 兜底 `~/.local/share/opencode/opencode.db` / `opencode session list --format json` |
 | **`kimi`** (`2.9+`) | `--auto`（Never Ask；`--yolo` 为 Ask When Needed） | `kimi [--model <alias>] --auto [--add-dir <sockDir>]`（推理强度经环境变量 `KIMI_MODEL_THINKING_EFFORT=<lvl>` 传入，不传 `--effort` 与 `--skills-dir`） | `kimi --session <id> <flags...>`（不与 `--agent-file` 混用） | `SessionStart` Hook 返回 `hookSpecificOutput.additionalContext` | `~/.agents/skills/muho/SKILL.md` + `~/.kimi-code/skills/muho/SKILL.md` | `~/.kimi-code/config.toml` `[[hooks]]` 区块（`kimi doctor` 校验通过）；兜底 `kimi session list --cwd <dir> --json` + `agents/main/wire.jsonl` |
 | **`omp`** (`oh-my-pi`, 实测 `19.8.15`) | `--yolo`（限制模式如 `ask`/`on-request`/`manual` 显式映射为 `--approval-mode always-ask`；未知策略快速失败） | `omp [--session-id <uuid>] --allow-home [--model <m>] [--thinking <lvl>] --yolo [--append-system-prompt <txt>] [--skill <path>] [--add-dir <sockDir>] [--hook <hookPath>]` | `omp --session <id_or_path> <flags...>` | `--append-system-prompt` | `~/.agents/skills/muho/SKILL.md` + `~/.omp/agent/skills/muho/SKILL.md` | 零侵入 `--hook ~/.muho/runtime/omp-muho-hook.js`（监听 `session_start`/`session_switch`/`tool_call`，不改写 `~/.omp/agent/config.yml`）；兜底按 OMP 严格根目录优先级、三作用域编码、头部 `cwd` 精确校验与前 10 行扫描 `type:"session"`（兼容首行定宽 `title` 槽位） |
+| **`mcode`** (`MiniMax Code`, 实测 `0.9.3`) | 每节点 `muho-mcode-hook` shim 派发 `PermissionRequest` Hook（覆盖普通确认 `ordinary_only`；高风险或显式拒绝规则仍需原生确认；`ask`/`on-request`/`manual` 保持交互确认，未知策略快速失败） | `mcode [--model <provider/model>] [--append-system-prompt-file <path>]`（默认发射 OSC 7501 `app=mcode`，关闭 `tui.programStatus` 时不阻塞投递） | `mcode --session <id> <flags...>` | `--append-system-prompt-file` | `~/.agents/skills/muho/SKILL.md` + `~/.minimax/skills/muho/SKILL.md` | 无损合并 `<dataDir>/hooks.json`（保留既有停用状态，仅通过 `PATH` 中的每节点私有 `0700` `muho-mcode-hook` 派发 `SessionStart`、`PreToolUse(*)`（fail-closed 拦截命令与 `$MUHO_HOME` 敏感文件读写，覆盖直接调用与 PTC 子调用）、`PermissionRequest(*)`，绕过 `safeHookEnvironment` 对 `MUHO_*` 的过滤且不写入密钥）；忽略临时 `minimax-plugin-hooks/transcripts/*.compatible.jsonl` 投影，经 `<dataDir>/v2/sqlite/runtime-state.sqlite` 绑定永久 `v2/sessions/<relativeDir>/messages.jsonl` |
 
 - 当跨机/换客户端恢复或缺少原生 `session_id` 时，统一降级为 **Context-Bootstrap Fallback**（新建会话并注入 `sessions/<session_id>.jsonl` 结构化摘要与原路径）。
 - **登录 Shell 环境重载（`.zshrc` / `.bashrc`）**：所有受管 Agent 节点与全局总控终端在 `hc terminal.run` 启动/重启时统一经 `wrapArgvWithShellProfile` 包装为登录 Shell，先 `source ~/.zshrc`（或 `~/.bashrc`）刷新代理（`http_proxy`/`https_proxy`）、API Key 与 `PATH`，再把 `MUHO_BIN_DIR` 重新置前并以 `exec "$@"` 原地替换为目标 Harness 进程（不残留多余父 Shell 进程，不干扰 `hc-core` 状态识别）。
@@ -91,7 +92,7 @@ export interface HarnessAdapter {
    - `local` 设备直接复用 `$MUHO_HOME/skills/<id>/`（零拷贝）；
    - 远端设备通过单次 `hc machine.exec` 批量校验 `.muho-meta.json` 中的 `tree_hash`：未变更则 0 字节跳过；有变更时主节点打包 `tar.gz` 经 `hc file.write` 推送并在远端原子解压替换（防 tar-slip 校验 + 默认 50 MB 单包保护）。
 3. **Stage 2（设备内 Harness 软链映射与零侵入护栏）**：
-   - 对目标设备上 `~/.agents/skills` 及已安装的 Harness 专属目录（`~/.claude/skills`、`~/.gemini/config/skills`、`~/.pi/agent/skills`、`~/.config/opencode/skills`、`~/.kimi-code/skills`、`~/.omp/agent/skills`）先执行 `realpath` 去重，再建立 `<harness-skills>/<id> -> ~/.muho/skills/<id>` 软链接；
+   - 对目标设备上 `~/.agents/skills` 及已安装的 Harness 专属目录（`~/.claude/skills`、`~/.gemini/config/skills`、`~/.pi/agent/skills`、`~/.config/opencode/skills`、`~/.kimi-code/skills`、`~/.omp/agent/skills`、`~/.minimax/skills`）先执行 `realpath` 去重，再建立 `<harness-skills>/<id> -> ~/.muho/skills/<id>` 软链接；
    - 若目标位置已存在用户原有的非托管真实目录，默认保留不覆盖并标注 `local_unmanaged`（仅在用户显式覆盖时接管）；停用/删除托管 Skill 时仅清理 `~/.muho/skills/<id>` 及指向它的软链接，绝不误删用户自有 Skill。
 4. **同步时机**：导入/更新/启停/删除后自动后台同步在线设备；节点 Spawn/Resume/Reconcile 时按 `tree_hash` 自动补齐离线追平；支持在 Web 工作台「设备」视图与 `muho skill sync` 手动即时触发。
 

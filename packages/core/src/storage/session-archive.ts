@@ -164,29 +164,35 @@ export class SessionArchiveService {
     let rolloutPath = nodeRow.rolloutPath ?? null;
     const effectiveWs = nodeRow.effectiveWorkspacePath ?? nodeRow.workspacePath;
 
-    if (!sessionId) {
+    if (!sessionId || (adapter.client === 'mcode' && !rolloutPath)) {
       try {
         const missionFile = this.store.readMissionYaml(missionId);
         const nodeCfg = missionFile.nodes.find((n) => n.id === nodeId);
         if (nodeCfg) {
           const neverStartedHookedNode =
+            !sessionId &&
             nodeCfg.ownership !== 'adopted' &&
             adapter.capabilities.supportsHooks &&
             (adapter.capabilities.emitsOsc7501 || adapter.capabilities.supportsDeterministicSessionId) &&
             nodeRow.lastTurn === 0 &&
             nodeRow.hcStatus !== 'working';
+          const effectiveNodeCfg =
+            sessionId && nodeCfg.agent
+              ? { ...nodeCfg, agent: { ...nodeCfg.agent, session_id: sessionId } }
+              : nodeCfg;
           const discovered = neverStartedHookedNode
             ? null
             : await adapter.discoverSessionFallback(
                 {
                   missionId,
-                  node: nodeCfg,
+                  node: effectiveNodeCfg,
                   effectiveWorkspacePath: effectiveWs,
                   nodeToken: '',
                   developerInstructions: '',
                 },
                 this.hc,
               );
+          const matchesExpected = !sessionId || discovered?.sessionId === sessionId;
           const existingOwner = discovered?.sessionId
             ? this.store.findSessionOwner(discovered.sessionId, {
                 machine: nodeRow.hcMachine,
@@ -194,7 +200,7 @@ export class SessionArchiveService {
                 excludeNodeId: nodeId,
               })
             : null;
-          if (discovered && !existingOwner) {
+          if (discovered && matchesExpected && !existingOwner) {
             sessionId = discovered.sessionId;
             rolloutPath = discovered.logPath || null;
             if (discovered.logPath) {

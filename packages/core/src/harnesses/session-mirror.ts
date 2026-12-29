@@ -44,6 +44,14 @@ function sniffClientFromJsonl(raw: string): HarnessClient | null {
       if (obj.type === 'context.append_message' || obj.type === 'metadata') return 'kimi';
       if (obj.type === 'USER_INPUT' || obj.type === 'PLANNER_RESPONSE') return 'agy';
       if (Array.isArray(obj.parts)) return 'opencode';
+      if (
+        typeof obj.message_id === 'string' &&
+        typeof obj.turn_id === 'string' &&
+        obj.message &&
+        typeof obj.message === 'object'
+      ) {
+        return 'mcode';
+      }
     } catch {
       // ignore
     }

@@ -2018,7 +2018,7 @@ export const english = {
   '检测更新': 'Check updates',
   '正在探测本机已安装的 Harness CLI 版本…': 'Scanning installed Harness CLI versions…',
   '点击右上角「检测更新」扫描本机 Harness CLI。': 'Click "Check updates" in the top-right to scan local Harness CLIs.',
-  '当前主机 PATH 中未检测到已安装的 Coding Harness CLI（Codex / Claude Code / AGY / Kimi / Pi / OpenCode / OMP）。': 'No installed Coding Harness CLIs found in PATH (Codex / Claude Code / AGY / Kimi / Pi / OpenCode / OMP).',
+  '当前主机 PATH 中未检测到已安装的 Coding Harness CLI（Codex / Claude Code / AGY / Kimi / Pi / OpenCode / OMP / MiniMax Code）。': 'No installed Coding Harness CLIs found in PATH (Codex / Claude Code / AGY / Kimi / Pi / OpenCode / OMP / MiniMax Code).',
   '版本未知': 'Unknown version',
   '可更新至 v': 'Update to v',
   '内置更新器': 'Built-in updater',

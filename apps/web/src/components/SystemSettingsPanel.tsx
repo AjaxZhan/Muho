@@ -1230,7 +1230,7 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                   </div>
                 ) : installedHarnesses.length === 0 ? (
                   <div className="px-5 py-4 text-[12.5px] text-muted">
-                    {tr('当前主机 PATH 中未检测到已安装的 Coding Harness CLI（Codex / Claude Code / AGY / Kimi / Pi / OpenCode / OMP）。')}
+                    {tr('当前主机 PATH 中未检测到已安装的 Coding Harness CLI（Codex / Claude Code / AGY / Kimi / Pi / OpenCode / OMP / MiniMax Code）。')}
                   </div>
                 ) : (
                   <div className="divide-y divide-hairline">

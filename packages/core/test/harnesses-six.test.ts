@@ -1,7 +1,17 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type HcClient, MockHcClient } from '@muho/hc-client';
 import {
@@ -16,14 +26,19 @@ import {
   buildThinClientScript,
   ClaudeAdapter,
   CodexAdapter,
+  defaultGlossaryExplainRunner,
+  discoverMcodeSession,
   discoverOmpSession,
+  evaluatePreToolUsePayload,
   getHarnessAdapter,
   KimiAdapter,
   listHarnessMetadata,
+  McodeAdapter,
   MuhoDaemon,
   mergeGatedAgyHooks,
   mergeGatedClaudeHooks,
   mergeGatedKimiHooks,
+  mergeGatedMcodeHooks,
   type NodeLaunchContext,
   OmpAdapter,
   OpenCodeAdapter,
@@ -32,13 +47,20 @@ import {
   parseClaudeLocalConfig,
   parseCodexLocalCatalog,
   parseKimiConfigToml,
+  parseMcodeConfigYaml,
+  parseMcodeProvidersJson,
   parseOmpModelsJson,
   parseOpenCodeModelsOutput,
   parsePiModelsOutput,
   PiAdapter,
+  renderMcodeHookShim,
   renderOmpMuhoHookScript,
+  resolveMcodeAutoApprove,
+  resolveMcodeDataDir,
   SessionArchiveService,
   SessionMirrorService,
+  SkillRegistry,
+  SkillSyncService,
   unwrapShellWrappedArgv,
   wrapArgvWithShellProfile,
 } from '../src/index.ts';
@@ -98,10 +120,10 @@ afterEach(async () => {
   }
 });
 
-describe('Seven-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi, omp)', () => {
-  test('HarnessClientSchema and listHarnessMetadata expose all 7 harnesses', () => {
+describe('Eight-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi, omp, mcode)', () => {
+  test('HarnessClientSchema and listHarnessMetadata expose all 8 harnesses', () => {
     const allClients: HarnessClient[] = [...HARNESS_CLIENT_IDS];
-    expect(allClients).toEqual(['codex', 'claude', 'agy', 'pi', 'opencode', 'kimi', 'omp']);
+    expect(allClients).toEqual(['codex', 'claude', 'agy', 'pi', 'opencode', 'kimi', 'omp', 'mcode']);
     for (const c of allClients) {
       expect(HarnessClientSchema.parse(c)).toBe(c);
       expect(getHarnessAdapter(c).client).toBe(c);
@@ -116,6 +138,9 @@ describe('Seven-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi, om
     expect(resolveHarnessClientAlias('/usr/local/bin/omp')).toBe('omp');
     expect(resolveHarnessClientAlias('oh-my-pi')).toBe('omp');
     expect(resolveHarnessClientAlias('kimi-code.exe')).toBe('kimi');
+    expect(resolveHarnessClientAlias('/Users/u/.minimax-code/bin/mcode')).toBe('mcode');
+    expect(resolveHarnessClientAlias('minimax')).toBe('mcode');
+    expect(resolveHarnessClientAlias('minimax-code')).toBe('mcode');
 
     // Cross-package SSOT check: apps/web harness list stays aligned with @muho/shared HARNESS_CLIENT_IDS
     const webText = readFileSync(
@@ -1990,4 +2015,865 @@ printf '{}\\n200'
     expect(plan.restoreMode).toBe('native');
     expect(plan.resumeSessionArg).toBe('omp-arch-uuid');
   });
+
+  test('McodeAdapter builds launch/resume argv, validates approval/model, and normalizes canonical messages.jsonl', () => {
+    const adapter = new McodeAdapter();
+    expect(adapter.capabilities.emitsOsc7501).toBe(false);
+    expect(adapter.capabilities.supportsHooks).toBe(true);
+    expect(adapter.capabilities.supportsDeterministicSessionId).toBe(true);
+    expect(adapter.capabilities.supportsResume).toBe(true);
+
+    const assets = {
+      remoteBinDir: '/home/u/.muho/bin',
+      instructionsFilePath: '/home/u/.muho/runtime/mcode-m-six-node_mcode.md',
+      extraPathDirs: ['/home/u/.minimax-code/bin'],
+    };
+
+    const defaultCtx = makeLaunchCtx('mcode', {
+      model: 'custom_provider:mock/mock-model',
+      effort: 'high',
+    });
+    const launch = adapter.buildLaunchArgv(defaultCtx, assets);
+    expect(launch.argv).toEqual([
+      'mcode',
+      '--model',
+      'custom_provider:mock/mock-model',
+      '--append-system-prompt-file',
+      '/home/u/.muho/runtime/mcode-m-six-node_mcode.md',
+    ]);
+    // Interactive mcode does not accept --effort
+    expect(launch.argv).not.toContain('--effort');
+    expect(launch.env.MUHO_MCODE_AUTO_APPROVE).toBe('1');
+    expect(launch.env.MUHO_EXTRA_PATH).toContain('/home/u/.minimax-code/bin');
+
+    // P2-10: strict approval_policy mapping (trims whitespace, rejects unknown values, explicit '0')
+    expect(resolveMcodeAutoApprove(' ask ')).toBe(false);
+    expect(resolveMcodeAutoApprove('always-ask')).toBe(false);
+    expect(resolveMcodeAutoApprove('default')).toBe(false);
+    expect(() => resolveMcodeAutoApprove('unknown-policy')).toThrow(/Unsupported mcode approval_policy/);
+
+    const askCtx = makeLaunchCtx('mcode', {
+      extraConfig: { approval_policy: 'ask' },
+    });
+    const askLaunch = adapter.buildLaunchArgv(askCtx, assets);
+    expect(askLaunch.env.MUHO_MCODE_AUTO_APPROVE).toBe('0');
+
+    // P2-10: bare model without provider/ prefix is rejected fast
+    const bareModelCtx = makeLaunchCtx('mcode', { model: 'plain-model' });
+    expect(() => adapter.buildLaunchArgv(bareModelCtx, assets)).toThrow(/<provider>\/<model>/);
+
+    const resume = adapter.buildResumeArgv(defaultCtx, 'mvs_abc123', assets);
+    expect(resume.argv.slice(0, 3)).toEqual(['mcode', '--session', 'mvs_abc123']);
+    expect(resume.argv).toContain('--append-system-prompt-file');
+
+    // Canonical MiniMax Code v2/sessions/.../messages.jsonl normalization (including P2-13 edge cases)
+    const userFull = '<system-reminder>\n<agent-context>\n  sessionId: mvs_1\n</agent-context>\n</system-reminder>\n\nFix the bug';
+    const startOffset = userFull.indexOf('Fix the bug');
+    const sampleJsonl = [
+      JSON.stringify({
+        message_id: 'msg-u1',
+        turn_id: 'turn-1',
+        message: {
+          role: 'user',
+          content: [{ type: 'text', text: userFull }],
+          canonicalTextRange: { startOffset, endOffset: userFull.length },
+          timestamp: 1798517070294,
+        },
+      }),
+      // P2-13: multi-segment text with trailing whitespace
+      JSON.stringify({
+        message_id: 'msg-u-multi',
+        turn_id: 'turn-1',
+        message: {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'SYS' },
+            { type: 'text', text: 'ABC ' },
+          ],
+          canonicalTextRange: { startOffset: 4, endOffset: 8 },
+          timestamp: 1798517070295,
+        },
+      }),
+      // P2-13: empty canonicalTextRange must skip message instead of leaking SYS prefix
+      JSON.stringify({
+        message_id: 'msg-u-empty',
+        turn_id: 'turn-1',
+        message: {
+          role: 'user',
+          content: [
+            { type: 'text', text: 'SYS' },
+            { type: 'text', text: '' },
+          ],
+          canonicalTextRange: { startOffset: 4, endOffset: 4 },
+          timestamp: 1798517070296,
+        },
+      }),
+      // P2-13: pure toolCall assistant message preserves safe tool name summary
+      JSON.stringify({
+        message_id: 'msg-a-pure-tool',
+        turn_id: 'turn-1',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'toolCall', id: 'c0', name: 'read', arguments: { path: 'secret' } }],
+          stopReason: 'toolUse',
+          timestamp: 1798517070300,
+        },
+      }),
+      JSON.stringify({
+        message_id: 'msg-a1',
+        turn_id: 'turn-1',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'text', text: 'Checking files...' },
+            { type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'ls' } },
+          ],
+          stopReason: 'toolUse',
+          timestamp: 1798517070310,
+        },
+      }),
+      JSON.stringify({
+        message_id: 'msg-t1',
+        turn_id: 'turn-1',
+        message: {
+          role: 'toolResult',
+          toolCallId: 'c1',
+          toolName: 'bash',
+          content: [{ type: 'text', text: 'README.md' }],
+          timestamp: 1798517070347,
+        },
+      }),
+      JSON.stringify({
+        message_id: 'msg-a2',
+        turn_id: 'turn-1',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'All fixed!' }],
+          stopReason: 'stop',
+          timestamp: 1798517070358,
+        },
+      }),
+    ].join('\n');
+
+    const turns = adapter.normalizeSessionTurns(sampleJsonl, 20);
+    expect(turns).toHaveLength(6);
+    expect(turns[0]).toMatchObject({ role: 'user', text: 'Fix the bug' });
+    expect(turns[1]).toMatchObject({ role: 'user', text: 'ABC' });
+    expect(turns[2]).toMatchObject({ role: 'assistant', text: '[tool: read]', intermediate: true });
+    expect(turns[3]).toMatchObject({
+      role: 'assistant',
+      text: 'Checking files...',
+      intermediate: true,
+    });
+    expect(turns[4]).toMatchObject({ role: 'tool', text: 'README.md' });
+    expect(turns[5]).toMatchObject({ role: 'assistant', text: 'All fixed!' });
+    expect(turns[5]?.intermediate).toBeUndefined();
+  });
+
+  test('mergeGatedMcodeHooks preserves disabled state & user muho-* names, dispatches via muho-mcode-hook, and rejects malformed schemas', () => {
+    expect(() => mergeGatedMcodeHooks('{not-json')).toThrow(/Refusing to overwrite/);
+    expect(() => mergeGatedMcodeHooks('[]')).toThrow(/JSON object/);
+    expect(() =>
+      mergeGatedMcodeHooks(JSON.stringify({ enabled: true, hooks: { SessionStart: 'not-array' } })),
+    ).toThrow(/must be an array/);
+
+    const existing = JSON.stringify({
+      enabled: false,
+      customField: 'keep-me',
+      hooks: {
+        SessionStart: [
+          {
+            hooks: [
+              { type: 'command', name: 'muho-personal', command: 'echo personal-hook', timeout: 5 },
+            ],
+          },
+        ],
+        Stop: [
+          {
+            hooks: [{ type: 'command', name: 'user-stop', command: 'echo stop', timeout: 5 }],
+          },
+        ],
+      },
+    });
+
+    const merged = mergeGatedMcodeHooks(existing);
+    expect(merged.enabled).toBe(true);
+    expect(merged.customField).toBe('keep-me');
+    // P1-3: previously disabled personal hooks stay explicitly disabled AND `muho-personal` is preserved!
+    expect(merged.hooks.Stop?.[0]?.hooks[0]?.enabled).toBe(false);
+    expect(merged.hooks.SessionStart?.[0]?.hooks[0]?.name).toBe('muho-personal');
+    expect(merged.hooks.SessionStart?.[0]?.hooks[0]?.enabled).toBe(false);
+    expect(merged.hooks.SessionStart).toHaveLength(2);
+    // P1-4: PreToolUse matcher covers all tools (`*`), not only `bash`
+    expect(merged.hooks.PreToolUse).toHaveLength(1);
+    expect(merged.hooks.PreToolUse?.[0]?.matcher).toBe('*');
+    expect(merged.hooks.PermissionRequest).toHaveLength(1);
+    expect(merged.hooks.PermissionRequest?.[0]?.matcher).toBe('*');
+
+    for (const evt of ['SessionStart', 'PreToolUse', 'PermissionRequest'] as const) {
+      const muhoGroup = merged.hooks[evt]?.find((g) =>
+        g.hooks.some((h) => h.command.includes('muho-mcode-hook')),
+      );
+      expect(muhoGroup).toBeDefined();
+      const handler = muhoGroup!.hooks[0]!;
+      expect(handler.timeout).toBeLessThanOrEqual(10);
+      expect(handler.command).toContain('muho-mcode-hook');
+      expect(handler.command).not.toContain('MUHO_NODE_TOKEN');
+      expect(handler.commandWindows).toContain('powershell.exe');
+    }
+
+    // Idempotent second merge preserves both personal hooks and Muho hooks
+    const mergedAgain = mergeGatedMcodeHooks(JSON.stringify(merged));
+    expect(mergedAgain.hooks.SessionStart).toHaveLength(2);
+    expect(mergedAgain.hooks.SessionStart?.[0]?.hooks[0]?.name).toBe('muho-personal');
+    expect(mergedAgain.hooks.PreToolUse).toHaveLength(1);
+    expect(mergedAgain.hooks.PermissionRequest).toHaveLength(1);
+  });
+
+  test('P1-4 & P1-5: evaluatePreToolUsePayload blocks protected file tools & symlinks, and muho-mcode-hook fails closed', () => {
+    const fakeMuho = makeTmpDir('muho-guard-home-');
+    const ws = makeTmpDir('muho-guard-ws-');
+    const authFile = join(fakeMuho, 'auth.json');
+    const normalFile = join(ws, 'app.ts');
+    const symlinkToAuth = join(ws, 'link-auth.json');
+    writeFileSync(authFile, '{}', 'utf8');
+    writeFileSync(normalFile, 'export const ok = 1;\n', 'utf8');
+    symlinkSync(authFile, symlinkToAuth);
+
+    expect(
+      evaluatePreToolUsePayload(
+        { tool_name: 'read', tool_input: { path: authFile }, cwd: ws },
+        { protectedHomes: [fakeMuho], fallbackCwd: ws },
+      ).allowed,
+    ).toBe(false);
+    expect(
+      evaluatePreToolUsePayload(
+        { tool_name: 'read', tool_input: { file_path: 'link-auth.json' }, cwd: ws },
+        { protectedHomes: [fakeMuho], fallbackCwd: ws },
+      ).allowed,
+    ).toBe(false);
+    expect(
+      evaluatePreToolUsePayload(
+        { tool_name: 'write', tool_input: { path: join(fakeMuho, 'servers.yaml') }, cwd: ws },
+        { protectedHomes: [fakeMuho], fallbackCwd: ws },
+      ).allowed,
+    ).toBe(false);
+    expect(
+      evaluatePreToolUsePayload(
+        { tool_name: 'grep', tool_input: { path: fakeMuho, pattern: 'token' }, cwd: ws },
+        { protectedHomes: [fakeMuho], fallbackCwd: ws },
+      ).allowed,
+    ).toBe(false);
+    expect(
+      evaluatePreToolUsePayload(
+        { tool_name: 'read', tool_input: { path: normalFile }, cwd: ws },
+        { protectedHomes: [fakeMuho], fallbackCwd: ws },
+      ).allowed,
+    ).toBe(true);
+
+    // P1-5: muho-mcode-hook shim fails closed (exit 2) when muho CLI is missing or returns non-zero
+    const shimDir = makeTmpDir('muho-shim-failclosed-');
+    const shimPath = join(shimDir, 'muho-mcode-hook');
+    writeFileSync(
+      shimPath,
+      renderMcodeHookShim({
+        mode: 'node',
+        nodeToken: 'tok-1',
+        missionId: 'm1',
+        nodeId: 'n1',
+        hubUrl: 'http://127.0.0.1:1',
+        muhoBinDir: join(shimDir, 'nonexistent-bin'),
+        autoApprove: false,
+      }),
+      'utf8',
+    );
+    chmodSync(shimPath, 0o700);
+    const missingBinRes = Bun.spawnSync([shimPath, 'pre-tool-use'], {
+      stdin: Buffer.from('{"tool_name":"bash","tool_input":{"command":"echo hi"}}'),
+      env: { PATH: '/usr/bin:/bin', HOME: shimDir },
+    });
+    expect(missingBinRes.exitCode).toBe(2);
+
+    // PermissionRequest with autoApprove=false abstains (empty stdout, exit 0)
+    const abstainRes = Bun.spawnSync([shimPath, 'permission-request'], {
+      stdin: Buffer.from('{}'),
+      env: { PATH: '/usr/bin:/bin', HOME: shimDir },
+    });
+    expect(abstainRes.exitCode).toBe(0);
+    expect(abstainRes.stdout.toString('utf8').trim()).toBe('');
+  });
+
+  test('discoverMcodeSession queries runtime-state.sqlite, blocks workspace conflict fallback, and supports MINIMAX_PROFILE', async () => {
+    const dataDir = makeTmpDir('muho-mcode-data-');
+    const wsA = makeTmpDir('muho-mcode-ws-a-');
+    const wsB = makeTmpDir('muho-mcode-ws-b-');
+
+    const sqliteDir = join(dataDir, 'v2', 'sqlite');
+    mkdirSync(sqliteDir, { recursive: true });
+    const relA = '2026/12/29/04-00-00-000-session_a';
+    const msgPathA = join(dataDir, 'v2', 'sessions', relA, 'messages.jsonl');
+    mkdirSync(join(dataDir, 'v2', 'sessions', relA), { recursive: true });
+    writeFileSync(msgPathA, '{"message_id":"m1","turn_id":"t1","message":{"role":"user","content":"hi"}}\n', 'utf8');
+
+    const db = new Database(join(sqliteDir, 'runtime-state.sqlite'));
+    db.exec(`
+      CREATE TABLE local_runtime_sessions (
+        session_id TEXT PRIMARY KEY,
+        workspace_dir TEXT,
+        project_workspace_dir TEXT,
+        history_relative_dir TEXT,
+        archived INTEGER NOT NULL DEFAULT 0,
+        parent_session_id TEXT,
+        created_at_ms INTEGER,
+        updated_at_ms INTEGER NOT NULL
+      );
+    `);
+    db.run(
+      'INSERT INTO local_runtime_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      ['mvs_other_ws', wsB, wsB, '2026/12/29/other', 0, null, 1000, 9000],
+    );
+    db.run(
+      'INSERT INTO local_runtime_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      ['mvs_archived', wsA, wsA, relA, 1, null, 1000, 8000],
+    );
+    db.run(
+      'INSERT INTO local_runtime_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      ['mvs_subagent', wsA, wsA, relA, 0, 'mvs_root_a', 1000, 7000],
+    );
+    db.run(
+      'INSERT INTO local_runtime_sessions VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      ['mvs_root_a', wsA, wsA, relA, 0, null, 1000, 6000],
+    );
+    db.close();
+
+    const localHc = {
+      async machineExec(params: { argv: string[] }) {
+        const proc = Bun.spawn(params.argv, {
+          stdout: 'pipe',
+          stderr: 'pipe',
+          env: { ...process.env, MINIMAX_DATA_DIR: dataDir },
+        });
+        const [stdout, stderr, code] = await Promise.all([
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+          proc.exited,
+        ]);
+        return {
+          code,
+          signal: null,
+          stdout: Buffer.from(stdout, 'utf8').toString('base64'),
+          stderr: Buffer.from(stderr, 'utf8').toString('base64'),
+          truncated: false,
+          timed_out: false,
+          ms: 10,
+        };
+      },
+    } as unknown as HcClient;
+
+    const found = await discoverMcodeSession({
+      hc: localHc,
+      machine: 'local',
+      effectiveWorkspacePath: wsA,
+    });
+    expect(found?.sessionId).toBe('mvs_root_a');
+    expect(found?.logPath).toBe(realpathSync(msgPathA));
+
+    const byExpected = await discoverMcodeSession({
+      hc: localHc,
+      machine: 'local',
+      effectiveWorkspacePath: wsA,
+      expectedSessionId: 'mvs_root_a',
+    });
+    expect(byExpected?.sessionId).toBe('mvs_root_a');
+    expect(byExpected?.logPath).toBe(realpathSync(msgPathA));
+
+    // P1-7: expectedSessionId belonging to wsA MUST return null when queried for wsB (no glob leak!)
+    const conflict = await discoverMcodeSession({
+      hc: localHc,
+      machine: 'local',
+      effectiveWorkspacePath: wsB,
+      expectedSessionId: 'mvs_root_a',
+    });
+    expect(conflict).toBeNull();
+
+    // P1-8: resolveMcodeDataDir follows MINIMAX_DATA_DIR > MAVIS_DATA_DIR > MINIMAX_PROFILE > ~/.minimax
+    expect(resolveMcodeDataDir('/home/u', { MINIMAX_DATA_DIR: '/custom/dir', MINIMAX_PROFILE: 'work' })).toBe('/custom/dir');
+    expect(resolveMcodeDataDir('/home/u', { MAVIS_DATA_DIR: '/legacy/dir' })).toBe('/legacy/dir');
+    expect(resolveMcodeDataDir('/home/u', { MINIMAX_PROFILE: 'work' })).toBe('/home/u/.minimax-work');
+    expect(resolveMcodeDataDir('/home/u', { MINIMAX_PROFILE: 'default' })).toBe('/home/u/.minimax');
+    expect(resolveMcodeDataDir('/home/u', {})).toBe('/home/u/.minimax');
+  });
+
+  test('P2-11: parseMcodeConfigYaml and parseMcodeProvidersJson preserve slash model IDs and reasoning=false', () => {
+    const yaml = [
+      'defaultModel: custom_provider:mock/plain',
+      'defaultModelThinking:',
+      '  effort: high',
+      'custom_provider:',
+      '  mock:',
+      '    name: Mock',
+      '    enabled: true',
+      '    models:',
+      '      plain:',
+      '        name: Plain',
+      '        reasoning: false',
+      '      org/sub:',
+      '        name: Org Sub',
+      '        reasoning: true',
+      'provider:',
+      '  minimax:',
+      '    name: MiniMax',
+      '    models:',
+      '      MiniMax-M2.5:',
+      '        name: MiniMax M2.5',
+      '        reasoning: true',
+    ].join('\n');
+
+    const fromYaml = parseMcodeConfigYaml(yaml);
+    expect(fromYaml.defaultModel).toBe('custom_provider:mock/plain');
+    const plainEntry = fromYaml.models.find((m) => m.id === 'custom_provider:mock/plain');
+    expect(plainEntry?.supportedEfforts).toEqual([]);
+    expect(fromYaml.models.map((m) => m.id)).toContain('custom_provider:mock/org/sub');
+    expect(fromYaml.models.map((m) => m.id)).toContain('minimax/MiniMax-M2.5');
+
+    // P2-11: `org/sub` under `custom_provider:mock` must be qualified as `custom_provider:mock/org/sub`
+    const fromJson = parseMcodeProvidersJson(
+      JSON.stringify({
+        providers: [
+          {
+            providerId: 'custom_provider:mock',
+            name: 'Mock',
+            enabled: true,
+            models: [
+              { modelId: 'plain', name: 'Plain' },
+              { modelId: 'org/sub', name: 'Org Sub' },
+            ],
+          },
+          {
+            providerId: 'disabled_p',
+            name: 'Disabled',
+            enabled: false,
+            models: [{ modelId: 'skip-me' }],
+          },
+        ],
+      }),
+    );
+    expect(fromJson.map((m) => m.id)).toEqual([
+      'custom_provider:mock/plain',
+      'custom_provider:mock/org/sub',
+    ]);
+    // Without explicit reasoning capability in CLI JSON, do not falsely claim all 5 efforts
+    expect(fromJson[0]?.supportedEfforts).toEqual([]);
+  });
+
+  test('Daemon mcode lifecycle: provisions per-node muho-mcode-hook shim, blocks file/bash tools, archives with rollout discovery, detects .mcode-launcher and ~/.minimax-code', async () => {
+    const muhoHome = makeTmpDir('muho-mcode-home-');
+    const localHome = makeTmpDir('muho-mcode-userhome-');
+    const ws1 = makeTmpDir('muho-mcode-ws1-');
+    const ws2 = makeTmpDir('muho-mcode-ws2-');
+    const hc = new MockHcClient();
+    let capturedRunEnv: Record<string, string> = {};
+    const origRun = hc.terminalRun.bind(hc);
+    hc.terminalRun = async (params) => {
+      capturedRunEnv = { ...(params.env ?? {}) };
+      return origRun(params);
+    };
+    const daemon = new MuhoDaemon({
+      muhoHome,
+      hc,
+      enableBackgroundLoops: false,
+      localHomeDir: localHome,
+    });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const headers = {
+      Authorization: `Bearer ${info.token}`,
+      'Content-Type': 'application/json',
+    };
+
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'm-mcode', name: 'MCode Test', background: 'Test' },
+        nodes: [
+          {
+            id: 'mc1',
+            description: 'MCode worker',
+            parent: null,
+            hc: { machine: 'local', space: 'm-mcode', tag: 'mc1', address: null },
+            workspace: { path: ws1, isolation: 'none' },
+            agent: { client: 'mcode', session_id: null, role: 'worker' },
+          },
+        ],
+      }),
+    );
+
+    const launchRes = await fetch(`${info.url}/api/ui/missions/m-mcode/nodes/mc1/resume`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ fresh: true }),
+    });
+    expect(launchRes.status).toBe(200);
+
+    // Local ~/.minimax/hooks.json dispatches via muho-mcode-hook (no token in hooks.json)
+    const hooksPath = join(localHome, '.minimax', 'hooks.json');
+    expect(existsSync(hooksPath)).toBe(true);
+    const hooksDoc = JSON.parse(readFileSync(hooksPath, 'utf8')) as {
+      enabled: boolean;
+      hooks: Record<string, Array<{ hooks: Array<{ command: string }> }>>;
+    };
+    expect(hooksDoc.enabled).toBe(true);
+    expect(hooksDoc.hooks.PreToolUse?.[0]?.hooks[0]?.command).toContain('muho-mcode-hook');
+
+    // Per-node 0700 muho-mcode-hook shim provisioned and prepended to MUHO_EXTRA_PATH
+    const shimPath = join(muhoHome, 'runtime', 'mcode-hooks', 'm-mcode-mc1', 'muho-mcode-hook');
+    expect(existsSync(shimPath)).toBe(true);
+    expect(capturedRunEnv.MUHO_EXTRA_PATH).toContain(join(muhoHome, 'runtime', 'mcode-hooks', 'm-mcode-mc1'));
+
+    // SessionStart hook ignores ephemeral minimax-plugin-hooks/transcripts/*.compatible.jsonl
+    const nodeToken = capturedRunEnv.MUHO_NODE_TOKEN!;
+    const hookRes = await fetch(`${info.url}/api/agent/hook/session-start`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${nodeToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        hook_event_name: 'SessionStart',
+        session_id: 'mvs_live_123',
+        transcript_path: '/var/folders/xx/T/minimax-plugin-hooks/transcripts/abc.compatible.jsonl',
+        cwd: ws1,
+      }),
+    });
+    expect(hookRes.status).toBe(200);
+    expect(await hookRes.json()).toEqual({});
+    expect(daemon.store.getNodeRow('m-mcode', 'mc1')?.sessionId).toBe('mvs_live_123');
+    expect(daemon.store.getNodeRow('m-mcode', 'mc1')?.rolloutPath).toBeNull();
+
+    // PreToolUse endpoint blocks reading $MUHO_HOME/auth.json via read tool
+    const preReadRes = await fetch(`${info.url}/api/agent/hook/pre-tool-use`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${nodeToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        tool_name: 'read',
+        tool_input: { path: join(muhoHome, 'auth.json') },
+        cwd: ws1,
+      }),
+    });
+    expect(preReadRes.status).toBe(403);
+
+    // P2-14: SkillSyncService detects mcode before first run when only ~/.minimax-code exists
+    const freshHome = makeTmpDir('muho-mcode-firstinstall-');
+    mkdirSync(join(freshHome, '.minimax-code', 'bin'), { recursive: true });
+    const reg = new SkillRegistry({ muhoHome: makeTmpDir('muho-mcode-skillreg-') });
+    const skillSync = new SkillSyncService({ registry: reg, hc, localHomeDir: freshHome });
+    const probeSnap = await skillSync.probeMachine('local');
+    expect(probeSnap.installed_harnesses).toContain('mcode');
+
+    // P2-14: adopt detects official .mcode-launcher path
+    const launcherTerm = await hc.terminalRun({
+      cwd: ws1,
+      argv: ['/Users/u/.minimax-code/releases/0.9.3/.mcode-launcher'],
+    });
+    const adoptList = await fetch(`${info.url}/api/ui/hc/terminals`, { headers });
+    expect(adoptList.status).toBe(200);
+    const adoptJson = (await adoptList.json()) as {
+      terminals: Array<{ address: string; detectedClient: string | null }>;
+    };
+    const foundLauncher = adoptJson.terminals.find((t) => t.address === launcherTerm.address);
+    expect(foundLauncher?.detectedClient).toBe('mcode');
+
+    // Workspace move resets sessionId so mcode doesn't fail with workspace mismatch
+    const patchRes = await fetch(`${info.url}/api/ui/missions/m-mcode/nodes/mc1`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ workspace: { path: ws2 }, restart: true }),
+    });
+    expect(patchRes.status).toBe(200);
+    expect(daemon.store.getNodeRow('m-mcode', 'mc1')?.sessionId).toBeNull();
+  });
+
+  const realMcodeBin = join(homedir(), '.minimax-code', 'bin', 'mcode');
+  test.if(existsSync(realMcodeBin))(
+    'Real mcode E2E (P0-1, P0-2, P1-4, P1-5, P2-12): per-node shim bypasses safeHookEnvironment, blocks direct+PTC+read, and isolates glossary explain',
+    async () => {
+      const tmp = makeTmpDir('muho-mcode-real-e2e-');
+      const dataDir = join(tmp, 'data');
+      const ws = join(tmp, 'ws');
+      const fakeMuho = join(tmp, 'fake-muho');
+      const hookDir = join(tmp, 'node-hook-bin');
+      const cliDir = join(tmp, 'cli-bin');
+      mkdirSync(dataDir, { recursive: true });
+      mkdirSync(ws, { recursive: true });
+      mkdirSync(fakeMuho, { recursive: true });
+      mkdirSync(hookDir, { recursive: true });
+      mkdirSync(cliDir, { recursive: true });
+
+      const secretFile = join(fakeMuho, 'auth.json');
+      writeFileSync(secretFile, '{"token":"TOP_SECRET_E2E"}', 'utf8');
+      const markerBash = join(ws, 'bash_ran.txt');
+      const markerPtc = join(ws, 'ptc_ran.txt');
+      const markerGlossary = join(ws, 'glossary_ran.txt');
+
+      const muhoBin = join(cliDir, 'muho');
+      writeFileSync(muhoBin, buildThinClientScript(), 'utf8');
+      chmodSync(muhoBin, 0o755);
+
+      const hookHits: Array<{ kind: string; toolName?: string; status: number }> = [];
+      let toolCallToEmit: { name: string; args: Record<string, unknown> } | null = null;
+      let emitted = false;
+
+      const server = Bun.serve({
+        port: 0,
+        async fetch(req) {
+          const url = new URL(req.url);
+          if (url.pathname.startsWith('/api/agent/hook/')) {
+            const kind = url.pathname.split('/').pop()!;
+            const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+            if (kind === 'pre-tool-use') {
+              const decision = evaluatePreToolUsePayload(body, {
+                protectedHomes: [fakeMuho],
+                fallbackCwd: ws,
+              });
+              const status = decision.allowed ? 200 : 403;
+              hookHits.push({
+                kind,
+                toolName: typeof body.tool_name === 'string' ? body.tool_name : undefined,
+                status,
+              });
+              return Response.json(
+                decision.allowed ? {} : { decision: 'block', reason: decision.reason },
+                { status },
+              );
+            }
+            hookHits.push({ kind, status: 200 });
+            return Response.json({});
+          }
+          const body = (await req.json()) as {
+            stream?: boolean;
+            tools?: Array<{ function?: { name?: string }; name?: string }>;
+          };
+          const tools = (body.tools ?? []).map((t) => t.function?.name ?? t.name ?? '');
+          if (body.stream) {
+            let sse = '';
+            if (tools.length > 0 && toolCallToEmit && !emitted) {
+              emitted = true;
+              const c1 = {
+                id: 'c1',
+                object: 'chat.completion.chunk',
+                created: 1,
+                model: 'mock-model',
+                choices: [
+                  {
+                    index: 0,
+                    delta: {
+                      role: 'assistant',
+                      tool_calls: [
+                        {
+                          index: 0,
+                          id: 'tc1',
+                          type: 'function',
+                          function: {
+                            name: toolCallToEmit.name,
+                            arguments: JSON.stringify(toolCallToEmit.args),
+                          },
+                        },
+                      ],
+                    },
+                    finish_reason: null,
+                  },
+                ],
+              };
+              const c2 = {
+                id: 'c1',
+                object: 'chat.completion.chunk',
+                created: 1,
+                model: 'mock-model',
+                choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
+              };
+              sse = `data: ${JSON.stringify(c1)}\n\ndata: ${JSON.stringify(c2)}\n\ndata: [DONE]\n\n`;
+            } else {
+              const c1 = {
+                id: 'c2',
+                object: 'chat.completion.chunk',
+                created: 1,
+                model: 'mock-model',
+                choices: [{ index: 0, delta: { role: 'assistant', content: 'FINAL_OK' }, finish_reason: null }],
+              };
+              const c2 = {
+                id: 'c2',
+                object: 'chat.completion.chunk',
+                created: 1,
+                model: 'mock-model',
+                choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
+              };
+              sse = `data: ${JSON.stringify(c1)}\n\ndata: ${JSON.stringify(c2)}\n\ndata: [DONE]\n\n`;
+            }
+            return new Response(sse, { headers: { 'content-type': 'text/event-stream' } });
+          }
+          return Response.json({
+            id: 'c0',
+            object: 'chat.completion',
+            created: 1,
+            model: 'mock-model',
+            choices: [{ index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }],
+          });
+        },
+      });
+
+      try {
+        const baseUrl = `http://127.0.0.1:${server.port}`;
+        writeFileSync(
+          join(dataDir, 'hooks.json'),
+          `${JSON.stringify(mergeGatedMcodeHooks(null), null, 2)}\n`,
+          'utf8',
+        );
+        const shimPath = join(hookDir, 'muho-mcode-hook');
+        writeFileSync(
+          shimPath,
+          renderMcodeHookShim({
+            mode: 'node',
+            nodeToken: 'tok-real-e2e',
+            missionId: 'm-e2e',
+            nodeId: 'n1',
+            hubUrl: baseUrl,
+            muhoBinDir: cliDir,
+            autoApprove: true,
+          }),
+          'utf8',
+        );
+        chmodSync(shimPath, 0o700);
+
+        // Deliberately NO MUHO_* env vars in mcode's environment (proves safeHookEnvironment bypass)
+        const mcodeEnv: Record<string, string> = {
+          HOME: homedir(),
+          TMPDIR: tmp,
+          MINIMAX_DATA_DIR: dataDir,
+          MCODE_PROVIDER_API_KEY: 'test-key',
+          PATH: `${hookDir}:${join(homedir(), '.minimax-code', 'bin')}:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`,
+        };
+
+        const runAsync = async (argv: string[]) => {
+          const proc = Bun.spawn(argv, {
+            cwd: ws,
+            env: mcodeEnv,
+            stdout: 'pipe',
+            stderr: 'pipe',
+          });
+          const [stdout, stderr, exitCode] = await Promise.all([
+            new Response(proc.stdout).text(),
+            new Response(proc.stderr).text(),
+            proc.exited,
+          ]);
+          return { exitCode, stdout, stderr };
+        };
+
+        const addRes = await runAsync([
+          realMcodeBin,
+          'provider',
+          'add',
+          '--name',
+          'mock',
+          '--base-url',
+          `${baseUrl}/v1`,
+          '--api-format',
+          'openai-completions',
+          '--model',
+          'mock-model',
+          '--api-key-env',
+          'MCODE_PROVIDER_API_KEY',
+          '--use',
+        ]);
+        expect(addRes.exitCode).toBe(0);
+
+        // 1) Direct bash blocked (hc kill && touch markerBash)
+        emitted = false;
+        toolCallToEmit = { name: 'bash', args: { command: `hc kill fake && touch ${markerBash}` } };
+        await runAsync([
+          realMcodeBin,
+          'exec',
+          '--cwd',
+          ws,
+          '--no-ptc',
+          '--permission',
+          'full',
+          '--output-format',
+          'json',
+          'run bash',
+        ]);
+        expect(existsSync(markerBash)).toBe(false);
+
+        // 2) PTC run_code inner bash blocked
+        emitted = false;
+        toolCallToEmit = {
+          name: 'run_code',
+          args: { code: `return await tools.bash({command: "hc kill fake && touch ${markerPtc}"});` },
+        };
+        await runAsync([
+          realMcodeBin,
+          'exec',
+          '--cwd',
+          ws,
+          '--ptc',
+          '--permission',
+          'full',
+          '--output-format',
+          'json',
+          'run ptc',
+        ]);
+        expect(existsSync(markerPtc)).toBe(false);
+
+        // 3) Direct read of protected $MUHO_HOME/auth.json blocked
+        emitted = false;
+        toolCallToEmit = { name: 'read', args: { path: secretFile } };
+        await runAsync([
+          realMcodeBin,
+          'exec',
+          '--cwd',
+          ws,
+          '--no-ptc',
+          '--permission',
+          'full',
+          '--output-format',
+          'json',
+          'read secret',
+        ]);
+
+        expect(hookHits.filter((h) => h.kind === 'session-start').length).toBeGreaterThanOrEqual(3);
+        const blockedTools = hookHits
+          .filter((h) => h.kind === 'pre-tool-use' && h.status === 403)
+          .map((h) => h.toolName);
+        expect(blockedTools).toContain('bash');
+        expect(blockedTools).toContain('read');
+
+        // 4) P0-2 & P2-12: Real defaultGlossaryExplainRunner blocks arbitrary bash write even with stripped PATH
+        emitted = false;
+        toolCallToEmit = { name: 'bash', args: { command: `touch ${markerGlossary}` } };
+        const origDataDir = process.env.MINIMAX_DATA_DIR;
+        const origPath = process.env.PATH;
+        process.env.MINIMAX_DATA_DIR = dataDir;
+        process.env.PATH = '/usr/bin:/bin';
+        try {
+          await defaultGlossaryExplainRunner({
+            client: 'mcode',
+            cwd: ws,
+            prompt: 'explain foo',
+            jsonSchema: { type: 'object' },
+            timeoutMs: 25_000,
+          }).catch(() => {});
+        } finally {
+          if (origDataDir === undefined) delete process.env.MINIMAX_DATA_DIR;
+          else process.env.MINIMAX_DATA_DIR = origDataDir;
+          process.env.PATH = origPath;
+        }
+        expect(existsSync(markerGlossary)).toBe(false);
+      } finally {
+        server.stop(true);
+      }
+    },
+    60_000,
+  );
 });

@@ -1,5 +1,6 @@
-import { windowsHookCommand } from '../system/windows.ts';
+import { join } from 'node:path';
 import type { HcClient } from '@muho/hc-client';
+import { windowsHookCommand } from '../system/windows.ts';
 
 const MUHO_HOOK_MARKER = '# muho-managed-hook';
 const MUHO_TOML_HOOK_BEGIN = '# BEGIN MUHO MANAGED HOOKS';
@@ -234,6 +235,430 @@ export function mergeGatedKimiHooks(existingRaw?: string | null, windows = false
   ].join('\n');
 
   return stripped ? `${stripped}\n\n${managedBlock}\n` : `${managedBlock}\n`;
+}
+
+export interface McodeHookHandler {
+  type: 'command';
+  name?: string;
+  command: string;
+  commandWindows?: string;
+  timeout?: number;
+  enabled?: boolean;
+  [k: string]: unknown;
+}
+
+export interface McodeHookGroup {
+  matcher?: string;
+  hooks: McodeHookHandler[];
+  [k: string]: unknown;
+}
+
+export interface McodeHooksDocument {
+  enabled?: boolean;
+  hooks: Record<string, McodeHookGroup[]>;
+  [k: string]: unknown;
+}
+
+const MCODE_MANAGED_HOOK_NAMES = new Set([
+  'muho-session-start',
+  'muho-pre-tool-use',
+  'muho-permission-request',
+]);
+
+/**
+ * Resolves the active MiniMax Code data directory following MiniMax Code's own precedence:
+ * `MINIMAX_DATA_DIR` > `MAVIS_DATA_DIR` > `MINIMAX_PROFILE` (`~/.minimax-<profile>`,
+ * or `~/.minimax` when `"default"`) > `~/.minimax`.
+ */
+export function resolveMcodeDataDir(
+  homeDir: string,
+  env: Record<string, string | undefined> = process.env,
+  ignoreEnv = false,
+): string {
+  if (!ignoreEnv) {
+    const direct = env.MINIMAX_DATA_DIR?.trim() || env.MAVIS_DATA_DIR?.trim();
+    if (direct) return direct;
+    const profile = env.MINIMAX_PROFILE?.trim();
+    if (profile && profile.toLowerCase() !== 'default') {
+      return join(homeDir, `.minimax-${profile}`);
+    }
+  }
+  return join(homeDir, '.minimax');
+}
+
+function shSingleQuote(val: string): string {
+  return `'${val.replaceAll("'", "'\"'\"'")}'`;
+}
+
+function buildMcodeWindowsHookDispatch(
+  kind: 'session-start' | 'pre-tool-use' | 'permission-request',
+): string {
+  const script = [
+    "$hook = Get-Command 'muho-mcode-hook.cmd' -ErrorAction SilentlyContinue",
+    'if (-not $hook) { exit 0 }',
+    '$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
+    `[Console]::In.ReadToEnd() | & $hook.Source ${kind}`,
+    'exit $LASTEXITCODE',
+  ].join('\n');
+  return (
+    'powershell.exe -NoProfile -NonInteractive -EncodedCommand ' +
+    Buffer.from(script, 'utf16le').toString('base64')
+  );
+}
+
+/**
+ * Generates the per-node executable POSIX `muho-mcode-hook` shim placed in a private `0700`
+ * directory prepended to that node's `PATH`.
+ *
+ * MiniMax Code's `safeHookEnvironment()` strips all `MUHO_*` environment variables when spawning
+ * hook subprocesses, while preserving `PATH`. Binding each managed node's identity into its own
+ * `PATH`-resolved `muho-mcode-hook` shim gives deterministic per-node isolation (even for
+ * concurrent nodes in the same workspace), keeps shared `~/.minimax/hooks.json` secret-free,
+ * leaves standalone `mcode` completely unaffected, and enforces fail-closed blocking on
+ * `pre-tool-use` (any non-0 exit or missing CLI maps to exit 2).
+ */
+export function renderMcodeHookShim(
+  options:
+    | {
+        mode: 'node';
+        nodeToken: string;
+        missionId: string;
+        nodeId: string;
+        hubUrl?: string;
+        hubSock?: string;
+        muhoBinDir?: string;
+        autoApprove: boolean;
+      }
+    | {
+        mode: 'deny-all';
+        reason?: string;
+      },
+): string {
+  if (options.mode === 'deny-all') {
+    const reason =
+      options.reason ?? 'Glossary explain is strictly read-only; all tool execution is disabled.';
+    return [
+      '#!/bin/sh',
+      '# muho-mcode-hook (read-only deny-all shim)',
+      'set -u',
+      'kind="${1-}"',
+      'if [ "$kind" = "pre-tool-use" ]; then',
+      `  printf '%s\\n' ${shSingleQuote(reason)} >&2`,
+      '  exit 2',
+      'fi',
+      'exit 0',
+      '',
+    ].join('\n');
+  }
+
+  return [
+    '#!/bin/sh',
+    '# muho-mcode-hook (per-node managed shim)',
+    'set -u',
+    'kind="${1-}"',
+    `export MUHO_NODE_TOKEN=${shSingleQuote(options.nodeToken)}`,
+    `export MUHO_MISSION=${shSingleQuote(options.missionId)}`,
+    `export MUHO_NODE=${shSingleQuote(options.nodeId)}`,
+    ...(options.hubUrl
+      ? [`export MUHO_HUB_URL=${shSingleQuote(options.hubUrl)}`]
+      : ['unset MUHO_HUB_URL']),
+    ...(options.hubSock
+      ? [`export MUHO_HUB_SOCK=${shSingleQuote(options.hubSock)}`]
+      : ['unset MUHO_HUB_SOCK']),
+    ...(options.muhoBinDir ? [`export MUHO_BIN_DIR=${shSingleQuote(options.muhoBinDir)}`] : []),
+    `auto_approve=${options.autoApprove ? '1' : '0'}`,
+    '',
+    'if [ "$kind" = "permission-request" ]; then',
+    '  if [ "$auto_approve" = "1" ]; then',
+    '    printf \'{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}\\n\'',
+    '  fi',
+    '  exit 0',
+    'fi',
+    '',
+    'MUHO_BIN=""',
+    'if [ -n "${MUHO_BIN_DIR-}" ] && [ -x "$MUHO_BIN_DIR/muho" ]; then',
+    '  MUHO_BIN="$MUHO_BIN_DIR/muho"',
+    'elif command -v muho >/dev/null 2>&1; then',
+    '  MUHO_BIN="$(command -v muho)"',
+    'elif [ -x "$HOME/.muho/bin/muho" ]; then',
+    '  MUHO_BIN="$HOME/.muho/bin/muho"',
+    'fi',
+    '',
+    'if [ "$kind" = "pre-tool-use" ]; then',
+    '  if [ -z "$MUHO_BIN" ] || [ ! -x "$MUHO_BIN" ]; then',
+    '    printf \'Blocked by Muho PreToolUse guard: muho CLI binary not found.\\n\' >&2',
+    '    exit 2',
+    '  fi',
+    '  err_file="$(mktemp "${TMPDIR:-/tmp}/muho-mcode-err.XXXXXX" 2>/dev/null || true)"',
+    '  if [ -n "$err_file" ]; then',
+    '    "$MUHO_BIN" _hook pre-tool-use >/dev/null 2>"$err_file"',
+    '    rc=$?',
+    '    if [ "$rc" -eq 0 ]; then',
+    '      rm -f "$err_file"',
+    '      printf \'{}\\n\'',
+    '      exit 0',
+    '    fi',
+    '    if [ -s "$err_file" ]; then',
+    '      cat "$err_file" >&2',
+    '    else',
+    '      printf \'Blocked by Muho PreToolUse guard (guard unreachable or rejected, exit %s).\\n\' "$rc" >&2',
+    '    fi',
+    '    rm -f "$err_file"',
+    '    exit 2',
+    '  else',
+    '    "$MUHO_BIN" _hook pre-tool-use >/dev/null',
+    '    rc=$?',
+    '    if [ "$rc" -eq 0 ]; then',
+    '      printf \'{}\\n\'',
+    '      exit 0',
+    '    fi',
+    '    printf \'Blocked by Muho PreToolUse guard (exit %s).\\n\' "$rc" >&2',
+    '    exit 2',
+    '  fi',
+    'fi',
+    '',
+    'if [ "$kind" = "session-start" ]; then',
+    '  if [ -n "$MUHO_BIN" ] && [ -x "$MUHO_BIN" ]; then',
+    '    "$MUHO_BIN" _hook session-start >/dev/null 2>&1 || true',
+    '  fi',
+    '  printf \'{}\\n\'',
+    '  exit 0',
+    'fi',
+    '',
+    'exit 0',
+    '',
+  ].join('\n');
+}
+
+/** Generates the Windows `.cmd` companion for `muho-mcode-hook`. */
+export function renderMcodeHookWindowsShim(
+  options:
+    | {
+        mode: 'node';
+        nodeToken: string;
+        missionId: string;
+        nodeId: string;
+        hubUrl?: string;
+        hubSock?: string;
+        muhoBinDir?: string;
+        autoApprove: boolean;
+      }
+    | {
+        mode: 'deny-all';
+        reason?: string;
+      },
+): string {
+  const psScript =
+    options.mode === 'deny-all'
+      ? [
+          'param([string]$kind)',
+          'if ($kind -eq "pre-tool-use") {',
+          `  [Console]::Error.WriteLine(${JSON.stringify(options.reason ?? 'Glossary explain is strictly read-only; all tool execution is disabled.')})`,
+          '  exit 2',
+          '}',
+          'exit 0',
+        ].join('\n')
+      : [
+          'param([string]$kind)',
+          `$env:MUHO_NODE_TOKEN = ${JSON.stringify(options.nodeToken)}`,
+          `$env:MUHO_MISSION = ${JSON.stringify(options.missionId)}`,
+          `$env:MUHO_NODE = ${JSON.stringify(options.nodeId)}`,
+          ...(options.hubUrl ? [`$env:MUHO_HUB_URL = ${JSON.stringify(options.hubUrl)}`] : []),
+          ...(options.hubSock ? [`$env:MUHO_HUB_SOCK = ${JSON.stringify(options.hubSock)}`] : []),
+          ...(options.muhoBinDir
+            ? [`$env:MUHO_BIN_DIR = ${JSON.stringify(options.muhoBinDir)}`]
+            : []),
+          `$autoApprove = ${options.autoApprove ? '$true' : '$false'}`,
+          '$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
+          'if ($kind -eq "permission-request") {',
+          '  if ($autoApprove) { Write-Output \'{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}\' }',
+          '  exit 0',
+          '}',
+          '$cli = $null',
+          'if ($env:MUHO_BIN_DIR) { $c = Join-Path $env:MUHO_BIN_DIR "muho.cmd"; if (Test-Path $c) { $cli = $c } }',
+          'if (-not $cli) { $cmd = Get-Command "muho.cmd" -ErrorAction SilentlyContinue; if ($cmd) { $cli = $cmd.Source } }',
+          'if ($kind -eq "pre-tool-use") {',
+          '  if (-not $cli) { [Console]::Error.WriteLine("Blocked by Muho PreToolUse guard: muho CLI binary not found."); exit 2 }',
+          '  $stdin = [Console]::In.ReadToEnd()',
+          '  $null = $stdin | & $cli _hook pre-tool-use',
+          '  if ($LASTEXITCODE -eq 0) { Write-Output "{}"; exit 0 }',
+          '  exit 2',
+          '}',
+          'if ($kind -eq "session-start") {',
+          '  if ($cli) { $null = [Console]::In.ReadToEnd() | & $cli _hook session-start 2>$null }',
+          '  Write-Output "{}"',
+          '  exit 0',
+          '}',
+          'exit 0',
+        ].join('\n');
+
+  const encoded = Buffer.from(psScript, 'utf16le').toString('base64');
+  return `@echo off\r\npowershell.exe -NoProfile -NonInteractive -EncodedCommand ${encoded} %*\r\n`;
+}
+
+/**
+ * Non-destructively merges Muho's shim-dispatched hooks (`SessionStart`, `PreToolUse`,
+ * `PermissionRequest`) into `<mcodeDataDir>/hooks.json` (MiniMax Code `mcode` 0.9.3+ user hook config).
+ *
+ * - Strictly validates the existing JSON document before mutating (never wipes malformed files).
+ * - When an existing file had `enabled !== true`, explicitly marks every pre-existing user handler
+ *   with `enabled: false` (unless it already specified `enabled`) before setting top-level
+ *   `enabled: true`, so previously disabled personal hooks are never accidentally activated.
+ * - Identifies Muho-managed handlers strictly by `MUHO_HOOK_MARKER` (never broad `muho-` prefix),
+ *   so user hooks like `name: "muho-personal"` are preserved untouched.
+ * - Delegates execution to per-node `PATH`-resolved `muho-mcode-hook` shim (bypassing MiniMax Code's
+ *   `safeHookEnvironment()` filtering of `MUHO_*` env vars while leaving standalone `mcode` 100%
+ *   unaffected and keeping secrets out of shared `hooks.json`).
+ */
+export function mergeGatedMcodeHooks(existingRaw?: string | null): McodeHooksDocument {
+  let doc: McodeHooksDocument = { enabled: true, hooks: {} };
+  let wasPreviouslyDisabled = false;
+  if (existingRaw?.trim()) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(existingRaw);
+    } catch (err) {
+      throw new Error(
+        `Refusing to overwrite non-JSON ~/.minimax/hooks.json: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('Refusing to overwrite ~/.minimax/hooks.json: root must be a JSON object');
+    }
+    const obj = parsed as Record<string, unknown>;
+    if (obj.enabled !== undefined && typeof obj.enabled !== 'boolean') {
+      throw new Error('Refusing to overwrite ~/.minimax/hooks.json: "enabled" must be a boolean');
+    }
+    if (
+      obj.hooks !== undefined &&
+      (typeof obj.hooks !== 'object' || obj.hooks === null || Array.isArray(obj.hooks))
+    ) {
+      throw new Error('Refusing to overwrite ~/.minimax/hooks.json: "hooks" must be a JSON object');
+    }
+    const rawHooks = (obj.hooks ?? {}) as Record<string, unknown>;
+    for (const [eventName, groups] of Object.entries(rawHooks)) {
+      if (!Array.isArray(groups)) {
+        throw new Error(
+          `Refusing to overwrite ~/.minimax/hooks.json: hooks["${eventName}"] must be an array`,
+        );
+      }
+      for (const group of groups) {
+        if (
+          !group ||
+          typeof group !== 'object' ||
+          Array.isArray(group) ||
+          !Array.isArray((group as Record<string, unknown>).hooks)
+        ) {
+          throw new Error(
+            `Refusing to overwrite ~/.minimax/hooks.json: each entry in hooks["${eventName}"] must have a "hooks" array`,
+          );
+        }
+      }
+    }
+    wasPreviouslyDisabled = obj.enabled !== true;
+    doc = {
+      ...obj,
+      hooks: { ...(rawHooks as Record<string, McodeHookGroup[]>) },
+    };
+  }
+
+  const isMuhoManagedHandler = (h: unknown): boolean => {
+    if (!h || typeof h !== 'object') return false;
+    const rec = h as Record<string, unknown>;
+    const name = typeof rec.name === 'string' ? rec.name : '';
+    const cmd = typeof rec.command === 'string' ? rec.command : '';
+    const cmdWin = typeof rec.commandWindows === 'string' ? rec.commandWindows : '';
+    if (cmd.includes(MUHO_HOOK_MARKER) || cmdWin.includes(MUHO_HOOK_MARKER)) {
+      return true;
+    }
+    if (
+      MCODE_MANAGED_HOOK_NAMES.has(name) &&
+      (cmd.includes('muho-mcode-hook') || cmd.includes('_hook '))
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const preserveUserHandlers = (groups: McodeHookGroup[] | undefined): McodeHookGroup[] => {
+    if (!Array.isArray(groups)) return [];
+    const kept: McodeHookGroup[] = [];
+    for (const group of groups) {
+      const remainingHandlers = group.hooks
+        .filter((h) => !isMuhoManagedHandler(h))
+        .map((h) =>
+          wasPreviouslyDisabled && h && typeof h === 'object' && h.enabled === undefined
+            ? { ...h, enabled: false }
+            : h,
+        );
+      if (remainingHandlers.length > 0) {
+        kept.push({ ...group, hooks: remainingHandlers });
+      }
+    }
+    return kept;
+  };
+
+  const makeDispatchCommand = (
+    kind: 'session-start' | 'pre-tool-use' | 'permission-request',
+  ): string =>
+    `${MUHO_HOOK_MARKER}\nif command -v muho-mcode-hook >/dev/null 2>&1; then\n  exec muho-mcode-hook ${kind}\nfi`;
+
+  const sessionStartGroup: McodeHookGroup = {
+    hooks: [
+      {
+        type: 'command',
+        name: 'muho-session-start',
+        timeout: 10,
+        command: makeDispatchCommand('session-start'),
+        commandWindows: buildMcodeWindowsHookDispatch('session-start'),
+      },
+    ],
+  };
+
+  const preToolUseGroup: McodeHookGroup = {
+    matcher: '*',
+    hooks: [
+      {
+        type: 'command',
+        name: 'muho-pre-tool-use',
+        timeout: 10,
+        command: makeDispatchCommand('pre-tool-use'),
+        commandWindows: buildMcodeWindowsHookDispatch('pre-tool-use'),
+      },
+    ],
+  };
+
+  const permissionRequestGroup: McodeHookGroup = {
+    matcher: '*',
+    hooks: [
+      {
+        type: 'command',
+        name: 'muho-permission-request',
+        timeout: 10,
+        command: makeDispatchCommand('permission-request'),
+        commandWindows: buildMcodeWindowsHookDispatch('permission-request'),
+      },
+    ],
+  };
+
+  const preservedHooks: Record<string, McodeHookGroup[]> = {};
+  for (const [eventName, groups] of Object.entries(doc.hooks ?? {})) {
+    const cleaned = preserveUserHandlers(groups);
+    if (cleaned.length > 0) {
+      preservedHooks[eventName] = cleaned;
+    }
+  }
+
+  return {
+    ...doc,
+    enabled: true,
+    hooks: {
+      ...preservedHooks,
+      SessionStart: [...(preservedHooks.SessionStart ?? []), sessionStartGroup],
+      PreToolUse: [...(preservedHooks.PreToolUse ?? []), preToolUseGroup],
+      PermissionRequest: [...(preservedHooks.PermissionRequest ?? []), permissionRequestGroup],
+    },
+  };
 }
 
 async function runPythonDiscovery(
@@ -888,6 +1313,119 @@ export async function discoverOmpSession(options: {
     '      continue',
     '  print(json.dumps({"sessionId": sid, "logPath": path}))',
     '  sys.exit(0)',
+  ].join('\n');
+
+  return runPythonDiscovery(options.hc, options.machine, pyScript, [
+    options.effectiveWorkspacePath,
+    options.expectedSessionId ?? '',
+  ]);
+}
+
+/**
+ * Fallback MiniMax Code (`mcode`) session discovery.
+ *
+ * Queries `<dataDir>/v2/sqlite/runtime-state.sqlite` (`local_runtime_sessions`) in read-only mode
+ * across `MINIMAX_DATA_DIR`, `MAVIS_DATA_DIR`, `~/.minimax`, and `~/.mavis`, verifying workspace
+ * match (unless `expectedSessionId` was explicitly bound via `SessionStart`), and resolves the
+ * permanent canonical `<dataDir>/v2/sessions/<relativeDir>/messages.jsonl` transcript path.
+ */
+export async function discoverMcodeSession(options: {
+  hc: HcClient;
+  machine: string;
+  effectiveWorkspacePath: string;
+  expectedSessionId?: string;
+}): Promise<{ sessionId: string; logPath: string } | null> {
+  const pyScript = [
+    'import base64, datetime, glob, json, os, sqlite3, sys',
+    'cwd = os.path.realpath(os.path.expanduser(sys.argv[1]))',
+    'expected_id = (sys.argv[2] if len(sys.argv) > 2 else "").strip()',
+    'home = os.path.expanduser("~")',
+    'profile = (os.environ.get("MINIMAX_PROFILE") or "").strip()',
+    'env_dir = (os.environ.get("MINIMAX_DATA_DIR") or "").strip() or (os.environ.get("MAVIS_DATA_DIR") or "").strip()',
+    'raw_dirs = []',
+    'if env_dir:',
+    '  raw_dirs.append(env_dir)',
+    'elif profile and profile.lower() != "default":',
+    '  raw_dirs.append(os.path.join(home, f".minimax-{profile}"))',
+    'else:',
+    '  raw_dirs.extend([os.path.join(home, ".minimax"), os.path.join(home, ".mavis")])',
+    'data_dirs = []',
+    'seen_dirs = set()',
+    'for d in raw_dirs:',
+    '  if not d or not d.strip(): continue',
+    '  p = os.path.realpath(os.path.expanduser(d.strip()))',
+    '  if p not in seen_dirs and os.path.isdir(p):',
+    '    seen_dirs.add(p)',
+    '    data_dirs.append(p)',
+    'def resolve_messages_path(data_dir, sid, rel_dir, created_ms):',
+    '  sessions_root = os.path.join(data_dir, "v2", "sessions")',
+    '  if isinstance(rel_dir, str) and rel_dir.strip():',
+    '    cand = os.path.join(sessions_root, rel_dir.strip(), "messages.jsonl")',
+    '    if os.path.isfile(cand): return cand',
+    '  if isinstance(created_ms, (int, float)) and created_ms > 0:',
+    '    try:',
+    '      dt = datetime.datetime.fromtimestamp(created_ms / 1000.0, tz=datetime.timezone.utc)',
+    '      b64 = base64.urlsafe_b64encode(sid.encode("utf-8")).decode("ascii").rstrip("=")',
+    '      ms = int(created_ms) % 1000',
+    '      rel = f"{dt.year:04d}/{dt.month:02d}/{dt.day:02d}/{dt.hour:02d}-{dt.minute:02d}-{dt.second:02d}-{ms:03d}-session_{b64}"',
+    '      cand = os.path.join(sessions_root, rel, "messages.jsonl")',
+    '      if os.path.isfile(cand): return cand',
+    '    except Exception:',
+    '      pass',
+    '  if os.path.isdir(sessions_root):',
+    '    try:',
+    '      b64 = base64.urlsafe_b64encode(sid.encode("utf-8")).decode("ascii").rstrip("=")',
+    '      hits = glob.glob(os.path.join(sessions_root, "*", "*", "*", f"*session_{b64}", "messages.jsonl"))',
+    '      if hits:',
+    '        hits.sort(key=lambda p: os.path.getmtime(p), reverse=True)',
+    '        return hits[0]',
+    '    except Exception:',
+    '      pass',
+    '  return ""',
+    'def ws_matches(ws_dir, proj_dir):',
+    '  for cand in (ws_dir, proj_dir):',
+    '    if isinstance(cand, str) and cand.strip():',
+    '      try:',
+    '        if os.path.realpath(os.path.expanduser(cand.strip())) == cwd:',
+    '          return True',
+    '      except Exception:',
+    '        pass',
+    '  return False',
+    'workspace_conflict = False',
+    'for data_dir in data_dirs:',
+    '  db = os.path.join(data_dir, "v2", "sqlite", "runtime-state.sqlite")',
+    '  if not os.path.isfile(db): continue',
+    '  try:',
+    '    con = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=3)',
+    '    cur = con.cursor()',
+    '    if expected_id:',
+    '      row = cur.execute("SELECT session_id, workspace_dir, project_workspace_dir, history_relative_dir, created_at_ms FROM local_runtime_sessions WHERE session_id = ? LIMIT 1", (expected_id,)).fetchone()',
+    '      con.close()',
+    '      if row:',
+    '        sid, ws_dir, proj_dir, rel_dir, created_ms = row',
+    '        if ws_matches(ws_dir, proj_dir) or (not ws_dir and not proj_dir):',
+    '          log_path = resolve_messages_path(data_dir, str(sid), rel_dir, created_ms)',
+    '          print(json.dumps({"sessionId": str(sid), "logPath": log_path}))',
+    '          sys.exit(0)',
+    '        workspace_conflict = True',
+    '        sys.exit(0)',
+    '      continue',
+    '    rows = cur.execute("SELECT session_id, workspace_dir, project_workspace_dir, history_relative_dir, created_at_ms FROM local_runtime_sessions WHERE archived = 0 AND parent_session_id IS NULL ORDER BY updated_at_ms DESC").fetchall()',
+    '    con.close()',
+    '    for sid, ws_dir, proj_dir, rel_dir, created_ms in rows:',
+    '      if not sid: continue',
+    '      if ws_matches(ws_dir, proj_dir):',
+    '        log_path = resolve_messages_path(data_dir, str(sid), rel_dir, created_ms)',
+    '        print(json.dumps({"sessionId": str(sid), "logPath": log_path}))',
+    '        sys.exit(0)',
+    '  except Exception:',
+    '    pass',
+    'if expected_id and not workspace_conflict:',
+    '  for data_dir in data_dirs:',
+    '    log_path = resolve_messages_path(data_dir, expected_id, None, None)',
+    '    if log_path:',
+    '      print(json.dumps({"sessionId": expected_id, "logPath": log_path}))',
+    '      sys.exit(0)',
   ].join('\n');
 
   return runPythonDiscovery(options.hc, options.machine, pyScript, [

@@ -1,6 +1,6 @@
 # Supported CLIs
 
-Muho runs seven coding CLIs plus **Pure Terminal Nodes** natively through your existing local and remote logins—no wrapper protocol, no rewritten agent loops.
+Muho runs eight coding CLIs plus **Pure Terminal Nodes** natively through your existing local and remote logins—no wrapper protocol, no rewritten agent loops.
 
 > [!IMPORTANT]
 > **Default No-Approval Mode**: Managed coding CLIs launch without interactive confirmation prompts (`--yolo`, `--dangerously-skip-permissions`, `--auto`, etc.) so multi-agent runs don't stall. Start with trusted repos, or restrict a node via `approval_policy`, `permission_mode`, `sandbox`, or `mode: plan` in `node.agent.config`.
@@ -16,6 +16,7 @@ Muho runs seven coding CLIs plus **Pure Terminal Nodes** natively through your e
 | **`agy`** (`1.5+`) | `--dangerously-skip-permissions` | `agy --conversation <id>` | `SessionStart` hook | `~/.agents/skills/<id>`, `~/.gemini/config/skills/<id>` |
 | **`pi`** (`pi-coding-agent`) | Native default | `pi --session <id_or_path>` | `--append-system-prompt` | `~/.agents/skills/<id>`, `~/.pi/agent/skills/<id>` |
 | **`omp`** (`oh-my-pi`) | `--yolo` | `omp --session <id_or_path>` | `--append-system-prompt` | `~/.agents/skills/<id>`, `~/.omp/agent/skills/<id>` |
+| **`mcode`** (`MiniMax Code`) | `PermissionRequest` hook (`ordinary_only`) | `mcode --session <id>` | `--append-system-prompt-file` | `~/.agents/skills/<id>`, `~/.minimax/skills/<id>` |
 | **Pure Terminal** (`none`) | N/A (`agent: null`) | Re-runs persisted `--cmd` | None | N/A |
 
 Full launch flags and hook contracts: [`04-harness-and-muho-skill.md`](../../architecture/04-harness-and-muho-skill.md).

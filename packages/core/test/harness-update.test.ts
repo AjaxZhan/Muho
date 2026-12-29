@@ -103,9 +103,23 @@ describe('Local Harness version parsing & install-method detection', () => {
     expect(
       detectInstallMethod('omp', '/opt/homebrew/bin/omp', '/opt/homebrew/Cellar/omp/17.2.0/bin/omp'),
     ).toBe('homebrew');
+    expect(
+      detectInstallMethod(
+        'mcode',
+        '/Users/u/.minimax-code/bin/mcode',
+        '/Users/u/.minimax-code/bin/mcode',
+      ),
+    ).toBe('native');
+    expect(
+      detectInstallMethod(
+        'mcode',
+        '/Users/u/.nvm/versions/node/v24.21.0/bin/mcode',
+        '/Users/u/.nvm/versions/node/v24.21.0/lib/node_modules/@minimax-ai/code/dist/cli.js',
+      ),
+    ).toBe('npm');
   });
 
-  test('buildHarnessUpdateCommand maps install methods accurately across all 7 harnesses', () => {
+  test('buildHarnessUpdateCommand maps install methods accurately across all 8 harnesses', () => {
     expect(buildHarnessUpdateCommand('codex', 'npm')).toBe('npm install -g @openai/codex@latest');
     expect(buildHarnessUpdateCommand('codex', 'homebrew')).toBe('brew upgrade codex');
     expect(buildHarnessUpdateCommand('codex', 'native')).toBe('codex update');
@@ -135,6 +149,12 @@ describe('Local Harness version parsing & install-method detection', () => {
       'brew upgrade can1357/tap/omp || brew upgrade omp',
     );
     expect(buildHarnessUpdateCommand('omp', 'native')).toBe('omp update');
+    expect(buildHarnessUpdateCommand('mcode', 'native')).toBe(
+      'curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash',
+    );
+    expect(buildHarnessUpdateCommand('mcode', 'npm')).toBe('npm install -g @minimax-ai/code@latest');
+    expect(buildHarnessUpdateCommand('mcode', 'pnpm')).toBe('pnpm add -g @minimax-ai/code@latest');
+    expect(buildHarnessUpdateCommand('mcode', 'bun')).toBe('bun install -g @minimax-ai/code@latest');
   });
 });
 

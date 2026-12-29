@@ -149,6 +149,14 @@ const HARNESS_SPECS: Record<HarnessClient, HarnessSpec> = {
     githubRepo: 'can1357/oh-my-pi',
     installCommand: 'curl -fsSL https://omp.sh/install | sh',
   },
+  mcode: {
+    client: 'mcode',
+    displayName: 'MiniMax Code',
+    binary: 'mcode',
+    npmPackage: '@minimax-ai/code',
+    githubRepo: 'MiniMax-AI/minimax-code',
+    installCommand: 'curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash',
+  },
 };
 
 interface UpstreamCacheEntry {
@@ -221,6 +229,7 @@ export function detectInstallMethod(
 
   if (
     combined.includes('/.kimi-code/') ||
+    combined.includes('/.minimax-code/') ||
     combined.includes('/.local/share/claude/') ||
     combined.includes('/.claude/') ||
     combined.includes('/.gemini/') ||
@@ -335,6 +344,12 @@ export function buildHarnessUpdateCommand(
         return 'brew upgrade can1357/tap/omp || brew upgrade omp';
       }
       return 'omp update';
+
+    case 'mcode':
+      if (installMethod === 'npm') return 'npm install -g @minimax-ai/code@latest';
+      if (installMethod === 'pnpm') return 'pnpm add -g @minimax-ai/code@latest';
+      if (installMethod === 'bun') return 'bun install -g @minimax-ai/code@latest';
+      return 'curl -fsSL https://filecdn.minimax.chat/public/install.sh | bash';
   }
 }
 
@@ -591,6 +606,7 @@ export class HarnessUpdateService {
       process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
       join(home, '.local', 'bin'),
       join(home, '.kimi-code', 'bin'),
+      join(home, '.minimax-code', 'bin'),
       join(home, '.bun', 'bin'),
       ...(process.platform === 'win32' ? [] : ['/opt/homebrew/bin', '/usr/local/bin']),
     ]
@@ -603,7 +619,11 @@ export class HarnessUpdateService {
       timeoutMs: 4_000,
       env: { ...process.env, NO_COLOR: '1' },
     });
-    const resolved = res.ok && res.stdout.trim() ? res.stdout.trim() : fallback;
+    const baseResolved = res.ok && res.stdout.trim() ? res.stdout.trim() : fallback;
+    const mcodeBin = join(home, '.minimax-code', 'bin');
+    const resolved = baseResolved.split(delimiter).includes(mcodeBin)
+      ? baseResolved
+      : `${baseResolved}${delimiter}${mcodeBin}`;
     this.cachedLoginPath = { value: resolved, fetchedAt: Date.now() };
     return resolved;
   }

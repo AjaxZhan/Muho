@@ -157,6 +157,26 @@ export const NodeAppIcon: React.FC<NodeAppIconProps> = ({ node, className = 'h-3
         </span>
       );
 
+    case 'mcode':
+      return (
+        <span title={title} className="inline-flex shrink-0 items-center justify-center">
+          <svg
+            viewBox="0 0 16 16"
+            fill="none"
+            className={`${className} text-fuchsia-600 dark:text-fuchsia-400`}
+            aria-hidden="true"
+          >
+            <path
+              d="M2.6 12.6V4.2L6.2 8.4L8 6.1L9.8 8.4L13.4 4.2V12.6"
+              stroke="currentColor"
+              strokeWidth="1.65"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </span>
+      );
+
     case 'opencode':
       return (
         <span title={title} className="inline-flex shrink-0 items-center justify-center">

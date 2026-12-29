@@ -25,7 +25,7 @@ export type ReconcileState =
   | 'machine_offline'
   | 'orphaned';
 
-export type HarnessClient = 'codex' | 'claude' | 'agy' | 'pi' | 'opencode' | 'kimi' | 'omp';
+export type HarnessClient = 'codex' | 'claude' | 'agy' | 'pi' | 'opencode' | 'kimi' | 'omp' | 'mcode';
 
 export type ConsoleTab = 'topology' | 'kanban' | 'files' | 'audit';
 

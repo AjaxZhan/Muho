@@ -64,6 +64,7 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
     'opencode',
     'kimi',
     'omp',
+    'mcode',
   ];
   static const List<String> _effortChoices = ['low', 'medium', 'high', 'xhigh'];
 

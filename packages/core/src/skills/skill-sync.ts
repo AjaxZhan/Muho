@@ -31,22 +31,35 @@ import { buildSkillMetaJson, type SkillRegistry, skillAppliesToMachine } from '.
 export const HARNESS_SKILL_ROOTS: ReadonlyArray<{
   harness: HarnessTarget;
   detectDir: string | null;
+  detectDirs: readonly string[];
   skillsRelDir: string;
 }> = [
-  { harness: 'agents', detectDir: null, skillsRelDir: '.agents/skills' },
+  { harness: 'agents', detectDir: null, detectDirs: [], skillsRelDir: '.agents/skills' },
   ...HARNESS_CLIENT_IDS.flatMap((id) => {
     const desc = HARNESS_DESCRIPTORS[id];
+    const detectDirs = [desc.detectDir, ...(desc.altDetectDirs ?? [])];
     return desc.skillsRelDir
-      ? [{ harness: id as HarnessTarget, detectDir: desc.detectDir, skillsRelDir: desc.skillsRelDir }]
+      ? [
+          {
+            harness: id as HarnessTarget,
+            detectDir: desc.detectDir,
+            detectDirs,
+            skillsRelDir: desc.skillsRelDir,
+          },
+        ]
       : [];
   }),
 ];
 
-const HARNESS_DETECT_DIRS: ReadonlyArray<{ client: HarnessClient; detectDir: string }> =
-  HARNESS_CLIENT_IDS.map((id) => ({
-    client: id,
-    detectDir: HARNESS_DESCRIPTORS[id].detectDir,
-  }));
+const HARNESS_DETECT_DIRS: ReadonlyArray<{
+  client: HarnessClient;
+  detectDir: string;
+  detectDirs: readonly string[];
+}> = HARNESS_CLIENT_IDS.map((id) => ({
+  client: id,
+  detectDir: HARNESS_DESCRIPTORS[id].detectDir,
+  detectDirs: [HARNESS_DESCRIPTORS[id].detectDir, ...(HARNESS_DESCRIPTORS[id].altDetectDirs ?? [])],
+}));
 
 const MAX_SINGLE_UPLOAD_BYTES = 4 * 1024 * 1024; // 4 MiB per chunk (safe inside 16 MiB hc frame cap)
 
@@ -147,7 +160,11 @@ function buildRemoteProbeScript(): string {
     'home = os.path.expanduser("~")',
     'skills_root = os.path.join(home, ".muho", "skills")',
     'detect_map = spec.get("detect_map") or []',
-    'installed = [c for c, rel in detect_map if os.path.exists(os.path.join(home, rel))]',
+    'def any_detect_exists(det):',
+    '  if det is None: return True',
+    '  if isinstance(det, list): return any(os.path.exists(os.path.join(home, d)) for d in det)',
+    '  return os.path.exists(os.path.join(home, det))',
+    'installed = [c for c, rel in detect_map if any_detect_exists(rel)]',
     'harness_roots = spec.get("harness_roots") or []',
     'remote_meta = {}',
     'if os.path.isdir(skills_root):',
@@ -160,7 +177,7 @@ function buildRemoteProbeScript(): string {
     '        pass',
     'active_roots = []',
     'for h, det, rel in harness_roots:',
-    '  if det is None or os.path.exists(os.path.join(home, det)):',
+    '  if any_detect_exists(det):',
     '    active_roots.append((h, os.path.join(home, rel)))',
     'def check_link(target, expected):',
     '  if not os.path.lexists(target):',
@@ -277,9 +294,13 @@ function buildRemoteLinkScript(): string {
     'enabled_ids = list(spec.get("enabled_ids") or [])',
     'remove_ids = list(spec.get("remove_ids") or [])',
     'harness_roots = spec.get("harness_roots") or []',
+    'def any_detect_exists(det):',
+    '  if det is None: return True',
+    '  if isinstance(det, list): return any(os.path.exists(os.path.join(home, d)) for d in det)',
+    '  return os.path.exists(os.path.join(home, det))',
     'active_roots = []',
     'for h, det, rel in harness_roots:',
-    '  if det is None or h in ensure_clients or os.path.exists(os.path.join(home, det)):',
+    '  if det is None or h in ensure_clients or any_detect_exists(det):',
     '    rdir = os.path.join(home, rel)',
     '    os.makedirs(rdir, exist_ok=True)',
     '    active_roots.append((h, rdir, os.path.realpath(rdir)))',
@@ -481,7 +502,7 @@ export class SkillSyncService {
   private detectLocalHarnesses(home: string): HarnessClient[] {
     const found: HarnessClient[] = [];
     for (const entry of HARNESS_DETECT_DIRS) {
-      if (existsSync(join(home, entry.detectDir))) {
+      if (entry.detectDirs.some((rel) => existsSync(join(home, rel)))) {
         found.push(entry.client);
       }
     }
@@ -516,7 +537,7 @@ export class SkillSyncService {
 
     const installed = this.detectLocalHarnesses(home);
     const activeRoots = HARNESS_SKILL_ROOTS.filter(
-      (r) => r.detectDir === null || existsSync(join(home, r.detectDir)),
+      (r) => r.detectDir === null || r.detectDirs.some((rel) => existsSync(join(home, rel))),
     );
 
     const skillStates: MachineSkillSyncState[] = skills.map((skill) => {
@@ -601,7 +622,7 @@ export class SkillSyncService {
       (r) =>
         r.detectDir === null ||
         ensureClients.has(r.harness as HarnessClient) ||
-        existsSync(join(home, r.detectDir)),
+        r.detectDirs.some((rel) => existsSync(join(home, rel))),
     ).map((r) => {
       const absDir = join(home, r.skillsRelDir);
       mkdirSync(absDir, { recursive: true });
@@ -750,8 +771,12 @@ export class SkillSyncService {
     try {
       const spec = JSON.stringify({
         skill_ids: skills.map((s) => s.id),
-        detect_map: HARNESS_DETECT_DIRS.map((d) => [d.client, d.detectDir]),
-        harness_roots: HARNESS_SKILL_ROOTS.map((r) => [r.harness, r.detectDir, r.skillsRelDir]),
+        detect_map: HARNESS_DETECT_DIRS.map((d) => [d.client, d.detectDirs]),
+        harness_roots: HARNESS_SKILL_ROOTS.map((r) => [
+          r.harness,
+          r.detectDir === null ? null : r.detectDirs,
+          r.skillsRelDir,
+        ]),
       });
       const res = await this.hc.machineExec({
         on: machine,
@@ -918,7 +943,11 @@ export class SkillSyncService {
       remove_ids: Array.from(removeIds),
       force: Boolean(options.force),
       ensure_clients: options.ensureClients ?? [],
-      harness_roots: HARNESS_SKILL_ROOTS.map((r) => [r.harness, r.detectDir, r.skillsRelDir]),
+      harness_roots: HARNESS_SKILL_ROOTS.map((r) => [
+        r.harness,
+        r.detectDir === null ? null : r.detectDirs,
+        r.skillsRelDir,
+      ]),
     });
     const linkRes = await this.hc.machineExec({
       on: machine,

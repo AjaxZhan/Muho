@@ -1,11 +1,31 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import type { GlossaryDefaults, GlossaryItem, GlossaryStatus, HarnessClient } from '@muho/shared';
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import {
+  HARNESS_DESCRIPTORS,
+  type GlossaryDefaults,
+  type GlossaryItem,
+  type GlossaryStatus,
+  type HarnessClient,
+} from '@muho/shared';
 import { and, desc, eq, inArray, isNull, or } from 'drizzle-orm';
 import type { MuhoDb } from '../db/index.ts';
 import * as schema from '../db/schema.ts';
+import {
+  mergeGatedMcodeHooks,
+  renderMcodeHookShim,
+  renderMcodeHookWindowsShim,
+  resolveMcodeDataDir,
+} from '../harnesses/harness-assets.ts';
 import { wrapArgvWithShellProfile } from '../harnesses/index.ts';
 import { windowsHarnessArgv } from '../system/windows.ts';
 import type { MissionStore } from '../storage/mission-store.ts';
@@ -265,6 +285,10 @@ export async function defaultGlossaryExplainRunner(
 
     let argv: string[];
     let stdinText: string | null = null;
+    let effectiveCwd = workDir;
+    const extraPathDirs: string[] = HARNESS_DESCRIPTORS[input.client].extraPathRelDirs.map((rel) =>
+      join(homedir(), rel),
+    );
 
     switch (input.client) {
       case 'codex': {
@@ -340,15 +364,87 @@ export async function defaultGlossaryExplainRunner(
         argv.push(input.prompt);
         break;
       }
+      case 'mcode': {
+        // MiniMax Code `mcode exec` has no `--no-tools` flag (`--permission off` disables
+        // permission checks and allows arbitrary tool execution). Enforce strict read-only
+        // isolation: run inside an empty temp dir with `--max-steps 1 --no-ptc`, ensure the
+        // user hook dispatcher is installed, and prepend a deny-all `muho-mcode-hook` shim
+        // that blocks every `PreToolUse` with exit code 2.
+        const mcodeDataDir = resolveMcodeDataDir(homedir(), process.env);
+        const hooksPath = join(mcodeDataDir, 'hooks.json');
+        if (existsSync(hooksPath) && lstatSync(hooksPath).isSymbolicLink()) {
+          const existing = readFileSync(hooksPath, 'utf8');
+          if (!existing.includes('muho-mcode-hook')) {
+            throw new Error(
+              'MiniMax Code glossary explain requires ~/.minimax/hooks.json to dispatch muho-mcode-hook for read-only tool isolation, but hooks.json is a symlink.',
+            );
+          }
+        } else {
+          const existing = existsSync(hooksPath) ? readFileSync(hooksPath, 'utf8') : null;
+          const next = `${JSON.stringify(mergeGatedMcodeHooks(existing), null, 2)}\n`;
+          if (existing !== next) {
+            writeAtomicFile(hooksPath, next);
+          }
+        }
+        const emptyCwd = join(tempRoot, 'cwd');
+        const denyBinDir = join(tempRoot, 'bin');
+        mkdirSync(emptyCwd, { recursive: true });
+        mkdirSync(denyBinDir, { recursive: true, mode: 0o700 });
+        const denyPosix = join(denyBinDir, 'muho-mcode-hook');
+        writeFileSync(denyPosix, renderMcodeHookShim({ mode: 'deny-all' }), 'utf8');
+        try {
+          chmodSync(denyPosix, 0o700);
+        } catch {
+          // ignore on Windows
+        }
+        if (process.platform === 'win32') {
+          writeFileSync(
+            join(denyBinDir, 'muho-mcode-hook.cmd'),
+            renderMcodeHookWindowsShim({ mode: 'deny-all' }),
+            'utf8',
+          );
+        }
+        extraPathDirs.unshift(denyBinDir);
+        effectiveCwd = emptyCwd;
+
+        argv = [
+          'mcode',
+          'exec',
+          '--cwd',
+          emptyCwd,
+          '--output-format',
+          'text',
+          '--permission',
+          'smart',
+          '--no-ptc',
+          '--max-steps',
+          '1',
+        ];
+        if (input.model) argv.push('--model', input.model);
+        if (input.effort) argv.push('--effort', input.effort);
+        argv.push(input.prompt);
+        break;
+      }
     }
 
+    const extraPathStr = extraPathDirs.filter(Boolean).join(delimiter);
+    const mergedPath = [extraPathStr, process.env.PATH ?? ''].filter(Boolean).join(delimiter);
     const wrappedArgv =
       process.platform === 'win32'
-        ? windowsHarnessArgv(argv, process.env.PATH ?? '')
+        ? windowsHarnessArgv(argv, mergedPath)
         : wrapArgvWithShellProfile(argv);
+    const spawnEnv: Record<string, string | undefined> = {
+      ...process.env,
+      ...(extraPathStr
+        ? {
+            MUHO_EXTRA_PATH: extraPathStr,
+            PATH: mergedPath,
+          }
+        : {}),
+    };
     const proc = Bun.spawn(wrappedArgv, {
-      cwd: workDir,
-      env: { ...process.env },
+      cwd: effectiveCwd,
+      env: spawnEnv,
       stdin: stdinText !== null ? new Response(stdinText) : 'ignore',
       stdout: 'pipe',
       stderr: 'pipe',

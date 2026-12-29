@@ -74,7 +74,7 @@ muho mission rm <id> [--keep-terminals] [--no-archive-sessions] [--purge-files]
 
 # 全局模型目录（继承用户原生 Provider）
 muho models ls
-muho models add <id> --client codex|claude|agy|pi|opencode|kimi|omp --model <model_name> --effort low|medium|high --desc <text>
+muho models add <id> --client codex|claude|agy|pi|opencode|kimi|omp|mcode --model <model_name> --effort low|medium|high --desc <text>
 muho models rm <id>
 
 # 顶层设备管理与全局 Skill 精选同步（ADR-0009）
@@ -93,7 +93,7 @@ muho skill rm <skill_id> [--no-sync]             # 移除托管 Skill 并安全�
 
 # 会话级归档与多 Harness 恢复（ADR-0008）
 muho node archive <node_id> [-m <id>] [--title <title>] [--summary <text>] [--tag <t>]... [--drop-worktree]
-muho archive ls [-m <id> | --all] [--q <keyword>] [--client codex|claude|agy|pi|opencode|kimi|omp] [--tag <t>]
+muho archive ls [-m <id> | --all] [--q <keyword>] [--client codex|claude|agy|pi|opencode|kimi|omp|mcode] [--tag <t>]
 muho archive show <archive_id> [--tail 20]
 muho archive restore <archive_id> [--mission <id>] [--node-id <new_id>] [--parent <pid>] \
   [--machine <m>] [--workspace <path>] [--client <c>] [--fallback-bootstrap]
@@ -102,12 +102,12 @@ muho archive restore <archive_id> [--mission <id>] [--node-id <new_id>] [--paren
 muho node add <node_id> [-m <id>] \
   --machine <hc_machine> --workspace <path> \
   [--name <display_name>] [--parent <parent_node_id>] [--space <hc_space>] [--tag <hc_tag>] \
-  [--client codex|claude|agy|pi|opencode|kimi|omp|none] [--model <model>] [--effort low|medium|high] \
+  [--client codex|claude|agy|pi|opencode|kimi|omp|mcode|none] [--model <model>] [--effort low|medium|high] \
   [--worktree] [--inherit-workspace] [--role <role>] [--desc <desc>]
 
 muho node ls [-m <id>]
 muho node edit <node_id> [-m <id>] [--name <display_name|none>] [--parent <pid|none>] [--role <role>] [--desc <desc>] [--space <s>] [--tag <t>] [--workspace <path>] [--restart]
-muho node adopt <hc_address> [node_id] [-m <id>] [--parent <pid>] [--client auto|codex|claude|agy|pi|opencode|kimi|omp|none] [--role <role>] [--node-role normal|dispatcher|review] [--workspace <path>] [--space <s>] [--tag <t>] [--desc <desc>] [--bootstrap]
+muho node adopt <hc_address> [node_id] [-m <id>] [--parent <pid>] [--client auto|codex|claude|agy|pi|opencode|kimi|omp|mcode|none] [--role <role>] [--node-role normal|dispatcher|review] [--workspace <path>] [--space <s>] [--tag <t>] [--desc <desc>] [--bootstrap]
 muho node adopt --plan <file | -> [-m <id>] [--bootstrap]             # 按 JSON 拓扑规划原子批量无损接入多个 Herdr/hc 终端（自动拓扑排序父子节点）
 muho node adopt --space <space> [--machine <m>] [--tag <query>]... [-m <id>] [--parent <pid>] [--client auto|...|none] [--bootstrap]
 muho node rm <node_id> [-m <id>] [--kill-terminal]
@@ -180,7 +180,7 @@ muho ask-human --title <title> --question <question> \
 muho delegate <node_id> \
   --machine <hc_machine> --workspace <path> \
   --role <role> --task <prompt | -> \
-  [--client codex|claude|agy|pi|opencode|kimi|omp] [--tag <hc_tag>] [--space <hc_space>] \
+  [--client codex|claude|agy|pi|opencode|kimi|omp|mcode] [--tag <hc_tag>] [--space <hc_space>] \
   [--worktree] [--model <model>] [--effort low|medium|high]
 
 # 5. 挂载/管理纯 Terminal 子节点（agent: null，默认继承父节点 effective_workspace_path；--cmd 会持久化至 mission.yaml）

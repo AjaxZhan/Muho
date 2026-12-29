@@ -1,8 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, join } from 'node:path';
-import { windowsHarnessArgv } from '../system/windows.ts';
 import type { HarnessClient } from '@muho/shared';
+import { windowsHarnessArgv } from '../system/windows.ts';
+import { resolveMcodeDataDir } from './harness-assets.ts';
 
 export interface DiscoveredModelEntry {
   id: string;
@@ -508,6 +509,158 @@ export function clearHarnessModelDiscoveryCache(client?: HarnessClient): void {
  * Dynamically probes local CLI tools and native Harness configuration files
  * to discover available model IDs and supported reasoning/effort levels.
  */
+const MCODE_DEFAULT_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'];
+
+export function parseMcodeConfigYaml(configYaml: string | null): {
+  defaultModel?: string;
+  defaultEffort?: string;
+  models: DiscoveredModelEntry[];
+} {
+  if (!configYaml) return { models: [] };
+  let parsed: unknown;
+  try {
+    parsed = Bun.YAML.parse(configYaml);
+  } catch {
+    return { models: [] };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { models: [] };
+  }
+  const obj = parsed as Record<string, unknown>;
+  const defaultModel =
+    typeof obj.defaultModel === 'string' && obj.defaultModel.trim()
+      ? obj.defaultModel.trim()
+      : undefined;
+  const thinkingObj =
+    obj.defaultModelThinking && typeof obj.defaultModelThinking === 'object'
+      ? (obj.defaultModelThinking as Record<string, unknown>)
+      : undefined;
+  const defaultEffort =
+    typeof thinkingObj?.effort === 'string' && thinkingObj.effort.trim()
+      ? thinkingObj.effort.trim()
+      : undefined;
+
+  const models: DiscoveredModelEntry[] = [];
+  const seen = new Set<string>();
+  const addModel = (id: string, label?: string, reasoning?: boolean) => {
+    const clean = id.trim();
+    if (!clean || seen.has(clean)) return;
+    seen.add(clean);
+    models.push({
+      id: clean,
+      ...(label && label !== clean ? { label } : {}),
+      supportedEfforts: reasoning === false ? [] : MCODE_DEFAULT_EFFORTS,
+      ...(defaultModel === clean && defaultEffort ? { defaultEffort } : {}),
+    });
+  };
+
+  const collectProviders = (section: unknown, prefix: string) => {
+    if (!section || typeof section !== 'object' || Array.isArray(section)) return;
+    for (const [providerKey, rawProvider] of Object.entries(section as Record<string, unknown>)) {
+      if (!rawProvider || typeof rawProvider !== 'object' || Array.isArray(rawProvider)) continue;
+      const pObj = rawProvider as Record<string, unknown>;
+      if (pObj.enabled === false) continue;
+      const rawModels = pObj.models;
+      if (!rawModels || typeof rawModels !== 'object' || Array.isArray(rawModels)) continue;
+      const providerPrefix = prefix ? `${prefix}${providerKey}` : providerKey;
+      const providerName = typeof pObj.name === 'string' ? pObj.name.trim() : '';
+      for (const [modelKey, rawModel] of Object.entries(rawModels as Record<string, unknown>)) {
+        const mObj =
+          rawModel && typeof rawModel === 'object' && !Array.isArray(rawModel)
+            ? (rawModel as Record<string, unknown>)
+            : {};
+        const modelName = typeof mObj.name === 'string' ? mObj.name.trim() : '';
+        const reasoning = typeof mObj.reasoning === 'boolean' ? mObj.reasoning : undefined;
+        const label =
+          modelName && providerName
+            ? `${modelName} (${providerName})`
+            : modelName || undefined;
+        addModel(`${providerPrefix}/${modelKey}`, label, reasoning);
+      }
+    }
+  };
+
+  collectProviders(obj.custom_provider, 'custom_provider:');
+  collectProviders(obj.provider, '');
+  if (defaultModel && !seen.has(defaultModel)) {
+    addModel(defaultModel, undefined, false);
+  }
+  return { defaultModel, defaultEffort, models };
+}
+
+export function parseMcodeProvidersJson(raw: string): DiscoveredModelEntry[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return [];
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return [];
+  const providers = (parsed as { providers?: unknown }).providers;
+  if (!Array.isArray(providers)) return [];
+
+  const models: DiscoveredModelEntry[] = [];
+  const seen = new Set<string>();
+  for (const item of providers) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const p = item as Record<string, unknown>;
+    if (p.enabled === false) continue;
+    const providerId = typeof p.providerId === 'string' ? p.providerId.trim() : '';
+    const providerName = typeof p.name === 'string' ? p.name.trim() : '';
+    const rawModels = Array.isArray(p.models) ? p.models : [];
+    for (const m of rawModels) {
+      let modelId = '';
+      let modelName = '';
+      let explicitEfforts: string[] | undefined;
+      let explicitReasoning: boolean | undefined;
+      if (typeof m === 'string') {
+        modelId = m.trim();
+      } else if (m && typeof m === 'object' && !Array.isArray(m)) {
+        const rec = m as Record<string, unknown>;
+        modelId =
+          typeof rec.modelId === 'string'
+            ? rec.modelId.trim()
+            : typeof rec.id === 'string'
+              ? rec.id.trim()
+              : '';
+        modelName = typeof rec.name === 'string' ? rec.name.trim() : '';
+        if (typeof rec.reasoning === 'boolean') {
+          explicitReasoning = rec.reasoning;
+        }
+        if (Array.isArray(rec.effortOptions)) {
+          explicitEfforts = rec.effortOptions
+            .filter((e): e is string => typeof e === 'string' && e.trim().length > 0)
+            .map((e) => e.trim());
+        }
+      }
+      if (!modelId) continue;
+      // Preserve slashes inside model IDs (e.g. `org/sub` under `custom_provider:mock` ->
+      // `custom_provider:mock/org/sub`); only treat as already qualified when prefixed by providerId.
+      const fullId =
+        providerId && !modelId.startsWith(`${providerId}/`) ? `${providerId}/${modelId}` : modelId;
+      if (seen.has(fullId)) continue;
+      seen.add(fullId);
+      const supportedEfforts =
+        explicitEfforts !== undefined
+          ? explicitEfforts
+          : explicitReasoning === true
+            ? MCODE_DEFAULT_EFFORTS
+            : [];
+      models.push({
+        id: fullId,
+        label:
+          modelName && providerName
+            ? `${modelName} (${providerName})`
+            : modelName || undefined,
+        supportedEfforts,
+      });
+    }
+  }
+  return models;
+}
+
 export async function discoverHarnessModels(
   client: HarnessClient,
   options?: { refresh?: boolean; homeDir?: string },
@@ -659,6 +812,62 @@ export async function discoverHarnessModels(
         source: verRes.ok ? 'omp' : 'omp (未安装)',
         defaultEfforts: OMP_DEFAULT_EFFORTS,
         models: [],
+        probedAt,
+      };
+      break;
+    }
+
+    case 'mcode': {
+      const mcodeExtraPaths = [join(home, '.minimax-code', 'bin')];
+      const mcodeDataDir = resolveMcodeDataDir(home, process.env, Boolean(options?.homeDir));
+      const configYaml = readFileOrNull(join(mcodeDataDir, 'config.yaml'));
+      const fromYaml = parseMcodeConfigYaml(configYaml);
+      const provRes = await execCliText(['mcode', 'provider', 'list', '--json'], {
+        timeoutMs: 8_000,
+        extraPathDirs: mcodeExtraPaths,
+      });
+      const fromCli = provRes.ok ? parseMcodeProvidersJson(provRes.stdout) : [];
+      // Merge by ID preserving YAML's explicit reasoning/effort capabilities (including reasoning=false)
+      const yamlById = new Map(fromYaml.models.map((m) => [m.id, m] as const));
+      const mergedMap = new Map<string, DiscoveredModelEntry>();
+      for (const cliEntry of fromCli) {
+        const y = yamlById.get(cliEntry.id);
+        mergedMap.set(cliEntry.id, {
+          id: cliEntry.id,
+          label: y?.label ?? cliEntry.label,
+          supportedEfforts: y ? y.supportedEfforts : cliEntry.supportedEfforts,
+          ...(y?.defaultEffort ? { defaultEffort: y.defaultEffort } : {}),
+        });
+      }
+      for (const y of fromYaml.models) {
+        if (!mergedMap.has(y.id)) {
+          mergedMap.set(y.id, y);
+        }
+      }
+      const merged = Array.from(mergedMap.values());
+      const hasMcode = Boolean(
+        provRes.ok ||
+          configYaml ||
+          (await execCliText(['mcode', '--version'], {
+            timeoutMs: 3_000,
+            extraPathDirs: mcodeExtraPaths,
+          })).ok,
+      );
+      result = {
+        client,
+        available: hasMcode,
+        source: provRes.ok
+          ? configYaml
+            ? 'mcode provider list + ~/.minimax/config.yaml'
+            : 'mcode provider list --json'
+          : configYaml
+            ? '~/.minimax/config.yaml'
+            : hasMcode
+              ? 'mcode'
+              : 'mcode (未安装)',
+        defaultModel: fromYaml.defaultModel,
+        defaultEfforts: MCODE_DEFAULT_EFFORTS,
+        models: merged,
         probedAt,
       };
       break;

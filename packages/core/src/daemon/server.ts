@@ -71,17 +71,22 @@ import { GitChangesError, GitChangesService } from '../git/git-changes.ts';
 import { ensureNodeWorktree, TurnDiffService } from '../git/turn-diff.ts';
 import { type GlossaryExplainRunner, GlossaryService } from '../glossary/glossary-service.ts';
 import {
-  evaluatePreToolUseCommand,
+  evaluatePreToolUsePayload,
   mergeGatedAgyHooks,
   mergeGatedClaudeHooks,
   mergeGatedCodexHooks,
   mergeGatedKimiHooks,
+  mergeGatedMcodeHooks,
+  renderMcodeHookShim,
+  renderMcodeHookWindowsShim,
   renderOmpMuhoHookScript,
+  resolveMcodeDataDir,
   syncRemoteFileIfChanged,
 } from '../harnesses/codex-assets.ts';
 import {
   getHarnessAdapter,
   listHarnessMetadata,
+  resolveMcodeAutoApprove,
   unwrapShellWrappedArgv,
   wrapArgvWithShellProfile,
 } from '../harnesses/index.ts';
@@ -1851,19 +1856,28 @@ export class MuhoDaemon {
   }
 
   private detectHarnessClient(t: HcTerminal): HarnessClient | null {
-    const fromStatus = resolveHarnessClientAlias(t.status?.app);
+    const matchToken = (raw: string | null | undefined): HarnessClient | null => {
+      const alias = resolveHarnessClientAlias(raw);
+      if (alias) return alias;
+      if (raw && /(?:^|[\\/])\.minimax-code[\\/]releases[\\/][^\\/]+[\\/]\.mcode-launcher(?:\.(?:exe|cmd|bat))?$/i.test(raw.trim())) {
+        return 'mcode';
+      }
+      return null;
+    };
+
+    const fromStatus = matchToken(t.status?.app);
     if (fromStatus) return fromStatus;
 
-    const fromFgName = resolveHarnessClientAlias(t.foreground?.name);
+    const fromFgName = matchToken(t.foreground?.name);
     if (fromFgName) return fromFgName;
 
     for (const token of (t.foreground?.argv ?? []).slice(0, 2)) {
-      const matched = resolveHarnessClientAlias(token);
+      const matched = matchToken(token);
       if (matched) return matched;
     }
 
     for (const token of (t.argv ?? []).slice(0, 2)) {
-      const matched = resolveHarnessClientAlias(token);
+      const matched = matchToken(token);
       if (matched) return matched;
     }
 
@@ -2844,6 +2858,11 @@ export class MuhoDaemon {
         const p = join(home, '.kimi-code', 'config.toml');
         const existing = existsSync(p) ? readFileSync(p, 'utf8') : null;
         writeIfChanged(p, mergeGatedKimiHooks(existing, process.platform === 'win32'));
+      } else if (client === 'mcode') {
+        const mcodeDataDir = resolveMcodeDataDir(home, process.env, Boolean(this.localHomeDir));
+        const p = join(mcodeDataDir, 'hooks.json');
+        const existing = existsSync(p) ? readFileSync(p, 'utf8') : null;
+        writeIfChanged(p, `${JSON.stringify(mergeGatedMcodeHooks(existing), null, 2)}\n`);
       }
     } catch {
       // Best-effort local hook provisioning
@@ -2951,12 +2970,12 @@ export class MuhoDaemon {
               const isSameSessionNewRollout =
                 discovered.sessionId === latestRow.sessionId &&
                 discovered.logPath !== latestRow.rolloutPath;
-              // OMP reports `/new` & `/resume` deterministically via its `session_switch` hook,
-              // so fallback discovery must not overwrite an already-bound OMP session with a
+              // OMP and MiniMax Code report session changes deterministically via hooks,
+              // so fallback discovery must not overwrite an already-bound session with a
               // newer unrelated external session in the same workspace.
               const isSoleNodeSessionShift =
                 sameWorkspacePeers.length === 0 &&
-                (client !== 'omp' || !latestRow.sessionId) &&
+                ((client !== 'omp' && client !== 'mcode') || !latestRow.sessionId) &&
                 (discovered.sessionId !== latestRow.sessionId ||
                   discovered.logPath !== latestRow.rolloutPath);
 
@@ -3157,13 +3176,53 @@ export class MuhoDaemon {
           ? { extraPathDirs: extraPathRelDirs.map((rel) => join(homedir(), rel)) }
           : {}),
       };
-      if (client === 'opencode' && devInstructions.trim()) {
+      if ((client === 'opencode' || client === 'mcode') && devInstructions.trim()) {
         const runtimeDir = join(this.store.missionRoot(ctx.missionId), 'runtime');
         mkdirSync(runtimeDir, { recursive: true });
         const safeNode = ctx.node.id.replace(/[^a-zA-Z0-9._-]/g, '_');
-        const instrPath = join(runtimeDir, `opencode-${safeNode}.md`);
+        const instrPath = join(runtimeDir, `${client}-${safeNode}.md`);
         writeFileSync(instrPath, `${devInstructions.trim()}\n`, 'utf8');
         assets.instructionsFilePath = instrPath;
+      }
+      if (client === 'mcode' && nodeToken) {
+        const safeMission = ctx.missionId.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const safeNode = ctx.node.id.replace(/[^a-zA-Z0-9._-]/g, '_');
+        const hookDir = join(this.muhoHome, 'runtime', 'mcode-hooks', `${safeMission}-${safeNode}`);
+        mkdirSync(hookDir, { recursive: true, mode: 0o700 });
+        try {
+          chmodSync(hookDir, 0o700);
+        } catch {
+          // ignore on Windows
+        }
+        const autoApprove = resolveMcodeAutoApprove(ctx.node.agent?.config?.approval_policy);
+        const shimOpts = {
+          mode: 'node' as const,
+          nodeToken,
+          missionId: ctx.missionId,
+          nodeId: ctx.node.id,
+          hubUrl: route.hubUrl,
+          hubSock: route.hubSock,
+          muhoBinDir: assets.remoteBinDir,
+          autoApprove,
+        };
+        const posixShimPath = join(hookDir, 'muho-mcode-hook');
+        const nextPosixShim = renderMcodeHookShim(shimOpts);
+        if (!existsSync(posixShimPath) || readFileSync(posixShimPath, 'utf8') !== nextPosixShim) {
+          writeAtomicFile(posixShimPath, nextPosixShim);
+        }
+        try {
+          chmodSync(posixShimPath, 0o700);
+        } catch {
+          // ignore on Windows
+        }
+        if (process.platform === 'win32') {
+          const winShimPath = join(hookDir, 'muho-mcode-hook.cmd');
+          const nextWinShim = renderMcodeHookWindowsShim(shimOpts);
+          if (!existsSync(winShimPath) || readFileSync(winShimPath, 'utf8') !== nextWinShim) {
+            writeAtomicFile(winShimPath, nextWinShim);
+          }
+        }
+        assets.extraPathDirs = [hookDir, ...(assets.extraPathDirs ?? [])];
       }
       if (client === 'omp') {
         const runtimeDir = join(this.muhoHome, 'runtime');
@@ -3434,11 +3493,11 @@ export class MuhoDaemon {
         ? { extraPathDirs: extraPathRelDirs.map((rel) => join(homedir(), rel)) }
         : {}),
     };
-    if (client === 'opencode' && devInstructions.trim()) {
+    if ((client === 'opencode' || client === 'mcode') && devInstructions.trim()) {
       const runtimeDir = join(this.muhoHome, 'runtime');
       mkdirSync(runtimeDir, { recursive: true });
       const safeId = session.id.replace(/[^a-zA-Z0-9._-]/g, '_');
-      const instrPath = join(runtimeDir, `opencode-operator-${safeId}.md`);
+      const instrPath = join(runtimeDir, `${client}-operator-${safeId}.md`);
       writeFileSync(instrPath, `${devInstructions.trim()}\n`, 'utf8');
       assets.instructionsFilePath = instrPath;
     }
@@ -8183,8 +8242,10 @@ export class MuhoDaemon {
           const workspaceChanged = Boolean(
             updatedCfg && nodeWorkspaceChanged(existing, updatedCfg),
           );
-          const ompWorkspaceReset = updatedCfg?.agent?.client === 'omp' && workspaceChanged;
-          if (ompWorkspaceReset) {
+          const workspaceSessionReset =
+            (updatedCfg?.agent?.client === 'omp' || updatedCfg?.agent?.client === 'mcode') &&
+            workspaceChanged;
+          if (workspaceSessionReset) {
             this.store.patchNodeRuntime(id, nid, { sessionId: null, rolloutPath: null });
           }
           const runtimeChanged =
@@ -8193,7 +8254,7 @@ export class MuhoDaemon {
 
           if (updatedCfg && body.restart) {
             await this.restartOrResumeNode(id, nid, {
-              forceFresh: clientChanged || ompWorkspaceReset,
+              forceFresh: clientChanged || workspaceSessionReset,
             });
             restarted = true;
           } else if (updatedCfg && existing.hcAddress) {
@@ -11380,7 +11441,7 @@ export class MuhoDaemon {
             : typeof body.conversationId === 'string'
               ? body.conversationId
               : null;
-        const transcriptPath =
+        const rawTranscriptPath =
           typeof body.transcript_path === 'string'
             ? body.transcript_path
             : typeof body.transcriptPath === 'string'
@@ -11388,6 +11449,16 @@ export class MuhoDaemon {
               : typeof body.session_dir === 'string' && body.session_dir.trim()
                 ? `${body.session_dir.replace(/\/$/, '')}/agents/main/wire.jsonl`
                 : null;
+        // MiniMax Code's hook payload points `transcript_path` at an ephemeral temp projection
+        // (`.../minimax-plugin-hooks/transcripts/*.compatible.jsonl`); ignore that temp path so
+        // `discoverMcodeSession` binds the permanent `v2/sessions/.../messages.jsonl` instead.
+        const isEphemeralMcodeProjection =
+          nodeRow?.client === 'mcode' &&
+          rawTranscriptPath !== null &&
+          (rawTranscriptPath.includes('minimax-plugin-hooks/transcripts/') ||
+            rawTranscriptPath.includes('minimax-plugin-hooks\\transcripts\\') ||
+            rawTranscriptPath.endsWith('.compatible.jsonl'));
+        const transcriptPath = isEphemeralMcodeProjection ? null : rawTranscriptPath;
         if (sessionId && transcriptPath) {
           this.mirror.bindSession({
             missionId,
@@ -11444,23 +11515,10 @@ export class MuhoDaemon {
       }
 
       if (hookKind === 'pre-tool-use') {
-        const toolCall = body.toolCall as { args?: Record<string, unknown> } | undefined;
-        const toolInput = body.tool_input as Record<string, unknown> | undefined;
-        const command =
-          typeof body.command === 'string'
-            ? body.command
-            : typeof toolInput?.CommandLine === 'string'
-              ? toolInput.CommandLine
-              : typeof toolInput?.command === 'string'
-                ? toolInput.command
-                : typeof toolInput?.cmd === 'string'
-                  ? toolInput.cmd
-                  : typeof toolCall?.args?.CommandLine === 'string'
-                    ? toolCall.args.CommandLine
-                    : typeof toolCall?.args?.command === 'string'
-                      ? toolCall.args.command
-                      : '';
-        const decision = evaluatePreToolUseCommand(command);
+        const decision = evaluatePreToolUsePayload(body, {
+          protectedHomes: [this.muhoHome],
+          fallbackCwd: nodeRow?.effectiveWorkspacePath ?? nodeRow?.workspacePath ?? undefined,
+        });
         const blockReason = [decision.reason, decision.suggestion].filter(Boolean).join(' ');
         if (isAgyPayload) {
           if (decision.allowed) {

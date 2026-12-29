@@ -14,12 +14,15 @@ import {
   discoverAgySession,
   discoverClaudeSession,
   discoverKimiSession,
+  discoverMcodeSession,
   discoverOmpSession,
   discoverOpenCodeSession,
   discoverPiSession,
   mergeGatedAgyHooks,
   mergeGatedClaudeHooks,
   mergeGatedKimiHooks,
+  mergeGatedMcodeHooks,
+  renderMcodeHookShim,
   renderOmpMuhoHookScript,
 } from './harness-assets.ts';
 
@@ -62,7 +65,7 @@ export interface NormalizedTurn {
 
 /**
  * Uniform adapter isolating CLI harness specifics
- * (Codex, Claude Code, Antigravity, Pi, OpenCode, Kimi Code, Oh My Pi, Pure Terminal).
+ * (Codex, Claude Code, Antigravity, Pi, OpenCode, Kimi Code, Oh My Pi, MiniMax Code, Pure Terminal).
  * Per ADR-0006, all harnesses share the auto-pushed `muho` Thin CLI via PATH — zero MCP config.
  */
 export interface HarnessAdapter {
@@ -1407,6 +1410,316 @@ export class OmpAdapter implements HarnessAdapter {
   }
 }
 
+const MCODE_AUTO_APPROVE_POLICIES = new Set(['never', 'auto', 'full', 'yolo', 'bypasspermissions']);
+const MCODE_ASK_APPROVAL_POLICIES = new Set(['on-request', 'ask', 'manual', 'always-ask', 'default']);
+
+export function resolveMcodeAutoApprove(approvalPolicy: unknown): boolean {
+  if (approvalPolicy === undefined || approvalPolicy === null) return true;
+  if (typeof approvalPolicy !== 'string') {
+    throw new Error(`Invalid mcode approval_policy: ${String(approvalPolicy)}`);
+  }
+  const normalized = approvalPolicy.trim().toLowerCase();
+  if (!normalized || MCODE_AUTO_APPROVE_POLICIES.has(normalized)) return true;
+  if (MCODE_ASK_APPROVAL_POLICIES.has(normalized)) return false;
+  throw new Error(
+    `Unsupported mcode approval_policy "${approvalPolicy}". Supported values: auto/never/full/yolo (ordinary auto-approve) or ask/on-request/manual/default.`,
+  );
+}
+
+function extractRawMcodeText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  const parts: string[] = [];
+  for (const item of content) {
+    if (typeof item === 'string') {
+      parts.push(item);
+    } else if (item && typeof item === 'object') {
+      const rec = item as Record<string, unknown>;
+      if (rec.type === 'text' && typeof rec.text === 'string') {
+        parts.push(rec.text);
+      }
+    }
+  }
+  return parts.join('\n');
+}
+
+function extractMcodeToolCallSummary(content: unknown): string {
+  if (!Array.isArray(content)) return '';
+  const names: string[] = [];
+  for (const item of content) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if ((rec.type === 'toolCall' || rec.type === 'tool_use') && typeof rec.name === 'string') {
+      const n = rec.name.trim();
+      if (n && !names.includes(n)) names.push(n);
+    }
+  }
+  return names.length > 0 ? `[tool: ${names.join(', ')}]` : '';
+}
+
+/**
+ * MiniMax Code (`mcode`, verified `0.9.3` at `~/.minimax-code/bin/mcode`) adapter:
+ * - Emits OSC 7501 (`\x1b]7501;state=...:app=mcode\x1b\\`) by default unless user disables
+ *   `tui.programStatus: false`; `emitsOsc7501` stays `false` so delivery does not deadlock when
+ *   `programStatus` is disabled while still honoring OSC 7501 whenever emitted.
+ * - Launch: `mcode [--model <provider/model>] [--append-system-prompt-file <instructionsPath>]`
+ * - Resume: `mcode --session <session_id> [--model <provider/model>] [--append-system-prompt-file <instructionsPath>]`
+ * - Because MiniMax Code's `safeHookEnvironment()` strips `MUHO_*` env vars from hook subprocesses
+ *   while preserving `PATH`, each managed node gets a private `0700` `muho-mcode-hook` shim
+ *   prepended to its `PATH`, dispatched by `~/.minimax/hooks.json`.
+ * - `PermissionRequest` `allow` covers ordinary prompts (`ordinary_only`); high-risk or explicit
+ *   deny rules still require native confirmation.
+ * - Syncs global skill to `~/.minimax/skills/muho/SKILL.md` + `~/.agents/skills/muho/SKILL.md`.
+ * - Persists canonical transcript JSONL under `~/.minimax/v2/sessions/<relativeDir>/messages.jsonl`
+ *   indexed by `~/.minimax/v2/sqlite/runtime-state.sqlite` (`local_runtime_sessions`).
+ */
+export class McodeAdapter implements HarnessAdapter {
+  readonly client = 'mcode' as const;
+  readonly capabilities = {
+    emitsOsc7501: false,
+    supportsHooks: true,
+    supportsDeterministicSessionId: true,
+    supportsResume: true,
+    supportsDeveloperInstructions: true,
+  };
+
+  async prepareRemoteAssets(ctx: NodeLaunchContext, hc: HcClient): Promise<PreparedAssets> {
+    const machine = ctx.node.hc.machine;
+    const remoteEnv = await resolveMachineEnv(hc, machine);
+    const remoteHome = remoteEnv.homeDir.replace(/\/$/, '');
+    const joinHome = (rel: string) => `${remoteHome}/${rel.replace(/^\//, '')}`;
+    const mcodeDataDir = await (async () => {
+      try {
+        const res = await hc.machineExec({
+          on: machine !== 'local' ? machine : undefined,
+          argv: [
+            '/bin/sh',
+            '-c',
+            'printf "%s\\n%s\\n%s\\n" "${MINIMAX_DATA_DIR-}" "${MAVIS_DATA_DIR-}" "${MINIMAX_PROFILE-}"',
+          ],
+          timeout: 8,
+        });
+        if (res.code === 0) {
+          const [d1 = '', d2 = '', prof = ''] = Buffer.from(res.stdout, 'base64')
+            .toString('utf8')
+            .split('\n')
+            .map((s) => s.trim());
+          if (d1) return d1.replace(/\/$/, '');
+          if (d2) return d2.replace(/\/$/, '');
+          if (prof && prof.toLowerCase() !== 'default') return joinHome(`.minimax-${prof}`);
+        }
+      } catch {
+        // fallback to default ~/.minimax
+      }
+      return joinHome('.minimax');
+    })();
+
+    const { assets } = await prepareCommonRemoteAssets(ctx, hc, [
+      `${mcodeDataDir.startsWith(`${remoteHome}/`) ? mcodeDataDir.slice(remoteHome.length + 1) : '.minimax'}/skills/muho/SKILL.md`,
+    ]);
+    await safeMergeRemoteHookFile({
+      hc,
+      machine,
+      remotePath: `${mcodeDataDir}/hooks.json`,
+      merge: (existing) => `${JSON.stringify(mergeGatedMcodeHooks(existing), null, 2)}\n`,
+    });
+
+    const safeMission = ctx.missionId.replace(/[^a-zA-Z0-9._-]/g, '_');
+    const safeNode = ctx.node.id.replace(/[^a-zA-Z0-9._-]/g, '_');
+
+    const extraPaths: string[] = [];
+    if (!ctx.operatorMode && ctx.nodeToken) {
+      const autoApprove = resolveMcodeAutoApprove(ctx.node.agent?.config?.approval_policy);
+      const hookDir = joinHome(`.muho/runtime/mcode-hooks/${safeMission}-${safeNode}`);
+      const shimPath = `${hookDir}/muho-mcode-hook`;
+      const shimContent = renderMcodeHookShim({
+        mode: 'node',
+        nodeToken: ctx.nodeToken,
+        missionId: ctx.missionId,
+        nodeId: ctx.node.id,
+        hubUrl: ctx.hubUrl,
+        hubSock: ctx.hubSock,
+        muhoBinDir: assets.remoteBinDir,
+        autoApprove,
+      });
+      await syncRemoteFileIfChanged({
+        hc,
+        machine,
+        remotePath: shimPath,
+        content: shimContent,
+        executable: true,
+      });
+      await hc
+        .machineExec({
+          on: machine !== 'local' ? machine : undefined,
+          argv: ['chmod', '700', hookDir, shimPath],
+          timeout: 8,
+        })
+        .catch(() => {});
+      extraPaths.push(hookDir);
+    }
+
+    if (ctx.developerInstructions.trim()) {
+      const instrPath = joinHome(`.muho/runtime/mcode-${safeMission}-${safeNode}.md`);
+      const written = await syncRemoteFileIfChanged({
+        hc,
+        machine,
+        remotePath: instrPath,
+        content: `${ctx.developerInstructions.trim()}\n`,
+      });
+      assets.instructionsFilePath = written.path;
+    }
+
+    extraPaths.push(joinHome('.minimax-code/bin'));
+    assets.extraPathDirs = extraPaths;
+    return assets;
+  }
+
+  private buildBaseFlags(ctx: NodeLaunchContext, assets: PreparedAssets): string[] {
+    const flags: string[] = [];
+    const cfg = ctx.node.agent?.config;
+    if (typeof cfg?.model === 'string' && cfg.model.trim()) {
+      const model = cfg.model.trim();
+      const slash = model.indexOf('/');
+      if (slash < 1 || slash === model.length - 1) {
+        throw new Error(
+          `Invalid mcode model "${model}": MiniMax Code requires "<provider>/<model>" (or "<provider>/<model>#<variant>").`,
+        );
+      }
+      flags.push('--model', model);
+    }
+    if (assets.instructionsFilePath) {
+      flags.push('--append-system-prompt-file', assets.instructionsFilePath);
+    }
+    return flags;
+  }
+
+  private buildEnv(ctx: NodeLaunchContext, assets: PreparedAssets): Record<string, string> {
+    const env = buildMuhoEnv(ctx, assets);
+    // Validate approval_policy eagerly even on local launches (auto-approval is wired into the
+    // per-node `muho-mcode-hook` shim rather than relying on filtered `MUHO_*` env vars).
+    const autoApprove = resolveMcodeAutoApprove(ctx.node.agent?.config?.approval_policy);
+    env.MUHO_MCODE_AUTO_APPROVE = autoApprove ? '1' : '0';
+    return env;
+  }
+
+  buildLaunchArgv(ctx: NodeLaunchContext, assets: PreparedAssets) {
+    return {
+      argv: ['mcode', ...this.buildBaseFlags(ctx, assets)],
+      env: this.buildEnv(ctx, assets),
+    };
+  }
+
+  buildResumeArgv(ctx: NodeLaunchContext, sessionId: string, assets: PreparedAssets) {
+    return {
+      argv: ['mcode', '--session', sessionId, ...this.buildBaseFlags(ctx, assets)],
+      env: this.buildEnv(ctx, assets),
+    };
+  }
+
+  async discoverSessionFallback(
+    ctx: NodeLaunchContext,
+    hc: HcClient,
+  ): Promise<{ sessionId: string; logPath: string } | null> {
+    return discoverMcodeSession({
+      hc,
+      machine: ctx.node.hc.machine,
+      effectiveWorkspacePath: ctx.effectiveWorkspacePath,
+      expectedSessionId: ctx.node.agent?.session_id ?? undefined,
+    });
+  }
+
+  normalizeSessionTurns(rawJsonl: string, tailTurns: number): NormalizedTurn[] {
+    const lines = rawJsonl
+      .split('\n')
+      .map((l) => l.trim())
+      .filter(Boolean);
+    const structured: NormalizedTurn[] = [];
+    let sawMcodeFormat = false;
+    const INTERMEDIATE_STOP_REASONS = new Set(['toolUse', 'aborted', 'error', 'length']);
+
+    for (const line of lines) {
+      try {
+        const obj = JSON.parse(line) as Record<string, unknown>;
+        if (
+          typeof obj.message_id === 'string' &&
+          obj.message &&
+          typeof obj.message === 'object' &&
+          !Array.isArray(obj.message)
+        ) {
+          sawMcodeFormat = true;
+          const msg = obj.message as Record<string, unknown>;
+          const rawRole = typeof msg.role === 'string' ? msg.role : '';
+          const tsNum = typeof msg.timestamp === 'number' ? msg.timestamp : undefined;
+          const ts =
+            tsNum !== undefined && Number.isFinite(tsNum)
+              ? new Date(tsNum).toISOString()
+              : typeof msg.timestamp === 'string'
+                ? msg.timestamp
+                : undefined;
+
+          if (rawRole === 'user') {
+            const rawText = extractRawMcodeText(msg.content);
+            let text = '';
+            // MiniMax Code prepends `<system-reminder><agent-context>...</agent-context></system-reminder>`
+            // and records the user's exact slice in `canonicalTextRange` against the raw text segments.
+            const range = msg.canonicalTextRange as
+              | { startOffset?: unknown; endOffset?: unknown }
+              | undefined;
+            if (
+              range &&
+              typeof range.startOffset === 'number' &&
+              typeof range.endOffset === 'number' &&
+              Number.isInteger(range.startOffset) &&
+              Number.isInteger(range.endOffset) &&
+              range.startOffset >= 0 &&
+              range.endOffset >= range.startOffset &&
+              range.endOffset <= rawText.length
+            ) {
+              text = rawText.slice(range.startOffset, range.endOffset).trim();
+            } else {
+              text = rawText.trim();
+            }
+            if (text) {
+              structured.push({ index: structured.length + 1, role: 'user', text, timestamp: ts });
+            }
+          } else if (rawRole === 'assistant') {
+            const text = extractTextContent(msg.content);
+            const stopReason = typeof msg.stopReason === 'string' ? msg.stopReason : '';
+            const toolSummary = !text ? extractMcodeToolCallSummary(msg.content) : '';
+            const finalText = text || toolSummary;
+            if (finalText) {
+              structured.push({
+                index: structured.length + 1,
+                role: 'assistant',
+                text: finalText,
+                ...(INTERMEDIATE_STOP_REASONS.has(stopReason) ||
+                hasToolParts(msg.content) ||
+                Boolean(toolSummary)
+                  ? { intermediate: true }
+                  : {}),
+                timestamp: ts,
+              });
+            }
+          } else if (rawRole === 'toolResult' || rawRole === 'tool') {
+            const text = extractTextContent(msg.content);
+            if (text) {
+              structured.push({ index: structured.length + 1, role: 'tool', text, timestamp: ts });
+            }
+          }
+        }
+      } catch {
+        // handled by fallback if needed
+      }
+    }
+
+    if (sawMcodeFormat) {
+      return tailTurns > 0 ? structured.slice(-tailTurns) : structured;
+    }
+    return normalizeGenericJsonlTurns(rawJsonl, tailTurns);
+  }
+}
+
 /** Pure Terminal adapter (`agent: null`, e.g. exp_runner_r2). */
 export class TerminalAdapter implements HarnessAdapter {
   readonly client = 'terminal' as const;
@@ -1447,6 +1760,7 @@ const ADAPTER_REGISTRY: Record<HarnessClient | 'terminal', HarnessAdapter> = {
   opencode: new OpenCodeAdapter(),
   kimi: new KimiAdapter(),
   omp: new OmpAdapter(),
+  mcode: new McodeAdapter(),
   terminal: new TerminalAdapter(),
 };
 
@@ -1512,6 +1826,14 @@ export function listHarnessMetadata(): Array<{
         'omp --allow-home --yolo [--model <model>] [--thinking <level>] [--append-system-prompt ...] [--hook <path>]',
       resumeSyntax: 'omp --session <session_id_or_path> --allow-home --yolo',
       capabilities: ADAPTER_REGISTRY.omp.capabilities,
+      providerMode: 'native_inherited',
+    },
+    {
+      client: 'mcode',
+      launchSyntax:
+        'mcode [--model <provider/model>] [--append-system-prompt-file <path>]',
+      resumeSyntax: 'mcode --session <session_id> [--model <provider/model>]',
+      capabilities: ADAPTER_REGISTRY.mcode.capabilities,
       providerMode: 'native_inherited',
     },
   ];

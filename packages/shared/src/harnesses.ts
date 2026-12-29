@@ -14,6 +14,7 @@ export const HARNESS_CLIENT_IDS = [
   'opencode',
   'kimi',
   'omp',
+  'mcode',
 ] as const;
 
 export type HarnessClient = (typeof HARNESS_CLIENT_IDS)[number];
@@ -35,6 +36,8 @@ export interface HarnessDescriptor {
   readonly defaultEfforts: readonly string[];
   /** Home-relative directory whose presence signals the harness is installed. */
   readonly detectDir: string;
+  /** Additional home-relative directories that also signal installation (e.g. before first run). */
+  readonly altDetectDirs?: readonly string[];
   /** Home-relative harness-specific skills directory (`null` when only `~/.agents/skills` is used). */
   readonly skillsRelDir: string | null;
   /** Home-relative extra PATH directories needed to locate the harness binary. */
@@ -148,6 +151,22 @@ export const HARNESS_DESCRIPTORS: Record<HarnessClient, HarnessDescriptor> = {
     skillsRelDir: '.omp/agent/skills',
     extraPathRelDirs: ['.local/bin'],
     demoModel: 'anthropic/claude-sonnet-4-5',
+  },
+  mcode: {
+    id: 'mcode',
+    displayName: 'MiniMax Code',
+    shortLabel: 'MiniMax',
+    operatorLabel: 'MiniMax',
+    binary: 'mcode',
+    executableAliases: ['mcode', 'minimax', 'minimax-code'],
+    noApprovalHint: 'hook:ordinary',
+    resumeHint: 'mcode --session <id>',
+    defaultEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
+    detectDir: '.minimax',
+    altDetectDirs: ['.minimax-code'],
+    skillsRelDir: '.minimax/skills',
+    extraPathRelDirs: ['.minimax-code/bin'],
+    demoModel: 'minimax/MiniMax-M2.5',
   },
 };
 
