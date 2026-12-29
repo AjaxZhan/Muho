@@ -18,6 +18,7 @@ import { ConsoleHeader } from './components/ConsoleHeader';
 import { CreateMissionWizard } from './components/CreateMissionWizard';
 import { KanbanTab } from './components/KanbanTab';
 import { LeftRail } from './components/LeftRail';
+import { RecentNodeSwitcher, resolveRecentNodes } from './components/RecentNodeSwitcher';
 import {
   Activity24hWidget,
   formatActiveDuration,
@@ -2402,5 +2403,180 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
     );
     expect(zoomedHtml).not.toContain('data-split-divider=');
     expect(zoomedHtml).toContain('还原');
+  });
+
+  test('Smart LeftRail renders focus dock, compact Frost tabs, compact 24h bar, cold-node folding, and Classic/Smart toggle safely across empty and multi-mission states', () => {
+    const noop = () => {};
+    const now = Date.now();
+    const oldTs = now - 3 * 24 * 60 * 60 * 1000;
+
+    // 0-Mission smart rail renders cleanly without crashing
+    const emptySmartHtml = renderToStaticMarkup(
+      <LeftRail
+        theme="frost-light"
+        navMode="smart"
+        missions={[]}
+        activeMissionId=""
+        activeView="console"
+        activeTab="topology"
+        activePane="topology"
+        collapsed={false}
+        onToggleCollapse={noop}
+        onChangeTab={noop}
+        onSelectOverview={noop}
+        onSelectOperator={noop}
+        onSelectMachines={noop}
+        onSelectMission={noop}
+        onSelectNode={noop}
+        onOpenSettings={noop}
+        onOpenWizard={noop}
+        onOpenCommandPalette={noop}
+        onOpenRecentSwitcher={noop}
+      />,
+    );
+    expect(emptySmartHtml).toContain('data-rail-mode="smart"');
+    expect(emptySmartHtml).toContain('data-compact-activity');
+    expect(emptySmartHtml).toContain('data-rail-recent');
+    expect(emptySmartHtml).toContain('智能');
+    expect(emptySmartHtml).toContain('经典');
+    expect(emptySmartHtml).not.toContain('data-smart-focus-dock');
+
+    // Multi-mission smart rail: focuses active mission, surfaces cross-mission blocked/working in focus dock, folds >24h cold idle nodes
+    const primaryNodes: MuhoNode[] = [
+      { ...makeMinimalNode('active-worker', null), status: 'working', lastActiveAt: now - 60_000 },
+      { ...makeMinimalNode('fresh-idle', null), status: 'idle', lastActiveAt: now - 30 * 60_000 },
+      { ...makeMinimalNode('fresh-done', null), status: 'done', lastActiveAt: now - 2 * 60 * 60_000 },
+      { ...makeMinimalNode('cold-1', null), status: 'idle', lastActiveAt: oldTs },
+      { ...makeMinimalNode('cold-2', null), status: 'done', lastActiveAt: oldTs },
+      { ...makeMinimalNode('cold-3', null), status: 'idle', lastActiveAt: oldTs },
+      { ...makeMinimalNode('cold-4', null), status: 'idle', lastActiveAt: oldTs },
+    ];
+    const otherNodes: MuhoNode[] = [
+      { ...makeMinimalNode('remote-blocked', null), status: 'blocked', lastActiveAt: now - 120_000 },
+      { ...makeMinimalNode('remote-idle', null), status: 'idle', lastActiveAt: oldTs },
+    ];
+    const m1 = makeEmptyMission('m-primary', primaryNodes);
+    const m2 = makeEmptyMission('m-secondary', otherNodes);
+
+    const smartHtml = renderToStaticMarkup(
+      <LeftRail
+        theme="frost-light"
+        navMode="smart"
+        missions={[m1, m2]}
+        activeMissionId="m-primary"
+        activeView="console"
+        activeTab="topology"
+        activePane="active-worker"
+        collapsed={false}
+        onToggleCollapse={noop}
+        onChangeTab={noop}
+        onSelectOverview={noop}
+        onSelectOperator={noop}
+        onSelectMachines={noop}
+        onSelectMission={noop}
+        onSelectNode={noop}
+        onOpenSettings={noop}
+        onOpenWizard={noop}
+        onOpenCommandPalette={noop}
+        onOpenRecentSwitcher={noop}
+        recentNodeCount={3}
+      />,
+    );
+    expect(smartHtml).toContain('mission-navigation-compact');
+    expect(smartHtml).toContain('data-smart-focus-dock');
+    // Cross-mission blocked node surfaces in the top Focus Dock even while m-secondary is collapsed
+    expect(smartHtml).toContain('data-focus-node-id="remote-blocked"');
+    expect(smartHtml).toContain('data-focus-node-id="active-worker"');
+    // Cold nodes (>24h idle in 7+ node mission) fold into a compact toggle row
+    expect(smartHtml).toContain('data-cold-fold-toggle');
+    expect(smartHtml).toContain('休眠 · 4 个');
+    expect(smartHtml).not.toContain('data-node-id="cold-1"');
+    // Secondary mission is collapsed in smart accordion mode (its idle node isn't expanded inline)
+    expect(smartHtml).not.toContain('data-node-id="remote-idle"');
+
+    // Classic mode preserves original layout without compact tabs or focus dock
+    const classicHtml = renderToStaticMarkup(
+      <LeftRail
+        theme="frost-light"
+        navMode="classic"
+        missions={[m1, m2]}
+        activeMissionId="m-primary"
+        activeView="console"
+        activeTab="topology"
+        activePane="active-worker"
+        collapsed={false}
+        onToggleCollapse={noop}
+        onChangeTab={noop}
+        onSelectOverview={noop}
+        onSelectOperator={noop}
+        onSelectMachines={noop}
+        onSelectMission={noop}
+        onSelectNode={noop}
+        onOpenSettings={noop}
+        onOpenWizard={noop}
+        onOpenCommandPalette={noop}
+      />,
+    );
+    expect(classicHtml).toContain('data-rail-mode="classic"');
+    expect(classicHtml).not.toContain('mission-navigation-compact');
+    expect(classicHtml).not.toContain('data-smart-focus-dock');
+    expect(classicHtml).not.toContain('data-compact-activity');
+    expect(classicHtml).toContain('data-node-id="cold-1"');
+
+    // Compact Activity24hWidget renders cleanly
+    const compactActivityHtml = renderToStaticMarkup(
+      <Activity24hWidget missions={[m1, m2]} activeMissionId="m-primary" compact liveMode={false} />,
+    );
+    expect(compactActivityHtml).toContain('data-compact-activity');
+    expect(compactActivityHtml).toContain('1 个受阻');
+
+    // RecentNodeSwitcher resolves MRU order, drops missing refs, fills with attention/active nodes, and renders cleanly
+    const resolved = resolveRecentNodes(
+      [m1, m2],
+      [
+        { missionId: 'deleted-mission', nodeId: 'ghost' },
+        { missionId: 'm-primary', nodeId: 'fresh-done' },
+        { missionId: 'm-primary', nodeId: 'active-worker' },
+      ],
+      'm-primary',
+      'active-worker',
+      5,
+    );
+    expect(resolved.map((r) => r.node.id).slice(0, 3)).toEqual([
+      'fresh-done',
+      'active-worker',
+      'remote-blocked',
+    ]);
+    const switcherHtml = renderToStaticMarkup(
+      <RecentNodeSwitcher
+        missions={[m1, m2]}
+        recentNodes={[{ missionId: 'm-primary', nodeId: 'active-worker' }]}
+        activeMissionId="m-primary"
+        activeNodeId="active-worker"
+        holdModifier="alt"
+        selectedIndex={1}
+        onChangeSelectedIndex={noop}
+        onSelect={noop}
+        onClose={noop}
+      />,
+    );
+    expect(switcherHtml).toContain('data-recent-node-switcher');
+    expect(switcherHtml).toContain('active-worker');
+    expect(switcherHtml).toContain('remote-blocked');
+
+    const emptySwitcherHtml = renderToStaticMarkup(
+      <RecentNodeSwitcher
+        missions={[]}
+        recentNodes={[]}
+        activeMissionId=""
+        activeNodeId={null}
+        holdModifier={null}
+        selectedIndex={0}
+        onChangeSelectedIndex={noop}
+        onSelect={noop}
+        onClose={noop}
+      />,
+    );
+    expect(emptySwitcherHtml).toContain('暂无最近访问记录');
   });
 });

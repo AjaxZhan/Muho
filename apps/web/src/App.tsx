@@ -59,7 +59,12 @@ import { getXtermDisplayFacts } from './components/XtermCanvas';
 import { SEED_MISSIONS } from './data/seedMissions';
 import { computeMissionReconcileIssues, nowTimeStr } from './utils/missionYaml';
 import { resolveTerminalPathToMissionFile } from './utils/fileSandbox';
-import { LeftRail } from './components/LeftRail';
+import { LeftRail, type RailNavMode } from './components/LeftRail';
+import {
+  RecentNodeSwitcher,
+  resolveRecentNodes,
+  type RecentNodeRef,
+} from './components/RecentNodeSwitcher';
 import {
   DesktopBridgeInfo,
   fetchDesktopBridgeInfo,
@@ -108,6 +113,12 @@ import { SuperAgentPanel } from './components/superagent/SuperAgentPanel';
 import { GlossaryDrawer, GlossaryDrawerTab } from './components/GlossaryDrawer';
 import { MachinesTabId, MachinesView } from './components/MachinesView';
 import {
+  DISMISSED_UPDATE_NOTICE_SESSION_KEY,
+  IGNORED_COMPONENT_UPDATE_STORAGE_KEY,
+  resolveUpdateNotice,
+  UpdateNoticeCard,
+} from './components/UpdateNoticeCard';
+import {
   DaemonConnectionState,
   dispatchDaemonReconnectedEvent,
   isAuthRejectionError,
@@ -118,9 +129,12 @@ import {
   AdoptTerminalInput,
   buildWebSocketUrl,
   daemonApi,
+  HarnessUpdateCheckResult,
+  HcUpdateCheckResult,
   mapHcStatusToNodeStatus,
   DaemonHealthResult,
   mergeSuperAgentEntries,
+  MuhoUpdateStatus,
   normalizeSuperAgentEntry,
   normalizeSuperAgentState,
 } from './api/daemonClient';
@@ -131,9 +145,22 @@ export interface AppProps {
 }
 
 const LEFT_RAIL_WIDTH_STORAGE_KEY = 'muho_left_rail_width_v1';
+const LEFT_RAIL_NAV_MODE_STORAGE_KEY = 'muho_rail_nav_mode_v1';
 const LEFT_RAIL_DEFAULT_WIDTH = 264;
 const LEFT_RAIL_MIN_WIDTH = 220;
 const LEFT_RAIL_MAX_WIDTH = 420;
+
+function readSavedRailNavMode(): RailNavMode {
+  try {
+    if (typeof window !== 'undefined') {
+      const raw = window.localStorage.getItem(LEFT_RAIL_NAV_MODE_STORAGE_KEY);
+      if (raw === 'classic' || raw === 'smart') return raw;
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 'smart';
+}
 
 function readSavedRailWidth(): number {
   try {
@@ -257,6 +284,12 @@ export const App: React.FC<AppProps> = ({
   const [theme, setTheme] = useState<ThemeId>(() => readSavedTheme());
   const frost = isFrostTheme(theme);
   const [railCollapsed, setRailCollapsed] = useState(false);
+  const [railNavMode, setRailNavMode] = useState<RailNavMode>(() => readSavedRailNavMode());
+  const [recentNodes, setRecentNodes] = useState<RecentNodeRef[]>([]);
+  const [recentSwitcher, setRecentSwitcher] = useState<{
+    holdModifier: 'ctrl' | 'alt' | null;
+    index: number;
+  } | null>(null);
   const [railWidth, setRailWidth] = useState<number>(() => readSavedRailWidth());
   const railDragOffset = useRef<number | null>(null);
   const [compactWindow, setCompactWindow] = useState(false);
@@ -355,7 +388,42 @@ export const App: React.FC<AppProps> = ({
   const daemonConnected = daemonState === 'connected';
   const isLiveSession = daemonState !== 'demo';
   const [restartingDaemon, setRestartingDaemon] = useState(false);
-  const [hasSystemUpdate, setHasSystemUpdate] = useState(false);
+  const [muhoUpdateStatus, setMuhoUpdateStatus] = useState<MuhoUpdateStatus | null>(null);
+  const [hcUpdateCheck, setHcUpdateCheck] = useState<HcUpdateCheckResult | null>(null);
+  const [harnessUpdateCheck, setHarnessUpdateCheck] = useState<HarnessUpdateCheckResult | null>(null);
+  const [startingMuhoUpdate, setStartingMuhoUpdate] = useState(false);
+  const [dismissedUpdateKeys, setDismissedUpdateKeys] = useState<Set<string>>(() => {
+    try {
+      if (typeof window === 'undefined') return new Set<string>();
+      const raw = window.sessionStorage.getItem(DISMISSED_UPDATE_NOTICE_SESSION_KEY);
+      if (!raw) return new Set<string>();
+      const parsed: unknown = JSON.parse(raw);
+      if (!Array.isArray(parsed)) return new Set<string>();
+      return new Set(parsed.filter((item): item is string => typeof item === 'string'));
+    } catch {
+      return new Set<string>();
+    }
+  });
+  const [ignoredComponentUpdate, setIgnoredComponentUpdate] = useState<string | null>(() => {
+    try {
+      if (typeof window === 'undefined') return null;
+      return window.localStorage.getItem(IGNORED_COMPONENT_UPDATE_STORAGE_KEY);
+    } catch {
+      return null;
+    }
+  });
+  const hasSystemUpdate = useMemo(() => {
+    const muhoHas = Boolean(
+      muhoUpdateStatus &&
+        (muhoUpdateStatus.updateAvailable || muhoUpdateStatus.phase === 'ready_to_restart'),
+    );
+    const hcHas = Boolean(hcUpdateCheck && hcUpdateCheck.updateAvailable);
+    const harnessHas = Boolean(
+      harnessUpdateCheck &&
+        (harnessUpdateCheck.updateAvailableCount > 0 || harnessUpdateCheck.staleNodeCount > 0),
+    );
+    return muhoHas || hcHas || harnessHas;
+  }, [muhoUpdateStatus, hcUpdateCheck, harnessUpdateCheck]);
   const [daemonHealth, setDaemonHealth] = useState<DaemonHealthResult | null>(null);
   const [sessionLoading, setSessionLoading] = useState(false);
   const [sessionRefreshTick, setSessionRefreshTick] = useState(0);
@@ -401,6 +469,27 @@ export const App: React.FC<AppProps> = ({
   const activeMission: Mission | undefined =
     (missions.find((m) => m.id === activeMissionId) ?? missions[0]) as Mission | undefined;
 
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(LEFT_RAIL_NAV_MODE_STORAGE_KEY, railNavMode);
+    } catch {
+      // Ignore storage errors
+    }
+  }, [railNavMode]);
+
+  useEffect(() => {
+    if (activeView !== 'console' || activeTab !== 'topology' || activePane === 'topology') return;
+    if (!activeMission) return;
+    if (!activeMission.nodes.some((n) => n.id === activePane)) return;
+    const mid = activeMission.id;
+    const nid = activePane;
+    setRecentNodes((prev) => {
+      if (prev[0]?.missionId === mid && prev[0]?.nodeId === nid) return prev;
+      const filtered = prev.filter((item) => !(item.missionId === mid && item.nodeId === nid));
+      return [{ missionId: mid, nodeId: nid }, ...filtered].slice(0, 12);
+    });
+  }, [activeView, activeTab, activePane, activeMission]);
+
   const closeAllOverlays = useCallback(() => {
     setRailOverlayOpen(false);
     setShowWizard(false);
@@ -408,6 +497,7 @@ export const App: React.FC<AppProps> = ({
     setShowInbox(false);
     setShowReconcileModal(false);
     setShowCommandPalette(false);
+    setRecentSwitcher(null);
     setCurrentTip(null);
     setSpawnParentId(undefined);
     setEditTargetNodeId(null);
@@ -808,14 +898,40 @@ export const App: React.FC<AppProps> = ({
     };
   }, [daemonState, connectToDaemon, pushToast]);
 
-  // Quietly check cached update status to light up Settings badge (notify-only)
+  // Quietly probe cached update status to drive Settings badge and lightweight corner notice
+  const refreshCachedUpdateStatus = useCallback(async (allowAutoCheck: boolean) => {
+    try {
+      const [muhoUpd, hcUpd, harnessUpd] = await Promise.all([
+        daemonApi.getMuhoUpdateStatus().catch(() => null),
+        daemonApi.checkHcUpdates(false).catch(() => null),
+        daemonApi.checkHarnessUpdates(false).catch(() => null),
+      ]);
+      if (muhoUpd) setMuhoUpdateStatus(muhoUpd);
+      if (hcUpd) setHcUpdateCheck(hcUpd);
+      if (harnessUpd) setHarnessUpdateCheck(harnessUpd);
+      if (
+        allowAutoCheck &&
+        muhoUpd?.config?.autoCheck &&
+        muhoUpd.phase === 'idle' &&
+        !muhoUpd.updateAvailable
+      ) {
+        const checked = await daemonApi.checkMuhoUpdate(false).catch(() => null);
+        if (checked) setMuhoUpdateStatus(checked);
+      }
+    } catch {
+      // Ignore background probe failures
+    }
+  }, []);
+
   useEffect(() => {
     if (!daemonConnected) {
-      setHasSystemUpdate(false);
+      setMuhoUpdateStatus(null);
+      setHcUpdateCheck(null);
+      setHarnessUpdateCheck(null);
       return;
     }
     let cancelled = false;
-    const probe = async () => {
+    void (async () => {
       try {
         const [muhoUpd, hcUpd, harnessUpd] = await Promise.all([
           daemonApi.getMuhoUpdateStatus().catch(() => null),
@@ -823,24 +939,122 @@ export const App: React.FC<AppProps> = ({
           daemonApi.checkHarnessUpdates(false).catch(() => null),
         ]);
         if (cancelled) return;
-        const muhoHas = Boolean(
-          muhoUpd &&
-            (muhoUpd.updateAvailable || muhoUpd.phase === 'ready_to_restart'),
-        );
-        const hcHas = Boolean(hcUpd && hcUpd.updateAvailable);
-        const harnessHas = Boolean(
-          harnessUpd && (harnessUpd.updateAvailableCount > 0 || harnessUpd.staleNodeCount > 0),
-        );
-        setHasSystemUpdate(muhoHas || hcHas || harnessHas);
+        if (muhoUpd) setMuhoUpdateStatus(muhoUpd);
+        if (hcUpd) setHcUpdateCheck(hcUpd);
+        if (harnessUpd) setHarnessUpdateCheck(harnessUpd);
+        if (
+          muhoUpd?.config?.autoCheck &&
+          muhoUpd.phase === 'idle' &&
+          !muhoUpd.updateAvailable
+        ) {
+          const checked = await daemonApi.checkMuhoUpdate(false).catch(() => null);
+          if (!cancelled && checked) setMuhoUpdateStatus(checked);
+        }
       } catch {
         // Ignore background probe failures
       }
-    };
-    void probe();
+    })();
     return () => {
       cancelled = true;
     };
   }, [daemonConnected]);
+
+  const prevActiveViewForUpdatesRef = useRef(activeView);
+  useEffect(() => {
+    const prev = prevActiveViewForUpdatesRef.current;
+    prevActiveViewForUpdatesRef.current = activeView;
+    if (daemonConnected && prev === 'settings' && activeView !== 'settings') {
+      void refreshCachedUpdateStatus(false);
+    }
+  }, [activeView, daemonConnected, refreshCachedUpdateStatus]);
+
+  const handleDismissUpdateNotice = useCallback((key: string) => {
+    setDismissedUpdateKeys((prev) => {
+      if (prev.has(key)) return prev;
+      const next = new Set(prev);
+      next.add(key);
+      try {
+        window.sessionStorage.setItem(
+          DISMISSED_UPDATE_NOTICE_SESSION_KEY,
+          JSON.stringify(Array.from(next)),
+        );
+      } catch {
+        // Ignore storage errors in private browsing
+      }
+      return next;
+    });
+  }, []);
+
+  const handleIgnoreComponentUpdates = useCallback((fingerprint: string) => {
+    setIgnoredComponentUpdate(fingerprint);
+    try {
+      window.localStorage.setItem(IGNORED_COMPONENT_UPDATE_STORAGE_KEY, fingerprint);
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  const handleStartMuhoUpdateFromNotice = useCallback(
+    async (version: string) => {
+      if (!daemonConnected || startingMuhoUpdate) return;
+      setStartingMuhoUpdate(true);
+      try {
+        const next = await daemonApi.applyMuhoUpdate(version);
+        setMuhoUpdateStatus(next);
+      } catch (err) {
+        pushToast({
+          tone: 'warning',
+          title: tr('启动 Muho 更新失败'),
+          description: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        setStartingMuhoUpdate(false);
+      }
+    },
+    [daemonConnected, startingMuhoUpdate, pushToast],
+  );
+
+  const handleSkipMuhoVersionFromNotice = useCallback(
+    async (version: string) => {
+      if (!daemonConnected) return;
+      handleDismissUpdateNotice(`muho:${version}`);
+      try {
+        const next = await daemonApi.updateMuhoUpdateConfig({ skippedVersion: version });
+        setMuhoUpdateStatus(next);
+        pushToast({
+          tone: 'info',
+          title: tr('已跳过 Muho v{0}', version),
+          description: tr('后续发现更新版本时将再次提醒'),
+        });
+      } catch {
+        // Already dismissed for current session
+      }
+    },
+    [daemonConnected, handleDismissUpdateNotice, pushToast],
+  );
+
+  const activeUpdateNotice = useMemo(() => {
+    if (!daemonConnected) return null;
+    if (activeView === 'settings' && settingsSection === 'system') return null;
+    if (onboardingPhase !== 'idle') return null;
+    return resolveUpdateNotice({
+      muhoUpdate: muhoUpdateStatus,
+      hcUpdate: hcUpdateCheck,
+      harnessUpdate: harnessUpdateCheck,
+      dismissedKeys: dismissedUpdateKeys,
+      ignoredComponentFingerprint: ignoredComponentUpdate,
+    });
+  }, [
+    daemonConnected,
+    activeView,
+    settingsSection,
+    onboardingPhase,
+    muhoUpdateStatus,
+    hcUpdateCheck,
+    harnessUpdateCheck,
+    dismissedUpdateKeys,
+    ignoredComponentUpdate,
+  ]);
 
   // Keep non-active Missions' node statuses & inbox counts live in LeftRail (both expanded & collapsed)
   useEffect(() => {
@@ -1083,6 +1297,33 @@ export const App: React.FC<AppProps> = ({
   const [desktopBridge, setDesktopBridge] = useState<DesktopBridgeInfo | null>(() =>
     getCachedDesktopBridge(),
   );
+  const handleRelaunchAfterUpdateFromNotice = useCallback(async () => {
+    const isRemote = desktopBridge ? Boolean(desktopBridge.isRemoteServer) : isRemoteServerContext();
+    if (muhoUpdateStatus?.runtimeMode === 'desktop_sidecar' && !isRemote) {
+      const tauriInvoke = (
+        window as Window & {
+          __TAURI_INTERNALS__?: {
+            invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+          };
+        }
+      ).__TAURI_INTERNALS__?.invoke;
+      if (tauriInvoke) {
+        try {
+          await tauriInvoke('relaunch_desktop_app');
+          return;
+        } catch (err) {
+          pushToast({
+            tone: 'warning',
+            title: tr('重启桌面端失败'),
+            description: err instanceof Error ? err.message : String(err),
+          });
+          return;
+        }
+      }
+    }
+    await handleRestartDaemon();
+    await refreshCachedUpdateStatus(false);
+  }, [desktopBridge, muhoUpdateStatus?.runtimeMode, handleRestartDaemon, refreshCachedUpdateStatus, pushToast]);
   const [bridgeResolved, setBridgeResolved] = useState<boolean>(
     () => !isTauriDesktop() || getCachedDesktopBridge() !== null,
   );
@@ -1168,6 +1409,7 @@ export const App: React.FC<AppProps> = ({
         try {
           const parsed = JSON.parse(String(ev.data)) as {
             type?: string;
+            status?: unknown;
             notification?: {
               id?: string;
               type?: string;
@@ -1210,13 +1452,29 @@ export const App: React.FC<AppProps> = ({
               .listGlobalAttention()
               .then((items) => setLiveGlobalAttention(items))
               .catch(() => {});
+          } else if (
+            parsed.type === 'system.update_progress' &&
+            parsed.status &&
+            typeof parsed.status === 'object'
+          ) {
+            setMuhoUpdateStatus(parsed.status as MuhoUpdateStatus);
+          } else if (
+            parsed.type === 'system.hc_update_status' &&
+            parsed.status &&
+            typeof parsed.status === 'object'
+          ) {
+            setHcUpdateCheck(parsed.status as HcUpdateCheckResult);
+          } else if (
+            parsed.type === 'system.harness_update_status' &&
+            parsed.status &&
+            typeof parsed.status === 'object'
+          ) {
+            setHarnessUpdateCheck(parsed.status as HarnessUpdateCheckResult);
           } else if (parsed.type === 'system.harnesses_updated') {
             void daemonApi
               .checkHarnessUpdates(false)
               .then((res) => {
-                if (res.updateAvailableCount > 0 || res.staleNodeCount > 0) {
-                  setHasSystemUpdate(true);
-                }
+                setHarnessUpdateCheck(res);
               })
               .catch(() => {});
           }
@@ -1324,8 +1582,35 @@ export const App: React.FC<AppProps> = ({
       ) {
         e.preventDefault();
         setRailOverlayOpen(false);
+        setRecentSwitcher(null);
         setShowCommandPalette((v) => !v);
         return;
+      }
+
+      // MRU Recent Node Switcher: Option/Alt+` (all platforms) or Ctrl+Tab (when delivered)
+      const isAltBackquote =
+        e.altKey && !e.metaKey && !e.ctrlKey && (e.code === 'Backquote' || e.key === '`');
+      const isCtrlTab = e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab';
+      if ((isAltBackquote || isCtrlTab) && !recentSwitcher) {
+        const list = resolveRecentNodes(
+          missionsRef.current,
+          recentNodes,
+          activeMission?.id ?? '',
+          activePane !== 'topology' ? activePane : null,
+          10,
+        );
+        if (list.length > 0) {
+          e.preventDefault();
+          setRailOverlayOpen(false);
+          setShowCommandPalette(false);
+          const initialIndex =
+            list.length > 1 ? (e.shiftKey ? list.length - 1 : 1) : 0;
+          setRecentSwitcher({
+            holdModifier: isCtrlTab ? 'ctrl' : 'alt',
+            index: initialIndex,
+          });
+          return;
+        }
       }
 
       if (
@@ -1568,6 +1853,7 @@ export const App: React.FC<AppProps> = ({
         showInbox ||
         showReconcileModal ||
         showCommandPalette ||
+        recentSwitcher !== null ||
         spawnParentId !== undefined ||
         mirrorNodeId !== null;
 
@@ -1599,6 +1885,10 @@ export const App: React.FC<AppProps> = ({
     showInbox,
     showReconcileModal,
     showCommandPalette,
+    recentSwitcher,
+    recentNodes,
+    activeMission,
+    activePane,
     currentTip,
     spawnParentId,
     mirrorNodeId,
@@ -5700,6 +5990,24 @@ export const App: React.FC<AppProps> = ({
           width={railWidth}
           collapsed={hidePanel}
           theme={theme}
+          navMode={railNavMode}
+          onChangeNavMode={setRailNavMode}
+          onOpenRecentSwitcher={() => {
+            setRailOverlayOpen(false);
+            setShowCommandPalette(false);
+            const list = resolveRecentNodes(
+              displayMissions,
+              recentNodes,
+              displayActiveMission?.id ?? '',
+              displayActivePane !== 'topology' ? displayActivePane : null,
+              10,
+            );
+            setRecentSwitcher({
+              holdModifier: null,
+              index: list.length > 1 ? 1 : 0,
+            });
+          }}
+          recentNodeCount={recentNodes.length}
           onChangeTheme={setTheme}
           onChangeTab={(tab) => {
             closeAllOverlays();
@@ -6294,6 +6602,25 @@ export const App: React.FC<AppProps> = ({
         />
       )}
 
+      {recentSwitcher && (
+        <RecentNodeSwitcher
+          missions={displayMissions}
+          recentNodes={recentNodes}
+          activeMissionId={displayActiveMission?.id ?? ''}
+          activeNodeId={displayActivePane !== 'topology' ? displayActivePane : null}
+          holdModifier={recentSwitcher.holdModifier}
+          selectedIndex={recentSwitcher.index}
+          onChangeSelectedIndex={(index) =>
+            setRecentSwitcher((prev) => (prev ? { ...prev, index } : null))
+          }
+          onSelect={(nodeId, missionId) => {
+            setRailOverlayOpen(false);
+            handleJumpToNode(nodeId, missionId);
+          }}
+          onClose={() => setRecentSwitcher(null)}
+        />
+      )}
+
       {showCommandPalette && (
         <CommandPaletteModal
           onOpenTips={openTips}
@@ -6526,8 +6853,8 @@ export const App: React.FC<AppProps> = ({
         />
       )}
 
-      {/* Toast Notifications */}
-      <div className="fixed bottom-10 right-4 z-[60] flex flex-col gap-2 max-w-sm pointer-events-none">
+      {/* Toast Notifications & Lightweight Corner Update Notice */}
+      <div className="fixed bottom-10 right-4 z-[60] flex flex-col items-end gap-2 max-w-sm pointer-events-none">
         {toasts.map((toast) => (
           <div
             key={toast.id}
@@ -6565,6 +6892,22 @@ export const App: React.FC<AppProps> = ({
             </button>
           </div>
         ))}
+        {activeUpdateNotice && (
+          <UpdateNoticeCard
+            notice={activeUpdateNotice}
+            isRemoteServer={
+              desktopBridge ? Boolean(desktopBridge.isRemoteServer) : isRemoteServerContext()
+            }
+            startingUpdate={startingMuhoUpdate}
+            restarting={restartingDaemon}
+            onStartMuhoUpdate={(version) => void handleStartMuhoUpdateFromNotice(version)}
+            onRestartToApply={() => void handleRelaunchAfterUpdateFromNotice()}
+            onOpenUpdates={() => openSettings('system')}
+            onSkipMuhoVersion={(version) => void handleSkipMuhoVersionFromNotice(version)}
+            onIgnoreComponents={handleIgnoreComponentUpdates}
+            onDismiss={handleDismissUpdateNotice}
+          />
+        )}
       </div>
     </div>
   );

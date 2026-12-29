@@ -10,6 +10,7 @@ interface MissionNavigationProps {
   missions: Mission[];
   mission: Mission;
   activeTab?: ConsoleTab;
+  compact?: boolean;
   onChangeTab: (tab: ConsoleTab) => void;
   onSelectMission: (missionId: string) => void;
   onSelectOverview: () => void;
@@ -21,6 +22,7 @@ export function MissionNavigation({
   missions,
   mission,
   activeTab,
+  compact = false,
   onChangeTab,
   onSelectMission,
   onSelectOverview,
@@ -38,7 +40,7 @@ export function MissionNavigation({
   };
 
   return (
-    <div className="mission-navigation">
+    <div className={`mission-navigation ${compact ? 'mission-navigation-compact' : ''}`}>
       <div className="mission-picker" ref={container}>
         <button
           type="button"

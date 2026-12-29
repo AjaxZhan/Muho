@@ -1,6 +1,6 @@
 import { MissionMonogram } from './MissionMonogram';
 import { tr, getLocale } from '../i18n';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Layers,
   Compass,
@@ -25,6 +25,13 @@ import {
   ArrowUpCircle,
   Columns2,
   GripVertical,
+  Pin,
+  PinOff,
+  Zap,
+  ListFilter,
+  History,
+  X,
+  ArrowUpRight,
 } from 'lucide-react';
 import {
   ConsoleTab,
@@ -45,7 +52,32 @@ import { useNodeReorder } from './useNodeReorder';
 import { MissionNavigation } from './MissionNavigation';
 import { ThemePicker } from './ThemePicker';
 import { LanguagePicker } from './LanguagePicker';
+import { isMacPlatform } from '../utils/terminalLinks';
 import type { DesktopBridgeInfo } from '../utils/desktopBridge';
+
+export type RailNavMode = 'classic' | 'smart';
+
+const PINNED_NODES_STORAGE_KEY = 'muho_pinned_nodes_v1';
+const COLD_NODE_AGE_MS = 24 * 60 * 60 * 1000;
+const COLD_FOLD_MIN_MISSION_NODES = 7;
+const COLD_FOLD_MIN_HIDDEN = 2;
+
+function nodeKey(missionId: string, nodeId: string): string {
+  return `${missionId}:${nodeId}`;
+}
+
+function isUrgentOrActiveNode(node: MuhoNode): boolean {
+  return (
+    node.status === 'blocked' ||
+    node.status === 'need_human' ||
+    Boolean(node.hasPendingRequest) ||
+    node.status === 'working'
+  );
+}
+
+function isAttentionNode(node: MuhoNode): boolean {
+  return node.status === 'blocked' || node.status === 'need_human' || Boolean(node.hasPendingRequest);
+}
 
 function gitSyncTitle(git: NodeGitSyncStatus) {
   const counts = [
@@ -76,6 +108,10 @@ interface LeftRailProps {
   width?: number;
   collapsed: boolean;
   theme?: ThemeId;
+  navMode?: RailNavMode;
+  onChangeNavMode?: (mode: RailNavMode) => void;
+  onOpenRecentSwitcher?: () => void;
+  recentNodeCount?: number;
   onChangeTheme?: (theme: ThemeId) => void;
   onChangeTab?: (tab: ConsoleTab) => void;
   onToggleCollapse: () => void;
@@ -340,6 +376,10 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   width = 264,
   collapsed,
   theme,
+  navMode,
+  onChangeNavMode,
+  onOpenRecentSwitcher,
+  recentNodeCount = 0,
   onChangeTheme,
   onChangeTab,
   onToggleCollapse,
@@ -376,6 +416,153 @@ export const LeftRail: React.FC<LeftRailProps> = ({
 }) => {
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [expandedGroupKeys, setExpandedGroupKeys] = useState<Set<string>>(() => new Set());
+  const [internalNavMode, setInternalNavMode] = useState<RailNavMode>(navMode ?? 'classic');
+  const effectiveNavMode: RailNavMode = navMode ?? internalNavMode;
+  const isSmart = effectiveNavMode === 'smart';
+  const setNavMode = (mode: RailNavMode) => {
+    if (onChangeNavMode) onChangeNavMode(mode);
+    else setInternalNavMode(mode);
+  };
+
+  const [pinnedNodeKeys, setPinnedNodeKeys] = useState<string[]>(() => {
+    try {
+      const raw = window.localStorage.getItem(PINNED_NODES_STORAGE_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          return parsed.filter((x): x is string => typeof x === 'string');
+        }
+      }
+    } catch {
+      // Ignore storage read errors
+    }
+    return [];
+  });
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(PINNED_NODES_STORAGE_KEY, JSON.stringify(pinnedNodeKeys));
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [pinnedNodeKeys]);
+
+  const pinnedSet = useMemo(() => new Set(pinnedNodeKeys), [pinnedNodeKeys]);
+  const togglePinNode = (missionId: string, nodeId: string) => {
+    const key = nodeKey(missionId, nodeId);
+    setPinnedNodeKeys((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [key, ...prev],
+    );
+  };
+
+  const [onlyActiveFilter, setOnlyActiveFilter] = useState(false);
+  const [inlineFilterOpen, setInlineFilterOpen] = useState(false);
+  const [inlineFilterQuery, setInlineFilterQuery] = useState('');
+  const inlineFilterInputRef = useRef<HTMLInputElement>(null);
+  const [expandedColdMissions, setExpandedColdMissions] = useState<Set<string>>(() => new Set());
+
+  const toggleColdExpanded = (missionId: string) => {
+    setExpandedColdMissions((prev) => {
+      const next = new Set(prev);
+      if (next.has(missionId)) next.delete(missionId);
+      else next.add(missionId);
+      return next;
+    });
+  };
+
+  // Smart-mode accordion state: keeps active mission focused without mutating classic expanded list
+  const [smartExpandedMissionIds, setSmartExpandedMissionIds] = useState<string[]>(() =>
+    activeMissionId ? [activeMissionId] : [],
+  );
+
+  useEffect(() => {
+    if (!isSmart || !activeMissionId) return;
+    setSmartExpandedMissionIds([activeMissionId]);
+    setFlyoutMission(null);
+  }, [isSmart, activeMissionId]);
+
+  // Hover Flyout for collapsed Missions in Smart Mode
+  const railRef = useRef<HTMLElement>(null);
+  const [flyoutMission, setFlyoutMission] = useState<{
+    missionId: string;
+    top: number;
+    left: number;
+  } | null>(null);
+  const [flyoutQuery, setFlyoutQuery] = useState('');
+  const flyoutOpenTimerRef = useRef<number | null>(null);
+  const flyoutCloseTimerRef = useRef<number | null>(null);
+
+  const clearFlyoutTimers = () => {
+    if (flyoutOpenTimerRef.current !== null) {
+      window.clearTimeout(flyoutOpenTimerRef.current);
+      flyoutOpenTimerRef.current = null;
+    }
+    if (flyoutCloseTimerRef.current !== null) {
+      window.clearTimeout(flyoutCloseTimerRef.current);
+      flyoutCloseTimerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    return () => clearFlyoutTimers();
+  }, []);
+
+  useEffect(() => {
+    if (!isSmart) {
+      clearFlyoutTimers();
+      setFlyoutMission(null);
+    }
+  }, [isSmart]);
+
+  useEffect(() => {
+    if (!flyoutMission) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        clearFlyoutTimers();
+        setFlyoutMission(null);
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [flyoutMission]);
+
+  const scheduleOpenFlyout = (missionId: string, anchorEl: HTMLElement) => {
+    if (!isSmart) return;
+    clearFlyoutTimers();
+    const rowRect = anchorEl.getBoundingClientRect();
+    const railRect = railRef.current?.getBoundingClientRect();
+    const left = (railRect ? railRect.right : rowRect.right) + 8;
+    const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const estimatedMaxH = Math.min(420, Math.max(220, viewportH - 32));
+    const top = Math.max(12, Math.min(rowRect.top - 6, viewportH - estimatedMaxH - 12));
+    flyoutOpenTimerRef.current = window.setTimeout(() => {
+      flyoutOpenTimerRef.current = null;
+      setFlyoutQuery('');
+      setFlyoutMission({ missionId, top, left });
+    }, 130);
+  };
+
+  const scheduleCloseFlyout = () => {
+    if (flyoutOpenTimerRef.current !== null) {
+      window.clearTimeout(flyoutOpenTimerRef.current);
+      flyoutOpenTimerRef.current = null;
+    }
+    if (flyoutCloseTimerRef.current !== null) {
+      window.clearTimeout(flyoutCloseTimerRef.current);
+    }
+    flyoutCloseTimerRef.current = window.setTimeout(() => {
+      flyoutCloseTimerRef.current = null;
+      setFlyoutMission(null);
+    }, 190);
+  };
+
+  const cancelCloseFlyout = () => {
+    if (flyoutCloseTimerRef.current !== null) {
+      window.clearTimeout(flyoutCloseTimerRef.current);
+      flyoutCloseTimerRef.current = null;
+    }
+  };
+
   const reorder = useNodeReorder(onReorderNodes);
 
   const toggleGroupExpanded = (groupKey: string) => {
@@ -418,9 +605,22 @@ export const LeftRail: React.FC<LeftRailProps> = ({
     }
   }, [expandedMissionIds]);
 
-  const expandedSet = new Set(expandedMissionIds);
+  const expandedSet = useMemo(
+    () => new Set(isSmart ? smartExpandedMissionIds : expandedMissionIds),
+    [isSmart, smartExpandedMissionIds, expandedMissionIds],
+  );
 
   const toggleMissionExpanded = (missionId: string) => {
+    if (isSmart) {
+      clearFlyoutTimers();
+      setFlyoutMission((prev) => (prev?.missionId === missionId ? null : prev));
+      setSmartExpandedMissionIds((prev) =>
+        prev.includes(missionId)
+          ? prev.filter((id) => id !== missionId)
+          : [...prev, missionId],
+      );
+      return;
+    }
     setExpandedMissionIds((prev) =>
       prev.includes(missionId)
         ? prev.filter((id) => id !== missionId)
@@ -432,12 +632,57 @@ export const LeftRail: React.FC<LeftRailProps> = ({
     missions.length > 0 && missions.every((m) => expandedSet.has(m.id));
 
   const toggleExpandAllMissions = () => {
+    if (isSmart) {
+      if (allExpanded) setSmartExpandedMissionIds(activeMissionId ? [activeMissionId] : []);
+      else setSmartExpandedMissionIds(missions.map((m) => m.id));
+      return;
+    }
     if (allExpanded) {
       setExpandedMissionIds([]);
     } else {
       setExpandedMissionIds(missions.map((m) => m.id));
     }
   };
+
+  // Focus Dock data for Smart Mode: live/attention nodes across all Missions + user-pinned favorites
+  const liveFocusItems = useMemo(() => {
+    if (!isSmart) return [];
+    const attention: Array<{ mission: Mission; node: MuhoNode }> = [];
+    const working: Array<{ mission: Mission; node: MuhoNode }> = [];
+    for (const m of missions) {
+      for (const n of m.nodes) {
+        if (isAttentionNode(n)) attention.push({ mission: m, node: n });
+        else if (n.status === 'working') working.push({ mission: m, node: n });
+      }
+    }
+    return [...attention, ...working];
+  }, [isSmart, missions]);
+
+  const pinnedFocusItems = useMemo(() => {
+    if (!isSmart || pinnedNodeKeys.length === 0) return [];
+    const lookup = new Map<string, { mission: Mission; node: MuhoNode }>();
+    for (const m of missions) {
+      for (const n of m.nodes) {
+        lookup.set(nodeKey(m.id, n.id), { mission: m, node: n });
+      }
+    }
+    const items: Array<{ mission: Mission; node: MuhoNode }> = [];
+    for (const key of pinnedNodeKeys) {
+      const found = lookup.get(key);
+      if (found) items.push(found);
+    }
+    return items;
+  }, [isSmart, missions, pinnedNodeKeys]);
+
+  const normalizedFilter = isSmart ? inlineFilterQuery.trim().toLowerCase() : '';
+  const recentShortcutLabel = isMacPlatform() ? '⌥`' : 'Alt+`';
+
+  const hoveredFlyoutMissionObj = useMemo(() => {
+    if (!isSmart || !flyoutMission) return null;
+    const found = missions.find((m) => m.id === flyoutMission.missionId);
+    if (!found || expandedSet.has(found.id) || found.id === forceExpandedMissionId) return null;
+    return found;
+  }, [isSmart, flyoutMission, missions, expandedSet, forceExpandedMissionId]);
 
   const frost = isFrostTheme(theme);
   const mission = missions.find(item => item.id === activeMissionId);
@@ -588,8 +833,10 @@ export const LeftRail: React.FC<LeftRailProps> = ({
 
   return (
     <aside
+      ref={railRef}
       style={{ width }}
-      className={`muho-panel flex h-full shrink-0 flex-col border-r border-hairline bg-rail select-none ${frost ? 'frost-navigation' : ''}`}
+      data-rail-mode={effectiveNavMode}
+      className={`muho-panel flex h-full shrink-0 flex-col border-r border-hairline bg-rail select-none ${frost ? 'frost-navigation' : ''} ${isSmart ? 'smart-rail' : ''}`}
     >
       <div
         data-tauri-drag-region
@@ -625,20 +872,35 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         onNotify={onNotify}
       />
 
-      {/* Generous Search Bar */}
-      <div className="px-3 pb-3">
+      {/* Generous Search Bar (+ Quick Recent MRU trigger in Smart Mode) */}
+      <div className="flex items-center gap-1.5 px-3 pb-3">
         <button
           type="button"
           data-rail-search
           onClick={onOpenCommandPalette}
-          className="flex h-9 w-full items-center justify-between rounded-lg bg-elevated/90 px-3 text-[13.5px] text-muted hover:bg-elevated hover:text-secondary transition-colors cursor-pointer"
+          className="flex h-9 min-w-0 flex-1 items-center justify-between rounded-lg bg-elevated/90 px-3 text-[13.5px] text-muted hover:bg-elevated hover:text-secondary transition-colors cursor-pointer"
         >
-          <span className="inline-flex items-center gap-2">
-            <Search className="h-4 w-4" />
-            <span>{tr('搜索…')}</span>
+          <span className="inline-flex min-w-0 items-center gap-2">
+            <Search className="h-4 w-4 shrink-0" />
+            <span className="truncate">{tr('搜索…')}</span>
           </span>
-          <span className="font-mono-code text-[11.5px] text-muted">⌘K</span>
+          <span className="shrink-0 font-mono-code text-[11.5px] text-muted">⌘K</span>
         </button>
+        {isSmart && onOpenRecentSwitcher && (
+          <button
+            type="button"
+            data-rail-recent
+            onClick={onOpenRecentSwitcher}
+            title={tr('最近节点快速切换 ({0})', recentShortcutLabel)}
+            aria-label={tr('最近访问')}
+            className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-elevated/90 text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+          >
+            <History className="h-4 w-4" />
+            {recentNodeCount > 1 && (
+              <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-sky-500/80" />
+            )}
+          </button>
+        )}
       </div>
 
       <div className={frost ? 'frost-shortcuts' : 'px-2.5 pb-2 space-y-0.5'}>
@@ -714,6 +976,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           missions={missions}
           mission={mission}
           activeTab={activeView === 'console' ? activeTab : undefined}
+          compact={isSmart}
           onChangeTab={onChangeTab}
           onSelectMission={onSelectMission}
           onSelectOverview={onSelectOverview}
@@ -730,25 +993,246 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         aria-hidden="true"
         className="pointer-events-none fixed top-0 left-0 z-50 max-w-52 truncate rounded-lg border border-strong bg-surface px-3 py-1.5 text-[13px] font-medium text-primary shadow-lg"
       />
+      {/* Sticky Smart Focus Dock (Live/Attention Pulse + Pinned Favorites) */}
+      {isSmart && (liveFocusItems.length > 0 || pinnedFocusItems.length > 0) && (
+        <div
+          data-smart-focus-dock
+          className="smart-focus-dock shrink-0 space-y-2 border-b border-hairline px-2.5 pb-2 pt-1"
+        >
+          {liveFocusItems.length > 0 && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between px-1 text-[10.5px] font-medium text-muted">
+                <span className="inline-flex items-center gap-1">
+                  <Zap className="h-3 w-3 text-amber-500" />
+                  <span>{tr('活跃与受阻')}</span>
+                </span>
+                <span className="font-mono-code text-[10px] tabular-nums">{liveFocusItems.length}</span>
+              </div>
+              <div className="flex flex-wrap gap-1">
+                {liveFocusItems.slice(0, 6).map(({ mission: m, node: n }) => {
+                  const isCurrent =
+                    activeView === 'console' &&
+                    activeMissionId === m.id &&
+                    activeTab === 'topology' &&
+                    activePane === n.id;
+                  const displayName = nodeDisplayName(n);
+                  const isOtherMission = m.id !== activeMissionId;
+                  const attention = isAttentionNode(n);
+                  return (
+                    <button
+                      key={nodeKey(m.id, n.id)}
+                      type="button"
+                      data-focus-node-id={n.id}
+                      onClick={(event) => {
+                        if (event.altKey && onOpenNodeInSplit) {
+                          event.preventDefault();
+                          onOpenNodeInSplit(n.id, m.id);
+                          return;
+                        }
+                        onSelectNode(n.id, m.id);
+                      }}
+                      title={`${m.name?.trim() || m.id} / ${displayName} (${n.status})`}
+                      className={`smart-focus-pill inline-flex max-w-full items-center gap-1.5 rounded-lg border px-2 py-1 text-[11.5px] transition-colors cursor-pointer ${
+                        isCurrent
+                          ? 'border-[var(--accent-border)] bg-accent-soft text-primary font-medium'
+                          : attention
+                            ? 'border-orange-500/25 bg-orange-500/10 text-primary hover:bg-orange-500/16'
+                            : 'border-hairline bg-elevated/60 text-secondary hover:bg-elevated hover:text-primary'
+                      }`}
+                    >
+                      {n.status === 'working' ? (
+                        <WorkingSpinner size="xs" />
+                      ) : (
+                        <StatusDot status={n.status} size="sm" />
+                      )}
+                      <span className="max-w-[104px] truncate">{displayName}</span>
+                      {isOtherMission && (
+                        <span className="shrink-0 rounded bg-surface/80 px-1 font-mono-code text-[9.5px] text-muted">
+                          {missionInitials(m.name?.trim() || m.id, m.id)}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+                {liveFocusItems.length > 6 && (
+                  <button
+                    type="button"
+                    onClick={() => setOnlyActiveFilter(true)}
+                    className="inline-flex items-center rounded-lg border border-hairline bg-elevated/50 px-1.5 py-1 font-mono-code text-[10.5px] text-muted hover:bg-elevated hover:text-primary cursor-pointer"
+                  >
+                    +{liveFocusItems.length - 6}
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {pinnedFocusItems.length > 0 && (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between px-1 text-[10.5px] font-medium text-muted">
+                <span className="inline-flex items-center gap-1">
+                  <Pin className="h-3 w-3 text-accent/80" />
+                  <span>{tr('置顶')}</span>
+                </span>
+                <span className="font-mono-code text-[10px] tabular-nums">{pinnedFocusItems.length}</span>
+              </div>
+              <div className="grid grid-cols-2 gap-1">
+                {pinnedFocusItems.map(({ mission: m, node: n }) => {
+                  const isCurrent =
+                    activeView === 'console' &&
+                    activeMissionId === m.id &&
+                    activeTab === 'topology' &&
+                    activePane === n.id;
+                  const displayName = nodeDisplayName(n);
+                  return (
+                    <div
+                      key={nodeKey(m.id, n.id)}
+                      data-focus-node-id={n.id}
+                      role="button"
+                      tabIndex={0}
+                      onClick={(event) => {
+                        if (event.altKey && onOpenNodeInSplit) {
+                          event.preventDefault();
+                          onOpenNodeInSplit(n.id, m.id);
+                          return;
+                        }
+                        onSelectNode(n.id, m.id);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onSelectNode(n.id, m.id);
+                        }
+                      }}
+                      title={`${m.name?.trim() || m.id} / ${displayName}`}
+                      className={`smart-pin-tile group flex min-w-0 items-center justify-between gap-1 rounded-lg border px-2 py-1 text-left transition-colors cursor-pointer ${
+                        isCurrent
+                          ? 'border-[var(--accent-border)] bg-accent-soft text-primary font-medium'
+                          : 'border-hairline bg-elevated/55 text-secondary hover:bg-elevated hover:text-primary'
+                      }`}
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <StatusDot status={n.status} size="sm" />
+                        <NodeAppIcon node={n} />
+                        <span className="truncate text-[11.5px]">{displayName}</span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          togglePinNode(m.id, n.id);
+                        }}
+                        title={tr('取消置顶')}
+                        aria-label={tr('取消置顶')}
+                        className="hidden h-4 w-4 shrink-0 items-center justify-center rounded text-muted hover:bg-surface hover:text-primary group-hover:flex cursor-pointer"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Missions & Node Tree */}
       <div data-tour="mission-list" className="flex-1 overflow-y-auto px-2.5 py-1.5">
-        <div className="flex items-center justify-between px-2.5 pb-1.5">
+        <div className="flex items-center justify-between gap-1 px-2 pb-1.5">
           {frost ? (
             <button
               type="button"
               title={tr('Mission列表')}
               aria-current={activeView === 'overview' ? 'page' : undefined}
               onClick={onSelectOverview}
-              className="mission-list-link flex cursor-pointer items-center gap-1 text-[13px] font-medium"
+              className="mission-list-link flex min-w-0 cursor-pointer items-center gap-1 text-[13px] font-medium"
             >
-              Missions
-              <ChevronRight size={13} />
+              <span className="truncate">Missions</span>
+              <ChevronRight size={13} className="shrink-0" />
             </button>
           ) : (
-            <span className="text-[12.5px] font-medium text-muted">Missions</span>
+            <span className="truncate text-[12.5px] font-medium text-muted">Missions</span>
           )}
-          <div className="flex items-center gap-0.5">
-            {missions.length > 1 && (
+          <div className="flex shrink-0 items-center gap-0.5">
+            {/* Classic / Smart Mode Switcher */}
+            <div
+              role="group"
+              aria-label={tr('切换侧边栏交互模式（智能 / 经典）')}
+              className="rail-mode-switch inline-flex items-center rounded-md border border-hairline bg-elevated/60 p-0.5 text-[10.5px]"
+            >
+              <button
+                type="button"
+                aria-pressed={!isSmart}
+                onClick={() => setNavMode('classic')}
+                title={tr('经典模式：保留原始全展开节点树布局')}
+                className={`rounded px-1.5 py-0.5 leading-none transition-colors cursor-pointer ${
+                  !isSmart
+                    ? 'bg-surface text-primary font-medium shadow-2xs'
+                    : 'text-muted hover:text-primary'
+                }`}
+              >
+                {tr('经典')}
+              </button>
+              <button
+                type="button"
+                aria-pressed={isSmart}
+                onClick={() => setNavMode('smart')}
+                title={tr('智能模式：聚焦当前 Mission、悬停速览、置顶与活跃浮顶')}
+                className={`rounded px-1.5 py-0.5 leading-none transition-colors cursor-pointer ${
+                  isSmart
+                    ? 'bg-surface text-primary font-medium shadow-2xs'
+                    : 'text-muted hover:text-primary'
+                }`}
+              >
+                {tr('智能')}
+              </button>
+            </div>
+
+            {isSmart && (
+              <>
+                <button
+                  type="button"
+                  aria-pressed={onlyActiveFilter}
+                  onClick={() => setOnlyActiveFilter((v) => !v)}
+                  title={
+                    onlyActiveFilter
+                      ? tr('正在仅看活跃与受阻节点（点击显示全部）')
+                      : tr('仅看活跃与受阻')
+                  }
+                  className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer ${
+                    onlyActiveFilter
+                      ? 'bg-amber-500/18 text-amber-600 dark:text-amber-300'
+                      : 'text-muted hover:bg-elevated hover:text-primary'
+                  }`}
+                >
+                  <Zap className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={inlineFilterOpen || Boolean(normalizedFilter)}
+                  onClick={() => {
+                    setInlineFilterOpen((prev) => {
+                      const next = !prev;
+                      if (!next) setInlineFilterQuery('');
+                      else window.setTimeout(() => inlineFilterInputRef.current?.focus(), 0);
+                      return next;
+                    });
+                  }}
+                  title={tr('过滤当前列表')}
+                  className={`flex h-6 w-6 items-center justify-center rounded-md transition-colors cursor-pointer ${
+                    inlineFilterOpen || normalizedFilter
+                      ? 'bg-accent-soft text-accent'
+                      : 'text-muted hover:bg-elevated hover:text-primary'
+                  }`}
+                >
+                  <ListFilter className="h-3.5 w-3.5" />
+                </button>
+              </>
+            )}
+
+            {!isSmart && missions.length > 1 && (
               <button
                 type="button"
                 onClick={toggleExpandAllMissions}
@@ -769,6 +1253,36 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           </div>
         </div>
 
+        {/* Smart inline instant filter input */}
+        {isSmart && inlineFilterOpen && (
+          <div className="mb-1.5 flex items-center gap-1.5 rounded-lg border border-hairline bg-surface/80 px-2 py-1">
+            <Search className="h-3.5 w-3.5 shrink-0 text-muted" />
+            <input
+              ref={inlineFilterInputRef}
+              value={inlineFilterQuery}
+              onChange={(e) => setInlineFilterQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setInlineFilterQuery('');
+                  setInlineFilterOpen(false);
+                }
+              }}
+              placeholder={tr('筛选节点…')}
+              className="min-w-0 flex-1 bg-transparent text-[12px] text-primary placeholder:text-muted focus:outline-none"
+            />
+            {inlineFilterQuery && (
+              <button
+                type="button"
+                onClick={() => setInlineFilterQuery('')}
+                aria-label={tr('清除筛选')}
+                className="flex h-4 w-4 items-center justify-center rounded text-muted hover:text-primary cursor-pointer"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+        )}
+
         {missions.length === 0 ? (
           <button
             type="button"
@@ -782,10 +1296,13 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           <div className="space-y-1">
             {missions.map((mission) => {
               const isSelected = activeView === 'console' && activeMissionId === mission.id;
+              const isFiltering = isSmart && (onlyActiveFilter || Boolean(normalizedFilter));
               const isExpanded =
-                expandedSet.has(mission.id) || mission.id === forceExpandedMissionId;
+                isFiltering ||
+                expandedSet.has(mission.id) ||
+                mission.id === forceExpandedMissionId;
               const isOnboardingSample = mission.id === onboardingMissionId;
-              const treeEntries = isExpanded
+              const rawTreeEntries = isExpanded
                 ? buildTreeEntries(
                     mission.nodes,
                     expandedGroupKeys,
@@ -793,6 +1310,98 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                     mission.id,
                   )
                 : [];
+
+              // Smart Mode filtering & cold-node (>24h idle) folding
+              let treeEntries: TreeEntry[] = rawTreeEntries;
+              let foldedColdNodes: Array<Extract<TreeEntry, { kind: 'node' }>> = [];
+              const coldExpanded = expandedColdMissions.has(mission.id);
+
+              if (isSmart && isExpanded) {
+                if (onlyActiveFilter || normalizedFilter) {
+                  const missionLabelLower = (mission.name?.trim() || mission.id).toLowerCase();
+                  const missionMatchesQuery =
+                    Boolean(normalizedFilter) &&
+                    (missionLabelLower.includes(normalizedFilter) ||
+                      mission.id.toLowerCase().includes(normalizedFilter));
+
+                  treeEntries = rawTreeEntries.filter((entry) => {
+                    if (entry.kind !== 'node') return false;
+                    const n = entry.node;
+                    if (onlyActiveFilter) {
+                      const keepActive =
+                        isUrgentOrActiveNode(n) ||
+                        (isSelected && activeTab === 'topology' && activePane === n.id) ||
+                        splitNodeId === n.id ||
+                        Boolean(splitNodeIds?.has(n.id)) ||
+                        pinnedSet.has(nodeKey(mission.id, n.id));
+                      if (!keepActive) return false;
+                    }
+                    if (normalizedFilter && !missionMatchesQuery) {
+                      const dn = nodeDisplayName(n).toLowerCase();
+                      const hay = `${dn} ${n.id} ${n.hc.machine} ${n.agent?.role ?? ''} ${n.description}`.toLowerCase();
+                      if (!hay.includes(normalizedFilter)) return false;
+                    }
+                    return true;
+                  });
+                } else if (
+                  mission.nodes.length >= COLD_FOLD_MIN_MISSION_NODES &&
+                  !rawTreeEntries.some((e) => e.kind === 'ellipsis')
+                ) {
+                  // Identify parents so we never fold a parent that has visible children
+                  const parentIds = new Set<string>();
+                  for (const entry of rawTreeEntries) {
+                    if (entry.kind === 'node' && entry.normalizedParent) {
+                      parentIds.add(entry.normalizedParent);
+                    }
+                  }
+                  const hasAnyFreshNode = mission.nodes.some(
+                    (n) => typeof n.lastActiveAt === 'number' && nowMs - n.lastActiveAt < COLD_NODE_AGE_MS,
+                  );
+                  const coldCandidates: Array<Extract<TreeEntry, { kind: 'node' }>> = [];
+                  for (const entry of rawTreeEntries) {
+                    if (entry.kind !== 'node') continue;
+                    const n = entry.node;
+                    const isActiveOrSplit =
+                      (isSelected && activeTab === 'topology' && activePane === n.id) ||
+                      splitNodeId === n.id ||
+                      Boolean(splitNodeIds?.has(n.id));
+                    const isColdStatus = n.status === 'idle' || n.status === 'done';
+                    const isStaleTime =
+                      typeof n.lastActiveAt === 'number'
+                        ? nowMs - n.lastActiveAt >= COLD_NODE_AGE_MS
+                        : hasAnyFreshNode;
+                    if (
+                      isColdStatus &&
+                      isStaleTime &&
+                      !isActiveOrSplit &&
+                      !n.hasPendingRequest &&
+                      !pinnedSet.has(nodeKey(mission.id, n.id)) &&
+                      !parentIds.has(n.id)
+                    ) {
+                      coldCandidates.push(entry);
+                    }
+                  }
+                  if (coldCandidates.length >= COLD_FOLD_MIN_HIDDEN) {
+                    foldedColdNodes = coldCandidates;
+                    if (!coldExpanded) {
+                      const hiddenIds = new Set(coldCandidates.map((e) => e.node.id));
+                      treeEntries = rawTreeEntries.filter(
+                        (e) => e.kind !== 'node' || !hiddenIds.has(e.node.id),
+                      );
+                    }
+                  }
+                }
+              }
+
+              // When filtering in Smart Mode, hide Missions with 0 matching nodes (unless mission title matches text search)
+              if (isFiltering && treeEntries.length === 0) {
+                const missionMatchesText =
+                  Boolean(normalizedFilter) &&
+                  !onlyActiveFilter &&
+                  `${mission.name ?? ''} ${mission.id}`.toLowerCase().includes(normalizedFilter);
+                if (!missionMatchesText) return null;
+              }
+
               const summary = summarizeMissionStatuses(mission);
               const isRefreshingGit = gitSyncRefreshingMissionId === mission.id;
               const missionLastActive = formatCompactRelativeTime(mission.lastActiveAt, nowMs);
@@ -817,7 +1426,21 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                     tabIndex={0}
                     data-mission-row
                     aria-current={isSelected ? 'true' : undefined}
-                    onClick={() => onSelectMission(mission.id)}
+                    onClick={() => {
+                      clearFlyoutTimers();
+                      setFlyoutMission(null);
+                      onSelectMission(mission.id);
+                    }}
+                    onMouseEnter={(e) => {
+                      if (isSmart && !isExpanded && mission.nodes.length > 0) {
+                        scheduleOpenFlyout(mission.id, e.currentTarget);
+                      }
+                    }}
+                    onMouseLeave={() => {
+                      if (isSmart && !isExpanded) {
+                        scheduleCloseFlyout();
+                      }
+                    }}
                     onKeyDown={(e) => {
                       if (e.target !== e.currentTarget) return;
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -825,11 +1448,17 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                         onSelectMission(mission.id);
                       }
                     }}
-                    title={`${missionTitle} · ${statusTooltipParts.join(' · ')}`}
+                    title={`${missionTitle} · ${statusTooltipParts.join(' · ')}${
+                      isSmart && !isExpanded && mission.nodes.length > 0
+                        ? ` · ${tr('点击或悬停展开该 Mission 节点')}`
+                        : ''
+                    }`}
                     className={`group flex w-full items-center justify-between gap-1.5 rounded-lg px-1.5 py-1.5 text-left transition-colors cursor-pointer ${
                       isSelected
                         ? 'bg-elevated text-primary font-medium'
-                        : 'text-secondary hover:bg-elevated/60 hover:text-primary'
+                        : flyoutMission?.missionId === mission.id
+                          ? 'bg-elevated/80 text-primary'
+                          : 'text-secondary hover:bg-elevated/60 hover:text-primary'
                     }`}
                   >
                     <span className="flex items-center gap-1.5 min-w-0">
@@ -1093,9 +1722,11 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                               node.installedHarnessVersion,
                           );
                           const hasHoverActions = Boolean(
-                            (isSelected && (onEditNode || onArchiveNode || onDeleteNode)) ||
+                            isSmart ||
+                              (isSelected && (onEditNode || onArchiveNode || onDeleteNode)) ||
                               onOpenNodeInSplit,
                           );
+                          const isPinned = isSmart && pinnedSet.has(nodeKey(mission.id, node.id));
                           const appHint = node.runningApp || node.agent?.client || 'terminal';
                           const nodeLastActive = formatCompactRelativeTime(node.lastActiveAt, nowMs);
                           const nodeLastActiveTitle = formatLastActiveTitle(node.lastActiveAt);
@@ -1207,6 +1838,28 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                               )}
                               {hasHoverActions && (
                                 <span className="hidden group-hover:flex items-center gap-0.5 shrink-0">
+                                  {isSmart && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        togglePinNode(mission.id, node.id);
+                                      }}
+                                      title={isPinned ? tr('取消置顶') : tr('置顶到顶部焦点区')}
+                                      aria-label={isPinned ? tr('取消置顶') : tr('置顶到顶部焦点区')}
+                                      className={`flex h-5 w-5 items-center justify-center rounded-md transition-colors cursor-pointer ${
+                                        isPinned
+                                          ? 'text-accent bg-accent-soft/70 hover:bg-accent-soft'
+                                          : 'text-muted hover:bg-elevated hover:text-primary'
+                                      }`}
+                                    >
+                                      {isPinned ? (
+                                        <PinOff className="h-3 w-3" />
+                                      ) : (
+                                        <Pin className="h-3 w-3" />
+                                      )}
+                                    </button>
+                                  )}
                                   {onOpenNodeInSplit && (
                                     <button
                                       type="button"
@@ -1309,20 +1962,265 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                           );
                         })
                       )}
+                      {isSmart && foldedColdNodes.length >= COLD_FOLD_MIN_HIDDEN && (
+                        <button
+                          type="button"
+                          data-cold-fold-toggle
+                          onClick={() => toggleColdExpanded(mission.id)}
+                          title={
+                            coldExpanded
+                              ? tr('收起休眠节点')
+                              : tr('展开 {0} 个超过 24 小时未活跃的节点', foldedColdNodes.length)
+                          }
+                          className="group flex w-full items-center justify-between gap-1.5 rounded-md pl-5 pr-2 py-1 text-[11.5px] text-muted/80 hover:bg-elevated/50 hover:text-secondary transition-colors cursor-pointer"
+                        >
+                          <span className="inline-flex items-center gap-1.5 min-w-0">
+                            {coldExpanded ? (
+                              <ChevronUp className="h-3 w-3 shrink-0 opacity-60 group-hover:opacity-100" />
+                            ) : (
+                              <ChevronDown className="h-3 w-3 shrink-0 opacity-60 group-hover:opacity-100" />
+                            )}
+                            <span className="truncate">
+                              {coldExpanded
+                                ? tr('收起休眠节点')
+                                : tr('休眠 · {0} 个', foldedColdNodes.length)}
+                            </span>
+                          </span>
+                        </button>
+                      )}
                     </div>
                   )}
                 </div>
               );
             })}
+            {isSmart && (onlyActiveFilter || normalizedFilter) && (
+              (() => {
+                const hasAnyMatch = missions.some((m) => {
+                  const missionMatchesText =
+                    Boolean(normalizedFilter) &&
+                    !onlyActiveFilter &&
+                    `${m.name ?? ''} ${m.id}`.toLowerCase().includes(normalizedFilter);
+                  if (missionMatchesText) return true;
+                  return m.nodes.some((n) => {
+                    if (onlyActiveFilter) {
+                      const keepActive =
+                        isUrgentOrActiveNode(n) ||
+                        (activeView === 'console' &&
+                          activeMissionId === m.id &&
+                          activeTab === 'topology' &&
+                          activePane === n.id) ||
+                        splitNodeId === n.id ||
+                        Boolean(splitNodeIds?.has(n.id)) ||
+                        pinnedSet.has(nodeKey(m.id, n.id));
+                      if (!keepActive) return false;
+                    }
+                    if (normalizedFilter) {
+                      const hay = `${nodeDisplayName(n)} ${n.id} ${n.hc.machine} ${n.agent?.role ?? ''} ${n.description} ${m.name ?? ''} ${m.id}`.toLowerCase();
+                      if (!hay.includes(normalizedFilter)) return false;
+                    }
+                    return true;
+                  });
+                });
+                if (hasAnyMatch) return null;
+                return (
+                  <div className="rounded-lg border border-dashed border-hairline px-3 py-4 text-center text-[12px] text-muted space-y-2">
+                    <div>{onlyActiveFilter ? tr('暂无匹配的活跃节点') : tr('无匹配节点')}</div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOnlyActiveFilter(false);
+                        setInlineFilterQuery('');
+                      }}
+                      className="rounded-md bg-elevated px-2.5 py-1 text-[11.5px] font-medium text-primary hover:bg-subtle cursor-pointer"
+                    >
+                      {tr('显示全部节点')}
+                    </button>
+                  </div>
+                );
+              })()
+            )}
           </div>
         )}
       </div>
 
-      {/* Last 24 Hours Activity Rollup (Scheme C: persistent bottom-left widget) */}
+      {/* Hover Flyout for Collapsed Missions in Smart Mode */}
+      {isSmart && flyoutMission && hoveredFlyoutMissionObj && (
+        <div
+          data-mission-flyout
+          style={{ top: flyoutMission.top, left: flyoutMission.left }}
+          onMouseEnter={cancelCloseFlyout}
+          onMouseLeave={scheduleCloseFlyout}
+          className="muho-popover mission-hover-flyout fixed z-[65] flex w-[272px] max-h-[min(420px,calc(100vh-24px))] flex-col overflow-hidden rounded-2xl border border-strong bg-surface/96 shadow-2xl backdrop-blur-xl"
+        >
+          <div className="flex items-center justify-between gap-2 border-b border-hairline px-3 py-2.5">
+            <button
+              type="button"
+              onClick={() => {
+                const targetId = hoveredFlyoutMissionObj.id;
+                clearFlyoutTimers();
+                setFlyoutMission(null);
+                onSelectMission(targetId);
+              }}
+              title={tr('打开此 Mission')}
+              className="flex min-w-0 flex-1 items-center gap-2 text-left hover:text-primary cursor-pointer"
+            >
+              <MissionMonogram id={hoveredFlyoutMissionObj.id} compact />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[13px] font-semibold text-primary">
+                  {hoveredFlyoutMissionObj.name?.trim() || hoveredFlyoutMissionObj.id}
+                </span>
+                <span className="block text-[11px] text-muted">
+                  {tr('共 {0} 个节点', hoveredFlyoutMissionObj.nodes.length)}
+                </span>
+              </span>
+              <ArrowUpRight className="h-3.5 w-3.5 shrink-0 text-muted" />
+            </button>
+            {onAddNode && (
+              <button
+                type="button"
+                onClick={() => {
+                  const targetId = hoveredFlyoutMissionObj.id;
+                  clearFlyoutTimers();
+                  setFlyoutMission(null);
+                  onAddNode(targetId);
+                }}
+                title={tr('向 {0} 添加节点', hoveredFlyoutMissionObj.id)}
+                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+
+          {hoveredFlyoutMissionObj.nodes.length > 8 && (
+            <div className="border-b border-hairline px-2.5 py-1.5">
+              <div className="flex items-center gap-1.5 rounded-lg bg-elevated/60 px-2 py-1">
+                <Search className="h-3 w-3 shrink-0 text-muted" />
+                <input
+                  value={flyoutQuery}
+                  onChange={(e) => setFlyoutQuery(e.target.value)}
+                  placeholder={tr('筛选节点…')}
+                  className="min-w-0 flex-1 bg-transparent text-[11.5px] text-primary placeholder:text-muted focus:outline-none"
+                />
+              </div>
+            </div>
+          )}
+
+          <div className="min-h-0 flex-1 overflow-y-auto p-1.5 space-y-0.5">
+            {(() => {
+              const q = flyoutQuery.trim().toLowerCase();
+              const entries = buildTreeEntries(
+                hoveredFlyoutMissionObj.nodes,
+                new Set([
+                  `${hoveredFlyoutMissionObj.id}:root:agent`,
+                  `${hoveredFlyoutMissionObj.id}:root:pty`,
+                ]),
+                null,
+                hoveredFlyoutMissionObj.id,
+              ).filter((e): e is Extract<TreeEntry, { kind: 'node' }> => {
+                if (e.kind !== 'node') return false;
+                if (!q) return true;
+                const hay = `${nodeDisplayName(e.node)} ${e.node.id} ${e.node.hc.machine} ${e.node.agent?.role ?? ''}`.toLowerCase();
+                return hay.includes(q);
+              });
+
+              if (entries.length === 0) {
+                return (
+                  <div className="py-6 text-center text-[11.5px] text-muted">{tr('无匹配节点')}</div>
+                );
+              }
+
+              return entries.map(({ node, depth }) => {
+                const displayName = nodeDisplayName(node);
+                const isPinned = pinnedSet.has(nodeKey(hoveredFlyoutMissionObj.id, node.id));
+                const nodeLastActive = formatCompactRelativeTime(node.lastActiveAt, nowMs);
+                return (
+                  <div
+                    key={node.id}
+                    data-focus-node-id={node.id}
+                    role="button"
+                    tabIndex={0}
+                    onClick={(event) => {
+                      const targetMissionId = hoveredFlyoutMissionObj.id;
+                      clearFlyoutTimers();
+                      setFlyoutMission(null);
+                      if (event.altKey && onOpenNodeInSplit) {
+                        event.preventDefault();
+                        onOpenNodeInSplit(node.id, targetMissionId);
+                        return;
+                      }
+                      onSelectNode(node.id, targetMissionId);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        const targetMissionId = hoveredFlyoutMissionObj.id;
+                        clearFlyoutTimers();
+                        setFlyoutMission(null);
+                        onSelectNode(node.id, targetMissionId);
+                      }
+                    }}
+                    style={{ paddingLeft: `${8 + Math.min(depth, 3) * 10}px` }}
+                    className="group flex items-center justify-between gap-1.5 rounded-lg pr-2 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                  >
+                    <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <StatusDot status={node.status} size="sm" />
+                      <NodeAppIcon node={node} />
+                      <span className="truncate text-[12.5px]">{displayName}</span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1">
+                      {nodeLastActive && (
+                        <span className="font-mono-code text-[10.5px] text-muted tabular-nums group-hover:hidden">
+                          {nodeLastActive}
+                        </span>
+                      )}
+                      <span className="hidden group-hover:flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            togglePinNode(hoveredFlyoutMissionObj.id, node.id);
+                          }}
+                          title={isPinned ? tr('取消置顶') : tr('置顶到顶部焦点区')}
+                          className={`flex h-5 w-5 items-center justify-center rounded-md cursor-pointer ${
+                            isPinned ? 'text-accent' : 'text-muted hover:text-primary'
+                          }`}
+                        >
+                          {isPinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
+                        </button>
+                        {onOpenNodeInSplit && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const targetMissionId = hoveredFlyoutMissionObj.id;
+                              clearFlyoutTimers();
+                              setFlyoutMission(null);
+                              onOpenNodeInSplit(node.id, targetMissionId);
+                            }}
+                            title={tr('在右侧分屏打开 {0}', displayName)}
+                            className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:text-primary cursor-pointer"
+                          >
+                            <Columns2 className="h-3 w-3" />
+                          </button>
+                        )}
+                      </span>
+                    </span>
+                  </div>
+                );
+              });
+            })()}
+          </div>
+        </div>
+      )}
+
+      {/* Last 24 Hours Activity Rollup (Compact sparkline pill in Smart Mode; full widget in Classic Mode) */}
       <Activity24hWidget
         missions={missions}
         activeMissionId={activeMissionId}
         liveMode={liveMode}
+        compact={isSmart}
       />
 
       <div className="rail-tools flex items-center justify-between border-t border-hairline px-3 py-2.5">

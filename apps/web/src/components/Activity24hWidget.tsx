@@ -10,6 +10,7 @@ interface Activity24hWidgetProps {
   missions: Mission[];
   activeMissionId?: string;
   liveMode?: boolean;
+  compact?: boolean;
 }
 
 export function buildEmptyActivity24h(nowTs = Date.now(), missionId: string | null = null): Activity24hSummary {
@@ -143,12 +144,43 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
   missions,
   activeMissionId,
   liveMode = false,
+  compact = false,
 }) => {
   const [scopeMissionOnly, setScopeMissionOnly] = useState(false);
   const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
+  const [compactHovered, setCompactHovered] = useState(false);
+  const [compactPinned, setCompactPinned] = useState(false);
+  const hoverOpenTimerRef = useRef<number | null>(null);
+  const hoverCloseTimerRef = useRef<number | null>(null);
+  const compactContainerRef = useRef<HTMLDivElement>(null);
   const [summary, setSummary] = useState<Activity24hSummary>(() => buildEmptyActivity24h());
   const [backendMissing, setBackendMissing] = useState(false);
   const mountedRef = useRef(true);
+
+  useEffect(() => {
+    return () => {
+      if (hoverOpenTimerRef.current !== null) window.clearTimeout(hoverOpenTimerRef.current);
+      if (hoverCloseTimerRef.current !== null) window.clearTimeout(hoverCloseTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!compactPinned) return;
+    const onPointerDown = (event: PointerEvent) => {
+      if (!compactContainerRef.current?.contains(event.target as Node)) {
+        setCompactPinned(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setCompactPinned(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [compactPinned]);
 
   const effectiveMissionId =
     scopeMissionOnly && activeMissionId && activeMissionId.trim()
@@ -284,74 +316,34 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
 
   const canToggleScope = Boolean(activeMissionId && activeMissionId.trim());
 
-  return (
-    <div
-      data-empty={(maxScore === 0 && totalAlerts === 0) || undefined}
-      className="activity-day relative border-t border-hairline px-3.5 py-3 select-none"
-      onMouseLeave={() => setHoveredIdx(null)}
-    >
-      {/* Floating hover tooltip */}
-      {hoveredBucket && (
-        <div
-          role="tooltip"
-          className="pointer-events-none absolute left-3 right-3 bottom-full mb-1.5 z-40 rounded-lg border border-strong bg-surface/95 backdrop-blur-md px-2.5 py-2 text-[11px] shadow-lg"
-        >
-          <div className="flex items-center justify-between gap-2 font-mono-code text-[10.5px] text-primary font-medium">
-            <span>{formatHourRange(hoveredBucket.bucketTs)}</span>
-            <span
-              className={
-                hoveredBucket.retries + hoveredBucket.errors > 0
-                  ? 'text-[#b57e3e] dark:text-[#e0b276]'
-                  : 'text-muted'
-              }
-            >
-              {hoveredBucket.busyMs > 0
-                ? formatActiveDuration(hoveredBucket.busyMs)
-                : hoveredBucket.score > 0
-                  ? tr('活跃')
-                  : tr('空闲')}
-            </span>
-          </div>
-          <div className="mt-1 flex items-center justify-between gap-2 text-[10.5px] text-secondary tabular-nums">
-            <span>
-              {tr('{0} 次运行', hoveredBucket.runs)} · {tr('{0} 个事件', hoveredBucket.events)}
-            </span>
-            {hoveredBucket.retries + hoveredBucket.errors > 0 && (
-              <span className="font-medium text-[#b57e3e] dark:text-[#e0b276]">
-                {tr('{0} 次重试', hoveredBucket.retries + hoveredBucket.errors)}
-              </span>
-            )}
-          </div>
-        </div>
-      )}
+  const showCompactPopover = compact && (compactHovered || compactPinned);
 
-      {/* Header Row: LAST 24 HOURS + Health Status */}
-      <div className="flex items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={() => {
-            if (canToggleScope) setScopeMissionOnly((v) => !v);
-          }}
-          title={
-            canToggleScope
-              ? effectiveMissionId
-                ? tr('当前仅显示 {0}（点击切换为全部）', effectiveMissionId)
-                : tr('点击切换为仅显示当前 Mission')
-              : tr('过去 24 小时工作区活跃度')
-          }
-          className={`truncate font-mono-code text-[10px] font-medium tracking-[0.06em] uppercase text-muted ${
-            canToggleScope ? 'hover:text-secondary transition-colors cursor-pointer' : 'cursor-default'
-          }`}
-        >
-          {effectiveMissionId ? `${effectiveMissionId} · 24H` : tr('过去 24 小时')}
-        </button>
+  const handleCompactEnter = () => {
+    if (hoverCloseTimerRef.current !== null) {
+      window.clearTimeout(hoverCloseTimerRef.current);
+      hoverCloseTimerRef.current = null;
+    }
+    if (compactHovered) return;
+    hoverOpenTimerRef.current = window.setTimeout(() => {
+      hoverOpenTimerRef.current = null;
+      setCompactHovered(true);
+    }, 140);
+  };
 
-        <span className={`activity-health inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium ${healthMeta.text}`}>
-          <span className={`h-1.5 w-1.5 rounded-full ${healthMeta.dot}`} />
-          <span>{healthMeta.label}</span>
-        </span>
-      </div>
+  const handleCompactLeave = () => {
+    if (hoverOpenTimerRef.current !== null) {
+      window.clearTimeout(hoverOpenTimerRef.current);
+      hoverOpenTimerRef.current = null;
+    }
+    hoverCloseTimerRef.current = window.setTimeout(() => {
+      hoverCloseTimerRef.current = null;
+      setCompactHovered(false);
+      setHoveredIdx(null);
+    }, 180);
+  };
 
+  const renderChartBody = () => (
+    <>
       {/* 24-Bar Activity Chart */}
       <div
         className="activity-chart mt-2.5 flex h-[40px] items-end gap-[3px]"
@@ -436,6 +428,208 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
           </span>
         </div>
       )}
+    </>
+  );
+
+  if (compact) {
+    return (
+      <div
+        ref={compactContainerRef}
+        data-compact-activity
+        data-empty={(maxScore === 0 && totalAlerts === 0) || undefined}
+        className="activity-day activity-day-compact relative border-t border-hairline px-3 py-2 select-none"
+        onMouseEnter={handleCompactEnter}
+        onMouseLeave={handleCompactLeave}
+      >
+        <button
+          type="button"
+          aria-expanded={showCompactPopover}
+          onClick={() => setCompactPinned((v) => !v)}
+          title={compactPinned ? tr('点击收起过去 24 小时详情') : tr('点击展开过去 24 小时详情')}
+          className="flex w-full items-center justify-between gap-2 rounded-md py-0.5 text-left transition-colors hover:text-primary cursor-pointer"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="shrink-0 font-mono-code text-[10px] font-medium tracking-[0.06em] uppercase text-muted">
+              24H
+            </span>
+            {/* Inline micro sparkline */}
+            <span
+              aria-hidden="true"
+              className="flex h-[12px] w-[56px] shrink-0 items-end gap-[1.5px]"
+            >
+              {summary.buckets.map((bucket) => {
+                const effScore =
+                  bucket.score > 0
+                    ? bucket.score
+                    : bucket.busyMs / 60_000 + bucket.runs * 0.5 + bucket.events * 0.1;
+                const isZero = effScore <= 0;
+                const h = isZero || maxScore <= 0 ? 2 : Math.max(3, Math.round((effScore / maxScore) * 12));
+                const alerts = bucket.retries + bucket.errors;
+                return (
+                  <span
+                    key={bucket.bucketTs}
+                    style={{ height: `${h}px` }}
+                    className={`flex-1 rounded-[1px] ${
+                      isZero
+                        ? 'bg-[#6d7c75]/22 dark:bg-[#8da398]/20'
+                        : alerts > 0
+                          ? 'bg-[#c49257] dark:bg-[#d6a163]'
+                          : 'bg-[#6d7c75]/80 dark:bg-[#8da398]/70'
+                    }`}
+                  />
+                );
+              })}
+            </span>
+          </span>
+
+          <span className={`activity-health inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium ${healthMeta.text}`}>
+            <span className={`h-1.5 w-1.5 rounded-full ${healthMeta.dot}`} />
+            <span>{healthMeta.label}</span>
+          </span>
+        </button>
+
+        {showCompactPopover && (
+          <div
+            className="muho-popover absolute left-2 right-2 bottom-full mb-1.5 z-50 rounded-xl border border-strong bg-surface/96 px-3.5 py-3 shadow-xl backdrop-blur-md"
+            onMouseEnter={handleCompactEnter}
+            onMouseLeave={handleCompactLeave}
+          >
+            {hoveredBucket && (
+              <div
+                role="tooltip"
+                className="pointer-events-none absolute left-2 right-2 bottom-full mb-1.5 z-50 rounded-lg border border-strong bg-surface/95 backdrop-blur-md px-2.5 py-2 text-[11px] shadow-lg"
+              >
+                <div className="flex items-center justify-between gap-2 font-mono-code text-[10.5px] text-primary font-medium">
+                  <span>{formatHourRange(hoveredBucket.bucketTs)}</span>
+                  <span
+                    className={
+                      hoveredBucket.retries + hoveredBucket.errors > 0
+                        ? 'text-[#b57e3e] dark:text-[#e0b276]'
+                        : 'text-muted'
+                    }
+                  >
+                    {hoveredBucket.busyMs > 0
+                      ? formatActiveDuration(hoveredBucket.busyMs)
+                      : hoveredBucket.score > 0
+                        ? tr('活跃')
+                        : tr('空闲')}
+                  </span>
+                </div>
+                <div className="mt-1 flex items-center justify-between gap-2 text-[10.5px] text-secondary tabular-nums">
+                  <span>
+                    {tr('{0} 次运行', hoveredBucket.runs)} · {tr('{0} 个事件', hoveredBucket.events)}
+                  </span>
+                  {hoveredBucket.retries + hoveredBucket.errors > 0 && (
+                    <span className="font-medium text-[#b57e3e] dark:text-[#e0b276]">
+                      {tr('{0} 次重试', hoveredBucket.retries + hoveredBucket.errors)}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (canToggleScope) setScopeMissionOnly((v) => !v);
+                }}
+                title={
+                  canToggleScope
+                    ? effectiveMissionId
+                      ? tr('当前仅显示 {0}（点击切换为全部）', effectiveMissionId)
+                      : tr('点击切换为仅显示当前 Mission')
+                    : tr('过去 24 小时工作区活跃度')
+                }
+                className={`truncate font-mono-code text-[10px] font-medium tracking-[0.06em] uppercase text-muted ${
+                  canToggleScope ? 'hover:text-secondary transition-colors cursor-pointer' : 'cursor-default'
+                }`}
+              >
+                {effectiveMissionId ? `${effectiveMissionId} · 24H` : tr('过去 24 小时')}
+              </button>
+
+              <span className={`activity-health inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium ${healthMeta.text}`}>
+                <span className={`h-1.5 w-1.5 rounded-full ${healthMeta.dot}`} />
+                <span>{healthMeta.label}</span>
+              </span>
+            </div>
+
+            {renderChartBody()}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      data-empty={(maxScore === 0 && totalAlerts === 0) || undefined}
+      className="activity-day relative border-t border-hairline px-3.5 py-3 select-none"
+      onMouseLeave={() => setHoveredIdx(null)}
+    >
+      {/* Floating hover tooltip */}
+      {hoveredBucket && (
+        <div
+          role="tooltip"
+          className="pointer-events-none absolute left-3 right-3 bottom-full mb-1.5 z-40 rounded-lg border border-strong bg-surface/95 backdrop-blur-md px-2.5 py-2 text-[11px] shadow-lg"
+        >
+          <div className="flex items-center justify-between gap-2 font-mono-code text-[10.5px] text-primary font-medium">
+            <span>{formatHourRange(hoveredBucket.bucketTs)}</span>
+            <span
+              className={
+                hoveredBucket.retries + hoveredBucket.errors > 0
+                  ? 'text-[#b57e3e] dark:text-[#e0b276]'
+                  : 'text-muted'
+              }
+            >
+              {hoveredBucket.busyMs > 0
+                ? formatActiveDuration(hoveredBucket.busyMs)
+                : hoveredBucket.score > 0
+                  ? tr('活跃')
+                  : tr('空闲')}
+            </span>
+          </div>
+          <div className="mt-1 flex items-center justify-between gap-2 text-[10.5px] text-secondary tabular-nums">
+            <span>
+              {tr('{0} 次运行', hoveredBucket.runs)} · {tr('{0} 个事件', hoveredBucket.events)}
+            </span>
+            {hoveredBucket.retries + hoveredBucket.errors > 0 && (
+              <span className="font-medium text-[#b57e3e] dark:text-[#e0b276]">
+                {tr('{0} 次重试', hoveredBucket.retries + hoveredBucket.errors)}
+              </span>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Header Row: LAST 24 HOURS + Health Status */}
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          onClick={() => {
+            if (canToggleScope) setScopeMissionOnly((v) => !v);
+          }}
+          title={
+            canToggleScope
+              ? effectiveMissionId
+                ? tr('当前仅显示 {0}（点击切换为全部）', effectiveMissionId)
+                : tr('点击切换为仅显示当前 Mission')
+              : tr('过去 24 小时工作区活跃度')
+          }
+          className={`truncate font-mono-code text-[10px] font-medium tracking-[0.06em] uppercase text-muted ${
+            canToggleScope ? 'hover:text-secondary transition-colors cursor-pointer' : 'cursor-default'
+          }`}
+        >
+          {effectiveMissionId ? `${effectiveMissionId} · 24H` : tr('过去 24 小时')}
+        </button>
+
+        <span className={`activity-health inline-flex shrink-0 items-center gap-1.5 text-[11px] font-medium ${healthMeta.text}`}>
+          <span className={`h-1.5 w-1.5 rounded-full ${healthMeta.dot}`} />
+          <span>{healthMeta.label}</span>
+        </span>
+      </div>
+
+      {renderChartBody()}
     </div>
   );
 };
