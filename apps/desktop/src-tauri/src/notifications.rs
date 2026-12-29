@@ -448,30 +448,37 @@ pub fn setup_notifications(app: &AppHandle) {
 }
 
 #[tauri::command]
-pub fn desktop_notification_status() -> DesktopNotificationStatus {
+pub fn desktop_notification_status(
+    window: tauri::WebviewWindow,
+) -> Result<DesktopNotificationStatus, String> {
+    crate::ensure_trusted_window(&window, true)?;
     #[cfg(target_os = "macos")]
     {
         if macos::has_bundle() {
-            return DesktopNotificationStatus {
+            return Ok(DesktopNotificationStatus {
                 available: true,
                 provider: "macos_uncenter".to_string(),
-            };
+            });
         }
     }
     #[cfg(windows)]
-    return DesktopNotificationStatus {
+    return Ok(DesktopNotificationStatus {
         available: true,
         provider: "windows_toast".to_string(),
-    };
+    });
     #[cfg(not(windows))]
-    DesktopNotificationStatus {
+    Ok(DesktopNotificationStatus {
         available: false,
         provider: "unsupported".to_string(),
-    }
+    })
 }
 
 #[tauri::command]
-pub fn send_desktop_notification(payload: DesktopNotificationPayload) -> Result<(), String> {
+pub fn send_desktop_notification(
+    window: tauri::WebviewWindow,
+    payload: DesktopNotificationPayload,
+) -> Result<(), String> {
+    crate::ensure_trusted_window(&window, false)?;
     deliver_native_notification(payload)
 }
 

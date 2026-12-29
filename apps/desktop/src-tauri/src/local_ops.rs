@@ -143,15 +143,19 @@ pub fn write_local_clipboard(text: &str) -> Result<usize, String> {
 /// Reads an image (PNG / TIFF converted to PNG / JPEG / GIF / WEBP) from the current
 /// Desktop machine's native OS clipboard without touching any remote Server clipboard.
 /// Returns `Ok(None)` cleanly when the clipboard holds no image (e.g. plain text or empty).
+#[allow(dead_code)]
 pub fn read_local_clipboard_image() -> Result<Option<LocalClipboardImagePayload>, String> {
+    read_local_clipboard_image_with_options(true)
+}
+
+/// Variant allowing remote-server windows to disable `NSPasteboardTypeFileURL` disk reads so an
+/// untrusted remote UI can only receive raw pasted image bitmaps, never arbitrary Finder file paths.
+pub fn read_local_clipboard_image_with_options(
+    allow_file_url: bool,
+) -> Result<Option<LocalClipboardImagePayload>, String> {
     #[cfg(target_os = "macos")]
     {
-        // JXA via macOS system `/usr/bin/osascript`:
-        // 1) Check `NSPasteboardTypeFileURL` FIRST so Finder file copies never fall through into
-        //    Finder's low-res `NSPasteboardTypeTIFF` file icon thumbnail (and non-image files return '').
-        // 2) Stat file size before reading file contents to prevent huge allocations.
-        // 3) Otherwise handle PNG, TIFF screenshots (converted to PNG via NSBitmapImageRep), and JPEG.
-        const JXA_SCRIPT: &str = r#"
+        const JXA_SCRIPT_WITH_FILE_URL: &str = r#"
 ObjC.import('AppKit');
 ObjC.import('Foundation');
 function run() {
@@ -211,8 +215,53 @@ function run() {
   return '';
 }
 "#;
+        const JXA_SCRIPT_BITMAP_ONLY: &str = r#"
+ObjC.import('AppKit');
+ObjC.import('Foundation');
+function run() {
+  var MAX = 16 * 1024 * 1024;
+  var pb = $.NSPasteboard.generalPasteboard;
+  if (!pb || pb.isNil()) return '';
+
+  // Skip Finder file URLs entirely for remote Server windows
+  var fileUrlStr = pb.stringForType($.NSPasteboardTypeFileURL);
+  if (fileUrlStr && !fileUrlStr.isNil()) return '';
+
+  var png = pb.dataForType($.NSPasteboardTypePNG);
+  if (png && !png.isNil() && png.length > 0) {
+    if (png.length > MAX) return '__TOO_LARGE__';
+    return ObjC.unwrap(png.base64EncodedStringWithOptions(0));
+  }
+
+  var tiff = pb.dataForType($.NSPasteboardTypeTIFF);
+  if (tiff && !tiff.isNil() && tiff.length > 0) {
+    if (tiff.length > MAX * 3) return '__TOO_LARGE__';
+    var rep = $.NSBitmapImageRep.imageRepWithData(tiff);
+    if (rep && !rep.isNil()) {
+      var conv = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $({}));
+      if (conv && !conv.isNil() && conv.length > 0) {
+        if (conv.length > MAX) return '__TOO_LARGE__';
+        return ObjC.unwrap(conv.base64EncodedStringWithOptions(0));
+      }
+    }
+  }
+
+  var jpg = pb.dataForType($('public.jpeg'));
+  if (jpg && !jpg.isNil() && jpg.length > 0) {
+    if (jpg.length > MAX) return '__TOO_LARGE__';
+    return ObjC.unwrap(jpg.base64EncodedStringWithOptions(0));
+  }
+
+  return '';
+}
+"#;
+        let script = if allow_file_url {
+            JXA_SCRIPT_WITH_FILE_URL
+        } else {
+            JXA_SCRIPT_BITMAP_ONLY
+        };
         let output = Command::new("/usr/bin/osascript")
-            .args(["-l", "JavaScript", "-e", JXA_SCRIPT])
+            .args(["-l", "JavaScript", "-e", script])
             .stdin(Stdio::null())
             .stderr(Stdio::null())
             .output()
@@ -263,6 +312,7 @@ function run() {
 
     #[cfg(all(unix, not(target_os = "macos")))]
     {
+        let _ = allow_file_url;
         let candidates: &[&[&str]] = &[
             &["wl-paste", "--no-newline", "--type", "image/png"],
             &["xclip", "-selection", "clipboard", "-t", "image/png", "-o"],
@@ -300,6 +350,7 @@ function run() {
 
     #[cfg(target_os = "windows")]
     {
+        let _ = allow_file_url;
         let output = crate::background_command("powershell.exe")
             .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", r#"
                 $ErrorActionPreference = 'Stop'
@@ -483,9 +534,25 @@ pub fn open_local_path(
     fallback_target: Option<&str>,
     cwd: Option<&str>,
 ) -> Result<OpenLocalPathResult, String> {
+    if is_unc_network_path(target)
+        || fallback_target.is_some_and(is_unc_network_path)
+    {
+        return Err(tr(
+            "拒绝打开网络共享路径（UNC）",
+            "Refusing to open network UNC paths.",
+        )
+        .to_string());
+    }
     let home = std::env::home_dir();
     let resolved = resolve_existing_local_path(target, fallback_target, cwd, home.as_deref())?;
     let display = resolved.path.display().to_string();
+    if is_unc_network_path(&display) {
+        return Err(tr(
+            "拒绝打开网络共享路径（UNC）",
+            "Refusing to open network UNC paths.",
+        )
+        .to_string());
+    }
     spawn_os_open(&display)?;
     Ok(OpenLocalPathResult {
         ok: true,
@@ -495,8 +562,47 @@ pub fn open_local_path(
     })
 }
 
+/// Safe reveal-only alternative used for remote Server windows: highlights the file in Finder /
+/// Explorer or opens its parent folder instead of launching executables or scripts (STRIDE C-01).
+pub fn reveal_local_path(
+    target: &str,
+    fallback_target: Option<&str>,
+    cwd: Option<&str>,
+) -> Result<OpenLocalPathResult, String> {
+    if is_unc_network_path(target)
+        || fallback_target.is_some_and(is_unc_network_path)
+    {
+        return Err(tr(
+            "拒绝访问网络共享路径（UNC）",
+            "Refusing to access network UNC paths.",
+        )
+        .to_string());
+    }
+    let home = std::env::home_dir();
+    let resolved = resolve_existing_local_path(target, fallback_target, cwd, home.as_deref())?;
+    let display = resolved.path.display().to_string();
+    if is_unc_network_path(&display) {
+        return Err(tr(
+            "拒绝访问网络共享路径（UNC）",
+            "Refusing to access network UNC paths.",
+        )
+        .to_string());
+    }
+    spawn_os_reveal(&resolved.path)?;
+    Ok(OpenLocalPathResult {
+        ok: true,
+        opened: display,
+        line: resolved.line,
+        column: resolved.column,
+    })
+}
+
+fn is_unc_network_path(raw: &str) -> bool {
+    let t = raw.trim().trim_matches(|c| matches!(c, '"' | '\'' | '`' | '<' | '>'));
+    t.starts_with("\\\\") || t.starts_with("//")
+}
+
 const MAX_TEMP_HTML_BYTES: usize = 16 * 1024 * 1024;
-const TEMP_HTML_DIR_NAME: &str = "muho-html-preview";
 const PREVIEW_TTL_SECS: u64 = 24 * 60 * 60;
 const PREVIEW_MAX_FILES: usize = 30;
 
@@ -607,8 +713,13 @@ fn write_preview(dir: &Path, filename: &str, bytes: &[u8]) -> Result<PathBuf, St
         )
     })?;
     let meta = std::fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
-    if !meta.is_dir() {
+    if !meta.is_dir() || meta.file_type().is_symlink() {
         return Err(tr("临时预览目录无效", "Invalid temporary preview directory.").into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
     }
     cleanup_preview_dir(
         dir,
@@ -669,15 +780,15 @@ pub fn open_temp_image(dir: &Path, bytes: &[u8]) -> Result<(), String> {
     spawn_os_open(&path.to_string_lossy())
 }
 
-/// Writes a fetched HTML file into the OS temp preview directory (auto-pruned by 24h TTL + max 30 files)
-/// and opens it in the local machine's default web browser.
+/// Writes a fetched HTML file into the private app cache preview directory (auto-pruned by 24h TTL
+/// + max 30 files) and opens it in the local machine's default web browser.
 pub fn open_temp_html_in_browser(
+    dir: &Path,
     name: &str,
     html: &str,
     source_key: Option<&str>,
 ) -> Result<String, String> {
-    let dir = std::env::temp_dir().join(TEMP_HTML_DIR_NAME);
-    let target = write_temp_html_in_dir(&dir, name, html, source_key)?;
+    let target = write_temp_html_in_dir(dir, name, html, source_key)?;
     let display = target.display().to_string();
     spawn_os_open(&display)?;
     Ok(display)
@@ -1241,6 +1352,52 @@ pub fn pick_save_destination_other(
         "No system file save dialog utility found (zenity/kdialog).",
     )
     .into())
+}
+
+fn spawn_os_reveal(path: &Path) -> Result<(), String> {
+    let target_str = path.to_string_lossy().to_string();
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("open");
+        if path.is_dir() {
+            c.arg("--").arg(&target_str);
+        } else {
+            c.arg("-R").arg("--").arg(&target_str);
+        }
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = crate::background_command("explorer.exe");
+        if path.is_dir() {
+            c.arg(&target_str);
+        } else {
+            c.arg(format!("/select,{target_str}"));
+        }
+        c
+    };
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let mut cmd = {
+        let dir = if path.is_dir() {
+            path
+        } else {
+            path.parent().unwrap_or(path)
+        };
+        let mut c = Command::new("xdg-open");
+        c.arg(dir.to_string_lossy().as_ref());
+        c
+    };
+
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| tr_format!("无法在文件管理器中显示目标: {e}", "Could not reveal target: {e}"))?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
 }
 
 fn spawn_os_open(arg: &str) -> Result<(), String> {

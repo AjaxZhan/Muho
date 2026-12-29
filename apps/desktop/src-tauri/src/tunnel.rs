@@ -156,6 +156,14 @@ fn spawn_ssh_forward(
             "ExitOnForwardFailure=yes",
             "-o",
             "StrictHostKeyChecking=accept-new",
+            "-o",
+            "ForwardAgent=no",
+            "-o",
+            "ForwardX11=no",
+            "-o",
+            "PermitLocalCommand=no",
+            "-o",
+            "Tunnel=no",
             "-L",
             &format!("127.0.0.1:{local_port}:127.0.0.1:{remote_port}"),
             "--",
@@ -628,6 +636,14 @@ pub fn pair_via_ssh(
         "ServerAliveCountMax=2",
         "-o",
         "StrictHostKeyChecking=accept-new",
+        "-o",
+        "ForwardAgent=no",
+        "-o",
+        "ForwardX11=no",
+        "-o",
+        "PermitLocalCommand=no",
+        "-o",
+        "Tunnel=no",
         "--",
         &safe_host,
         &remote_cmd,
@@ -636,7 +652,9 @@ pub fn pair_via_ssh(
         .map_err(|e| tr_format!("执行 ssh 配对失败: {e}", "SSH pairing failed: {e}"))?;
 
     if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        let stderr = crate::diag_log::redact_sensitive(
+            String::from_utf8_lossy(&out.stderr).trim(),
+        );
         return Err(tr_format!(
             "远端 SSH 配对失败（{}）：{}。请确认远端已打开 Muho Desktop 或运行 `muho serve`，且 SSH 免密登录已就绪。",
             "Remote SSH pairing failed ({}): {}. Make sure Muho Desktop or `muho serve` is running on the remote host and passwordless SSH is configured.",
@@ -647,9 +665,10 @@ pub fn pair_via_ssh(
     let trimmed = stdout.trim();
     let json_slice = trimmed.find('{').map(|i| &trimmed[i..]).unwrap_or(trimmed);
     serde_json::from_str::<SshPairResponse>(json_slice).map_err(|e| {
+        let safe_out = crate::diag_log::redact_sensitive(trimmed);
         tr_format!(
-            "解析远端配对响应失败: {e}（输出: {trimmed}）",
-            "Could not parse the remote pairing response: {e} (output: {trimmed})"
+            "解析远端配对响应失败: {e}（输出: {safe_out}）",
+            "Could not parse the remote pairing response: {e} (output: {safe_out})"
         )
     })
 }

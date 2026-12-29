@@ -6,10 +6,10 @@ use http::header::{
     SET_COOKIE, TRANSFER_ENCODING, UPGRADE,
 };
 use http::{HeaderName, HeaderValue, Method, Request, Response, StatusCode, Version};
-use http_body_util::{BodyExt, Full};
+use http_body_util::{BodyExt, Full, Limited};
 use hyper::body::Incoming;
 use hyper::service::service_fn;
-use hyper_util::rt::TokioIo;
+use hyper_util::rt::{TokioIo, TokioTimer};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, Error as RustlsError, SignatureScheme};
@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::watch;
+use tokio::sync::{watch, Semaphore};
 use tokio_rustls::TlsConnector;
 
 type BoxBody = Full<Bytes>;
@@ -31,6 +31,10 @@ const MAX_BOOTSTRAP_CODES: usize = 16;
 const BOOTSTRAP_CODE_TTL: Duration = Duration::from_secs(60);
 const MAX_IDLE_UPSTREAM_CONNS: usize = 8;
 const UPSTREAM_IDLE_TTL: Duration = Duration::from_secs(45);
+const MAX_PROXY_CONCURRENT_CONNS: usize = 256;
+const MAX_PROXY_REQ_BODY_BYTES: usize = 24 * 1024 * 1024;
+const MAX_PROXY_RES_BODY_BYTES: usize = 32 * 1024 * 1024;
+const MAX_PROXY_DOWNLOAD_BODY_BYTES: usize = 128 * 1024 * 1024;
 const MUHO_MARK_SVG: &str = include_str!("../../splash/muho-mark.svg");
 
 #[derive(Debug, Clone)]
@@ -290,6 +294,15 @@ pub async fn send_upstream_json_post(
 ) -> Result<(u16, serde_json::Value), String> {
     let parsed =
         url::Url::parse(base_url).map_err(|e| tr_format!("URL 无效: {e}", "Invalid URL: {e}"))?;
+    if parsed.scheme() != "https"
+        && tls_sha256.is_some_and(|pin| !pin.trim().is_empty())
+    {
+        return Err(tr(
+            "已配置 tls_sha256 证书指纹，拒绝通过明文 http:// 连接",
+            "Refusing plaintext http:// connection when tls_sha256 pinning is configured.",
+        )
+        .to_string());
+    }
     let connector = if parsed.scheme() == "https" {
         Some(TlsConnector::from(build_tls_client_config(tls_sha256)?))
     } else {
@@ -352,6 +365,15 @@ pub async fn send_upstream_authed_json(
 ) -> Result<(u16, serde_json::Value), String> {
     let parsed =
         url::Url::parse(base_url).map_err(|e| tr_format!("URL 无效: {e}", "Invalid URL: {e}"))?;
+    if parsed.scheme() != "https"
+        && tls_sha256.is_some_and(|pin| !pin.trim().is_empty())
+    {
+        return Err(tr(
+            "已配置 tls_sha256 证书指纹，拒绝通过明文 http:// 连接",
+            "Refusing plaintext http:// connection when tls_sha256 pinning is configured.",
+        )
+        .to_string());
+    }
     let connector = if parsed.scheme() == "https" {
         Some(TlsConnector::from(build_tls_client_config(tls_sha256)?))
     } else {
@@ -488,6 +510,74 @@ fn has_crlf(s: &str) -> bool {
     s.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
 }
 
+/// Rejects path traversal, duplicate slashes, backslashes, and percent-encoded dot/slash sequences
+/// before Gate 3 or WebSocket routing so no path normalization discrepancy can bypass `/api/*` or
+/// `/ws/*` checks (STRIDE H-05).
+fn is_safe_proxy_path(path: &str) -> bool {
+    if !path.starts_with('/') {
+        return false;
+    }
+    if path.contains("..") || path.contains("//") || path.contains('\\') || path.contains('\0') {
+        return false;
+    }
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("%2e") || lower.contains("%2f") || lower.contains("%5c") {
+        return false;
+    }
+    true
+}
+
+/// Explicit allowlist of WebSocket paths accessible from WebView through LoopbackProxy.
+/// Strictly excludes `/ws/ports/tunnel` and any unknown future native WS endpoints.
+fn is_allowed_webview_ws_path(path: &str) -> bool {
+    if matches!(
+        path,
+        "/ws/system/events" | "/ws/superagent/stream" | "/ws/superagent/terminal"
+    ) {
+        return true;
+    }
+    let segs: Vec<&str> = path.split('/').collect();
+    if segs.len() == 5
+        && segs[0].is_empty()
+        && segs[1] == "ws"
+        && segs[2] == "missions"
+        && !segs[3].is_empty()
+        && segs[4] == "events"
+    {
+        return true;
+    }
+    if segs.len() == 5
+        && segs[0].is_empty()
+        && segs[1] == "ws"
+        && (segs[2] == "nodes" || segs[2] == "operators")
+        && !segs[3].is_empty()
+        && segs[4] == "terminal"
+    {
+        return true;
+    }
+    false
+}
+
+fn is_allowed_ws_upgrade_header(name: &HeaderName) -> bool {
+    matches!(
+        name.as_str(),
+        "upgrade"
+            | "connection"
+            | "sec-websocket-key"
+            | "sec-websocket-version"
+            | "sec-websocket-protocol"
+            | "sec-websocket-extensions"
+            | "user-agent"
+            | "accept-language"
+    )
+}
+
+fn escape_inline_script_json(json: &str) -> String {
+    json.replace('<', "\\u003c")
+        .replace('>', "\\u003e")
+        .replace('&', "\\u0026")
+}
+
 fn is_html_navigation_request(req: &Request<Incoming>) -> bool {
     if req.method() != Method::GET {
         return false;
@@ -606,6 +696,7 @@ pub async fn start_loopback_proxy(
     });
 
     let state_loop = state.clone();
+    let conn_semaphore = Arc::new(Semaphore::new(MAX_PROXY_CONCURRENT_CONNS));
 
     tokio::spawn(async move {
         loop {
@@ -617,13 +708,20 @@ pub async fn start_loopback_proxy(
                 }
                 accepted = listener.accept() => {
                     let Ok((stream, _)) = accepted else { continue };
+                    let Ok(permit) = conn_semaphore.clone().try_acquire_owned() else {
+                        drop(stream);
+                        continue;
+                    };
                     let _ = stream.set_nodelay(true);
                     let st = state_loop.clone();
                     let mut conn_cancel = shutdown_rx.clone();
                     tokio::spawn(async move {
+                        let _permit = permit;
                         let io = TokioIo::new(stream);
                         let svc = service_fn(move |req| handle_proxy_request(req, st.clone()));
                         let conn = hyper::server::conn::http1::Builder::new()
+                            .timer(TokioTimer::new())
+                            .header_read_timeout(Duration::from_secs(10))
                             .serve_connection(io, svc)
                             .with_upgrades();
                         tokio::select! {
@@ -721,8 +819,9 @@ async fn handle_proxy_request(
                     "{}={}; HttpOnly; SameSite=Lax; Path=/",
                     state.cookie_name, state.cookie_secret
                 );
-                let next_loc_json =
-                    serde_json::to_string(&next_loc).unwrap_or_else(|_| "\"/\"".to_string());
+                let next_loc_json = escape_inline_script_json(
+                    &serde_json::to_string(&next_loc).unwrap_or_else(|_| "\"/\"".to_string()),
+                );
                 let server_label = state
                     .upstream
                     .lock()
@@ -785,12 +884,21 @@ try {{
         ));
     }
 
+    // Gate 2.5: Reject raw path traversal / normalization ambiguity before auth or WS routing (STRIDE H-05).
+    let req_path = req.uri().path();
+    if !is_safe_proxy_path(req_path) {
+        crate::diag_log::log_line(
+            "proxy",
+            &format!("400 Unsafe proxy path method={} path={req_path}", req.method()),
+        );
+        return Ok(text_response(StatusCode::BAD_REQUEST, "Invalid request path"));
+    }
+
     // Gate 3: Port-scoped Cookie check across ALL Cookie headers (blocks other local processes / cross-port abuse).
     // Note: Vite emits `<script type="module" crossorigin>` and `<link rel="stylesheet" crossorigin>` which
     // WebKit/WKWebView fetches WITHOUT cookies (`credentials: "omit"`). Allow read-only static frontend assets
     // (non-`/api/*`, non-`/ws/*`) without cookie, while NEVER injecting `Authorization: Bearer` unless the
     // proxy session cookie is verified!
-    let req_path = req.uri().path();
     let requires_auth_cookie =
         is_ws || is_mutation || req_path.starts_with("/api/") || req_path.starts_with("/ws/");
     let cookie_ok = extract_cookie_value_from_headers(req.headers(), &state.cookie_name)
@@ -825,12 +933,12 @@ try {{
     }
 
     if is_ws {
-        // Defense-in-depth (ADR-0014 P0-1): `/ws/ports/tunnel` is strictly for native Rust
-        // `PortForwardManager` dialing the upstream directly, never exposed via WebView LoopbackProxy.
-        if req.uri().path() == "/ws/ports/tunnel" {
+        // Defense-in-depth (ADR-0014 P0-1 / STRIDE H-05): allowlist only WebView WebSocket routes.
+        // `/ws/ports/tunnel` and any future native WS endpoints are strictly forbidden from WebView.
+        if !is_allowed_webview_ws_path(req_path) {
             return Ok(text_response(
                 StatusCode::FORBIDDEN,
-                "Forbidden: port tunnel endpoint is not accessible from WebView proxy",
+                "Forbidden: WebSocket endpoint is not accessible from WebView proxy",
             ));
         }
         return Ok(handle_websocket_proxy(req, state, upstream).await);
@@ -924,10 +1032,36 @@ async fn handle_http_proxy(
     let method = req.method().clone();
     let is_idempotent = matches!(method, Method::GET | Method::HEAD | Method::OPTIONS);
     let incoming_headers = req.headers().clone();
-    let body_bytes = match req.into_body().collect().await {
+    let body_bytes = match Limited::new(req.into_body(), MAX_PROXY_REQ_BODY_BYTES)
+        .collect()
+        .await
+    {
         Ok(collected) => collected.to_bytes(),
-        Err(e) => return text_response(StatusCode::BAD_REQUEST, &format!("Read body failed: {e}")),
+        Err(e) => {
+            return text_response(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                &format!("Request body rejected or exceeded limit: {e}"),
+            )
+        }
     };
+
+    if parsed.scheme() != "https"
+        && upstream
+            .tls_sha256
+            .as_deref()
+            .is_some_and(|pin| !pin.trim().is_empty())
+    {
+        let err = tr(
+            "已配置 tls_sha256 证书指纹，拒绝通过明文 http:// 连接",
+            "Refusing plaintext http:// connection when tls_sha256 pinning is configured.",
+        )
+        .to_string();
+        return if is_root_doc {
+            recovery_html_response(StatusCode::BAD_GATEWAY, &upstream.server_name, &err)
+        } else {
+            text_response(StatusCode::BAD_GATEWAY, &err)
+        };
+    }
 
     let tls_connector = if parsed.scheme() == "https" {
         match get_or_build_tls_connector(&state, upstream.tls_sha256.as_deref()) {
@@ -1081,17 +1215,22 @@ async fn handle_http_proxy(
                 .any(|tok| tok.trim().eq_ignore_ascii_case("close"))
         });
 
-    let body_timeout = if path_and_query.contains("/files/download") {
-        Duration::from_secs(180)
+    let (body_timeout, max_res_bytes) = if path_and_query.contains("/files/download") {
+        (Duration::from_secs(180), MAX_PROXY_DOWNLOAD_BODY_BYTES)
     } else {
-        Duration::from_secs(60)
+        (Duration::from_secs(60), MAX_PROXY_RES_BODY_BYTES)
     };
-    let res_bytes = match tokio::time::timeout(body_timeout, up_res.into_body().collect()).await {
+    let res_bytes = match tokio::time::timeout(
+        body_timeout,
+        Limited::new(up_res.into_body(), max_res_bytes).collect(),
+    )
+    .await
+    {
         Ok(Ok(c)) => c.to_bytes(),
         Ok(Err(e)) => {
             return text_response(
                 StatusCode::BAD_GATEWAY,
-                &format!("Upstream body read failed: {e}"),
+                &format!("Upstream body read failed or exceeded limit: {e}"),
             )
         }
         Err(_) => {
@@ -1144,6 +1283,18 @@ async fn handle_websocket_proxy(
         None => parsed.host_str().unwrap_or("127.0.0.1").to_string(),
     };
 
+    if parsed.scheme() != "https"
+        && upstream
+            .tls_sha256
+            .as_deref()
+            .is_some_and(|pin| !pin.trim().is_empty())
+    {
+        return text_response(
+            StatusCode::BAD_GATEWAY,
+            "Refusing plaintext ws:// connection when tls_sha256 pinning is configured",
+        );
+    }
+
     let tls_connector = if parsed.scheme() == "https" {
         match get_or_build_tls_connector(&state, upstream.tls_sha256.as_deref()) {
             Ok(c) => Some(c),
@@ -1158,13 +1309,13 @@ async fn handle_websocket_proxy(
         Err(err) => return text_response(StatusCode::BAD_GATEWAY, &err),
     };
 
-    // Build raw HTTP/1.1 Upgrade request with Origin & Cookie STRIPPED and Bearer INJECTED (CRLF-guarded)
+    // Build raw HTTP/1.1 Upgrade request with explicit header allowlist and Bearer INJECTED (CRLF-guarded)
     let mut raw_req = format!(
         "GET {path_and_query} HTTP/1.1\r\nHost: {upstream_host}\r\nAuthorization: Bearer {}\r\n",
         upstream.bearer_token
     );
     for (name, val) in req.headers().iter() {
-        if name == COOKIE || name == ORIGIN || name == HOST || name == AUTHORIZATION {
+        if !is_allowed_ws_upgrade_header(name) {
             continue;
         }
         if let Ok(v_str) = val.to_str() {
@@ -1552,5 +1703,28 @@ mod tests {
         );
 
         proxy.shutdown();
+    }
+
+    #[test]
+    fn rejects_traversal_paths_and_enforces_ws_allowlist() {
+        assert!(is_safe_proxy_path("/api/ui/health"));
+        assert!(!is_safe_proxy_path("/assets/../api/ui/health"));
+        assert!(!is_safe_proxy_path("/ws/nodes/../ports/tunnel"));
+        assert!(!is_safe_proxy_path("/ws/%2e%2e/ports/tunnel"));
+        assert!(!is_safe_proxy_path("//ws/ports/tunnel"));
+
+        assert!(is_allowed_webview_ws_path("/ws/system/events"));
+        assert!(is_allowed_webview_ws_path("/ws/superagent/stream"));
+        assert!(is_allowed_webview_ws_path("/ws/superagent/terminal"));
+        assert!(is_allowed_webview_ws_path("/ws/missions/m1/events"));
+        assert!(is_allowed_webview_ws_path("/ws/nodes/dev/terminal"));
+        assert!(is_allowed_webview_ws_path("/ws/operators/op1/terminal"));
+        assert!(!is_allowed_webview_ws_path("/ws/ports/tunnel"));
+        assert!(!is_allowed_webview_ws_path("/ws/unknown/route"));
+
+        assert_eq!(
+            escape_inline_script_json("\"</script><script>alert(1)</script>\""),
+            "\"\\u003c/script\\u003e\\u003cscript\\u003ealert(1)\\u003c/script\\u003e\""
+        );
     }
 }

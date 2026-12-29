@@ -868,6 +868,29 @@ async fn relay_tcp_connection(
         }
     };
 
+    if !is_tls
+        && upstream
+            .tls_sha256
+            .as_deref()
+            .is_some_and(|pin| !pin.trim().is_empty())
+    {
+        update_runtime_status(
+            &rt_state,
+            &entries,
+            &cb,
+            &last_emit,
+            "error",
+            Some(
+                tr(
+                    "已配置 tls_sha256 证书指纹，拒绝通过明文 ws:// 连接",
+                    "Refusing plaintext ws:// connection when tls_sha256 pinning is configured.",
+                )
+                .to_string(),
+            ),
+        );
+        return;
+    }
+
     let tls_connector = if is_tls {
         match get_or_build_tls_config(&tls_cache, upstream.tls_sha256.as_deref()) {
             Ok(cfg) => Some(tokio_tungstenite::Connector::Rustls(cfg)),

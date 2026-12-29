@@ -12,8 +12,9 @@ use crate::port_forward::{ForwardUpstream, PortForwardItem, PortForwardManager};
 use crate::proxy::{start_loopback_proxy, LoopbackProxyHandle, ProxyUpstream};
 use crate::servers::{
     delete_credential, is_valid_server_id, load_credentials, load_or_create_identity,
-    load_servers_config, parse_pairing_uri, random_hex, save_credential, save_servers_config,
-    ServerIdentity, ServerProfile, ServerTransport, ServersConfig,
+    load_servers_config, load_servers_config_strict, parse_pairing_uri, random_hex,
+    save_credential, save_servers_config, ServerIdentity, ServerProfile, ServerTransport,
+    ServersConfig,
 };
 use crate::tunnel::{pair_via_ssh, SshTunnelSupervisor};
 use serde::{Deserialize, Serialize};
@@ -740,14 +741,13 @@ fn relaunch_desktop_app(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
 ) -> Result<(), String> {
-    if let Some(hub) = app.try_state::<DesktopServerHub>() {
-        if hub.bridge_info_for_window(window.label()).is_remote_server {
-            return Err(tr(
-                "远端 Server 窗口不允许重启本机桌面端应用",
-                "Remote Server windows cannot restart the local desktop app.",
-            )
-            .to_string());
-        }
+    let ctx = ensure_trusted_window(&window, true)?;
+    if ctx.is_remote {
+        return Err(tr(
+            "远端 Server 窗口不允许重启本机桌面端应用",
+            "Remote Server windows cannot restart the local desktop app.",
+        )
+        .to_string());
     }
     #[cfg(windows)]
     launch_windows_installer()?;
@@ -2376,7 +2376,7 @@ fn restart_remote_server_for_window(app_handle: tauri::AppHandle, target_label: 
                         upstream.server_id, status, err_msg
                     ),
                 );
-                let _ = notifications::send_desktop_notification(
+                let _ = notifications::deliver_native_notification(
                     notifications::DesktopNotificationPayload {
                         id: None,
                         event_type: Some("server_restart".to_string()),
@@ -2453,7 +2453,7 @@ fn restart_remote_server_for_window(app_handle: tauri::AppHandle, target_label: 
             true,
         );
 
-        let _ = notifications::send_desktop_notification(
+        let _ = notifications::deliver_native_notification(
             notifications::DesktopNotificationPayload {
                 id: None,
                 event_type: Some("server_restart".to_string()),
@@ -2497,6 +2497,116 @@ fn is_bound_proxy(url: &url::Url, proxy_port: u16) -> bool {
         && url.scheme() == "http"
         && url.host_str() == Some("127.0.0.1")
         && url.port() == Some(proxy_port)
+}
+
+fn is_splash_origin(url: &url::Url) -> bool {
+    let scheme = url.scheme();
+    let host = url.host_str().unwrap_or_default();
+    if scheme == "tauri" && host == "localhost" {
+        return true;
+    }
+    if (scheme == "http" || scheme == "https") && host == "tauri.localhost" {
+        return true;
+    }
+    #[cfg(debug_assertions)]
+    {
+        if scheme == "http"
+            && matches!(host, "127.0.0.1" | "localhost")
+            && url.port() == Some(5173)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct WindowTrustContext {
+    pub server_id: String,
+    pub is_remote: bool,
+    #[allow(dead_code)]
+    pub is_splash: bool,
+}
+
+/// Enforces per-window IPC origin isolation (STRIDE C-01):
+/// Every Tauri command MUST come from either the window's own bound `LoopbackProxy` origin
+/// (`http://127.0.0.1:<proxy_port>`) or (when `allow_splash` is true) the built-in Tauri splash origin.
+pub(crate) fn ensure_trusted_window(
+    window: &tauri::WebviewWindow,
+    allow_splash: bool,
+) -> Result<WindowTrustContext, String> {
+    let url = window
+        .url()
+        .map_err(|_| "Could not verify window origin".to_string())?;
+    let hub = window
+        .app_handle()
+        .try_state::<DesktopServerHub>()
+        .ok_or_else(|| "DesktopServerHub unavailable".to_string())?;
+    let binding = hub
+        .windows
+        .lock()
+        .map_err(|_| "Window state unavailable".to_string())?
+        .get(window.label())
+        .cloned();
+    if let Some(b) = binding {
+        if is_bound_proxy(&url, b.proxy_port) {
+            return Ok(WindowTrustContext {
+                is_remote: b.server_id != "local",
+                server_id: b.server_id,
+                is_splash: false,
+            });
+        }
+    }
+    if allow_splash && is_splash_origin(&url) {
+        return Ok(WindowTrustContext {
+            server_id: "local".to_string(),
+            is_remote: false,
+            is_splash: true,
+        });
+    }
+    diag_log::log_line(
+        "ipc_guard",
+        &format!(
+            "Blocked untrusted IPC origin window={} url={}",
+            window.label(),
+            diag_log::sanitize_url(url.as_str())
+        ),
+    );
+    Err(tr(
+        "拒绝来自未绑定来源的桌面端 IPC 调用",
+        "Blocked desktop IPC call from an untrusted or unbound window origin.",
+    )
+    .to_string())
+}
+
+fn is_allowed_window_navigation(
+    app: &tauri::AppHandle,
+    label: &str,
+    target: &url::Url,
+) -> bool {
+    if is_splash_origin(target) {
+        return true;
+    }
+    if let Some(hub) = app.try_state::<DesktopServerHub>() {
+        if let Ok(guard) = hub.windows.lock() {
+            if let Some(binding) = guard.get(label) {
+                if is_bound_proxy(target, binding.proxy_port) {
+                    return true;
+                }
+            }
+        }
+        // Also permit navigation to any active proxy port registered by this app during server switch
+        if target.scheme() == "http" && target.host_str() == Some("127.0.0.1") {
+            if let Some(port) = target.port() {
+                if let Ok(proxies) = hub.proxies.lock() {
+                    if proxies.values().any(|p| p.proxy_port == port) {
+                        return true;
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 fn sync_window_menu(app: &tauri::AppHandle, label: &str) {
@@ -2549,6 +2659,7 @@ fn get_window_bridge_info(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
 ) -> Result<DesktopBridgeInfo, String> {
+    ensure_trusted_window(&window, true)?;
     let hub = app
         .try_state::<DesktopServerHub>()
         .ok_or_else(|| "DesktopServerHub unavailable".to_string())?;
@@ -2556,7 +2667,8 @@ fn get_window_bridge_info(
 }
 
 #[tauri::command]
-fn list_servers() -> ServersConfig {
+fn list_servers(window: tauri::WebviewWindow) -> Result<ServersConfig, String> {
+    ensure_trusted_window(&window, true)?;
     let mut config = load_servers_config(&muho_home_dir());
     // Only localize the built-in display name in the IPC response.
     for profile in &mut config.servers {
@@ -2564,7 +2676,7 @@ fn list_servers() -> ServersConfig {
             profile.name = tr("本机 (Local)", "Local").into();
         }
     }
-    config
+    Ok(config)
 }
 
 #[tauri::command]
@@ -2573,6 +2685,7 @@ async fn switch_server(
     window: tauri::WebviewWindow,
     server_id: String,
 ) -> Result<(), String> {
+    ensure_trusted_window(&window, true)?;
     let muho_home = muho_home_dir();
     let cfg = load_servers_config(&muho_home);
     if !cfg.servers.iter().any(|s| s.id == server_id) {
@@ -2593,14 +2706,15 @@ async fn switch_server(
     match res {
         Ok(()) => {
             if window.label() == "main" {
-                let latest_cfg = load_servers_config(&muho_home);
-                let _ = save_servers_config(
-                    &muho_home,
-                    ServersConfig {
-                        active_server: server_id,
-                        ..latest_cfg
-                    },
-                );
+                if let Ok(latest_cfg) = load_servers_config_strict(&muho_home) {
+                    let _ = save_servers_config(
+                        &muho_home,
+                        ServersConfig {
+                            active_server: server_id,
+                            ..latest_cfg
+                        },
+                    );
+                }
             }
             Ok(())
         }
@@ -2609,7 +2723,12 @@ async fn switch_server(
 }
 
 #[tauri::command]
-fn open_server_window(app: tauri::AppHandle, server_id: String) -> Result<String, String> {
+fn open_server_window(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    server_id: String,
+) -> Result<String, String> {
+    ensure_trusted_window(&window, true)?;
     let muho_home = muho_home_dir();
     let cfg = load_servers_config(&muho_home);
     let profile = cfg
@@ -2652,11 +2771,14 @@ fn open_server_window(app: tauri::AppHandle, server_id: String) -> Result<String
             )
         });
 
+    let nav_app = app.clone();
+    let nav_label = label.clone();
     let mut builder = tauri::WebviewWindowBuilder::new(
         &app,
         &label,
         tauri::WebviewUrl::App("index.html".into()),
     )
+    .on_navigation(move |target| is_allowed_window_navigation(&nav_app, &nav_label, target))
     .initialization_script(format!(
         "window.__MUHO_SPLASH_LOCALE__ = '{}';",
         Locale::current().tag()
@@ -2698,6 +2820,7 @@ async fn add_server_ssh(
     remote_port: Option<u16>,
     switch_now: Option<bool>,
 ) -> Result<ServerProfile, String> {
+    ensure_trusted_window(&window, true)?;
     let clean_id = id.trim().to_string();
     if !is_valid_server_id(&clean_id) {
         return Err(tr(
@@ -2746,7 +2869,7 @@ async fn add_server_ssh(
         display_name: pair_res.identity.as_ref().map(|i| i.display_name.clone()),
     };
 
-    let mut cfg = load_servers_config(&muho_home);
+    let mut cfg = load_servers_config_strict(&muho_home)?;
     cfg.servers.retain(|s| s.id != clean_id);
     cfg.servers.push(profile.clone());
     save_servers_config(&muho_home, cfg)?;
@@ -2768,14 +2891,15 @@ async fn add_server_ssh(
         match conn_res {
             Ok(()) => {
                 if window.label() == "main" {
-                    let latest = load_servers_config(&muho_home);
-                    let _ = save_servers_config(
-                        &muho_home,
-                        ServersConfig {
-                            active_server: clean_id,
-                            ..latest
-                        },
-                    );
+                    if let Ok(latest) = load_servers_config_strict(&muho_home) {
+                        let _ = save_servers_config(
+                            &muho_home,
+                            ServersConfig {
+                                active_server: clean_id,
+                                ..latest
+                            },
+                        );
+                    }
                 }
             }
             Err(err_payload) => {
@@ -2799,6 +2923,7 @@ async fn add_server_pair(
     pairing_uri: String,
     switch_now: Option<bool>,
 ) -> Result<ServerProfile, String> {
+    ensure_trusted_window(&window, true)?;
     let clean_id = id.trim().to_string();
     if !is_valid_server_id(&clean_id) {
         return Err(tr(
@@ -2894,7 +3019,7 @@ async fn add_server_pair(
         display_name: resp_display.or(payload.display_name),
     };
 
-    let mut cfg = load_servers_config(&muho_home);
+    let mut cfg = load_servers_config_strict(&muho_home)?;
     cfg.servers.retain(|s| s.id != clean_id);
     cfg.servers.push(profile.clone());
     save_servers_config(&muho_home, cfg)?;
@@ -2916,14 +3041,15 @@ async fn add_server_pair(
         match conn_res {
             Ok(()) => {
                 if window.label() == "main" {
-                    let latest = load_servers_config(&muho_home);
-                    let _ = save_servers_config(
-                        &muho_home,
-                        ServersConfig {
-                            active_server: clean_id,
-                            ..latest
-                        },
-                    );
+                    if let Ok(latest) = load_servers_config_strict(&muho_home) {
+                        let _ = save_servers_config(
+                            &muho_home,
+                            ServersConfig {
+                                active_server: clean_id,
+                                ..latest
+                            },
+                        );
+                    }
                 }
             }
             Err(err_payload) => {
@@ -2941,9 +3067,10 @@ async fn add_server_pair(
 #[tauri::command]
 fn remove_server(
     app: tauri::AppHandle,
-    _window: tauri::WebviewWindow,
+    window: tauri::WebviewWindow,
     server_id: String,
 ) -> Result<ServersConfig, String> {
+    ensure_trusted_window(&window, true)?;
     if server_id == "local" {
         return Err(tr(
             "内置本机 Server 不可删除",
@@ -2952,7 +3079,7 @@ fn remove_server(
         .to_string());
     }
     let muho_home = muho_home_dir();
-    let mut cfg = load_servers_config(&muho_home);
+    let mut cfg = load_servers_config_strict(&muho_home)?;
     if let Some(existing) = cfg.servers.iter().find(|s| s.id == server_id) {
         if let Some(ref cred_ref) = existing.credential_ref {
             let _ = delete_credential(&muho_home, cred_ref);
@@ -2993,11 +3120,23 @@ fn remove_server(
 }
 
 #[tauri::command]
-fn list_port_forwards(app: tauri::AppHandle) -> Result<Vec<PortForwardItem>, String> {
+fn list_port_forwards(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<Vec<PortForwardItem>, String> {
+    let ctx = ensure_trusted_window(&window, false)?;
     let hub = app
         .try_state::<DesktopServerHub>()
         .ok_or_else(|| "DesktopServerHub unavailable".to_string())?;
-    Ok(hub.port_forwards.list())
+    let all = hub.port_forwards.list();
+    if ctx.is_remote {
+        Ok(all
+            .into_iter()
+            .filter(|item| item.server_id == ctx.server_id)
+            .collect())
+    } else {
+        Ok(all)
+    }
 }
 
 #[tauri::command]
@@ -3010,6 +3149,7 @@ async fn start_port_forward(
     label: Option<String>,
     target_machine: Option<String>,
 ) -> Result<PortForwardItem, String> {
+    let ctx = ensure_trusted_window(&window, false)?;
     let win_label = window.label().to_string();
     let app_clone = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -3017,10 +3157,22 @@ async fn start_port_forward(
             .try_state::<DesktopServerHub>()
             .ok_or_else(|| "DesktopServerHub unavailable".to_string())?;
         let bridge = hub.bridge_info_for_window(&win_label);
-        let sid = server_id
+        let requested_sid = server_id
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
             .unwrap_or(bridge.active_server_id);
+        if ctx.is_remote && requested_sid != ctx.server_id {
+            return Err(tr(
+                "远端 Server 窗口仅允许管理当前所连接 Server 的端口转发",
+                "Remote Server windows can only manage port forwards for their own Server.",
+            )
+            .to_string());
+        }
+        let sid = if ctx.is_remote {
+            ctx.server_id
+        } else {
+            requested_sid
+        };
         let machine = target_machine
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
@@ -3084,12 +3236,33 @@ async fn start_port_forward(
 }
 
 #[tauri::command]
-async fn stop_port_forward(app: tauri::AppHandle, id: String) -> Result<(), String> {
+async fn stop_port_forward(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    id: String,
+) -> Result<(), String> {
+    let ctx = ensure_trusted_window(&window, false)?;
     let app_clone = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let hub = app_clone
             .try_state::<DesktopServerHub>()
             .ok_or_else(|| "DesktopServerHub unavailable".to_string())?;
+        if ctx.is_remote {
+            let owned = hub
+                .port_forwards
+                .list()
+                .into_iter()
+                .find(|item| item.id == id)
+                .map(|item| item.server_id == ctx.server_id)
+                .unwrap_or(false);
+            if !owned {
+                return Err(tr(
+                    "远端 Server 窗口无权停止其他 Server 的端口转发",
+                    "Remote Server windows cannot stop port forwards owned by another Server.",
+                )
+                .to_string());
+            }
+        }
         if let Some(sid) = hub.port_forwards.stop_forward(&id) {
             hub.cleanup_unused_server_resources(&app_clone, &sid);
         }
@@ -3107,8 +3280,17 @@ async fn stop_port_forward(app: tauri::AppHandle, id: String) -> Result<(), Stri
 #[tauri::command]
 async fn stop_server_port_forwards(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     server_id: String,
 ) -> Result<usize, String> {
+    let ctx = ensure_trusted_window(&window, false)?;
+    if ctx.is_remote && server_id != ctx.server_id {
+        return Err(tr(
+            "远端 Server 窗口无权停止其他 Server 的端口转发",
+            "Remote Server windows cannot stop port forwards owned by another Server.",
+        )
+        .to_string());
+    }
     let app_clone = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let hub = app_clone
@@ -3130,45 +3312,64 @@ async fn stop_server_port_forwards(
 }
 
 #[tauri::command]
-async fn write_local_clipboard(text: String) -> Result<usize, String> {
+async fn write_local_clipboard(
+    window: tauri::WebviewWindow,
+    text: String,
+) -> Result<usize, String> {
+    ensure_trusted_window(&window, true)?;
     tauri::async_runtime::spawn_blocking(move || local_ops::write_local_clipboard(&text))
         .await
         .map_err(|e| tr_format!("剪贴板任务异常: {e}", "Clipboard operation failed: {e}"))?
 }
 
 #[tauri::command]
-async fn read_local_clipboard_image() -> Result<Option<local_ops::LocalClipboardImagePayload>, String>
-{
-    tauri::async_runtime::spawn_blocking(local_ops::read_local_clipboard_image)
-        .await
-        .map_err(|e| {
-            tr_format!(
-                "读取本机剪贴板图片任务异常: {e}",
-                "Could not read the local clipboard image: {e}"
-            )
-        })?
+async fn read_local_clipboard_image(
+    window: tauri::WebviewWindow,
+) -> Result<Option<local_ops::LocalClipboardImagePayload>, String> {
+    let ctx = ensure_trusted_window(&window, false)?;
+    let allow_file_url = !ctx.is_remote;
+    tauri::async_runtime::spawn_blocking(move || {
+        local_ops::read_local_clipboard_image_with_options(allow_file_url)
+    })
+    .await
+    .map_err(|e| {
+        tr_format!(
+            "读取本机剪贴板图片任务异常: {e}",
+            "Could not read the local clipboard image: {e}"
+        )
+    })?
 }
 
 #[tauri::command]
-fn open_local_url(url: String) -> Result<String, String> {
+fn open_local_url(window: tauri::WebviewWindow, url: String) -> Result<String, String> {
+    ensure_trusted_window(&window, true)?;
     local_ops::open_local_url(&url)
 }
 
 #[tauri::command]
 fn open_local_path(
+    window: tauri::WebviewWindow,
     target: String,
     fallback_target: Option<String>,
     cwd: Option<String>,
 ) -> Result<local_ops::OpenLocalPathResult, String> {
-    local_ops::open_local_path(&target, fallback_target.as_deref(), cwd.as_deref())
+    let ctx = ensure_trusted_window(&window, false)?;
+    if ctx.is_remote {
+        // Remote Server windows may only reveal a local file in Finder/Explorer, never execute it.
+        local_ops::reveal_local_path(&target, fallback_target.as_deref(), cwd.as_deref())
+    } else {
+        local_ops::open_local_path(&target, fallback_target.as_deref(), cwd.as_deref())
+    }
 }
 
 #[tauri::command]
 async fn save_excalidraw_copy(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     name: String,
     content: String,
 ) -> Result<String, String> {
+    ensure_trusted_window(&window, false)?;
     let dir = app.path().download_dir().map_err(|e| e.to_string())?;
     tauri::async_runtime::spawn_blocking(move || {
         local_ops::save_excalidraw_copy(&dir, &name, &content)
@@ -3186,8 +3387,17 @@ async fn save_excalidraw_copy(
 #[tauri::command]
 async fn save_downloaded_file(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     request: tauri::ipc::Request<'_>,
 ) -> Result<String, String> {
+    let ctx = ensure_trusted_window(&window, false)?;
+    if ctx.is_remote {
+        return Err(tr(
+            "远端 Server 文件下载必须通过系统保存对话框确认路径（pick_download_destination）",
+            "Remote Server downloads must choose a destination via the native Save dialog.",
+        )
+        .to_string());
+    }
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err(tr("请提供文件原始数据", "Provide the raw file payload.").into());
     };
@@ -3216,9 +3426,11 @@ async fn save_downloaded_file(
 #[tauri::command]
 async fn pick_download_destination(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     sessions: tauri::State<'_, std::sync::Arc<local_ops::DownloadSessionManager>>,
     suggested_name: String,
 ) -> Result<Option<local_ops::PickedDownloadDestination>, String> {
+    ensure_trusted_window(&window, false)?;
     let default_dir = app.path().download_dir().ok();
     #[cfg(target_os = "macos")]
     let picked = {
@@ -3256,9 +3468,11 @@ async fn pick_download_destination(
 
 #[tauri::command]
 async fn write_download_chunk(
+    window: tauri::WebviewWindow,
     sessions: tauri::State<'_, std::sync::Arc<local_ops::DownloadSessionManager>>,
     request: tauri::ipc::Request<'_>,
 ) -> Result<Option<String>, String> {
+    ensure_trusted_window(&window, false)?;
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err(tr("请提供下载数据块", "Provide the raw download chunk.").into());
     };
@@ -3284,8 +3498,10 @@ async fn write_download_chunk(
 #[tauri::command]
 async fn open_temp_image(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     request: tauri::ipc::Request<'_>,
 ) -> Result<(), String> {
+    ensure_trusted_window(&window, false)?;
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err(tr("请提供图片原始数据", "Provide the original image data.").into());
     };
@@ -3314,12 +3530,20 @@ async fn open_temp_image(
 
 #[tauri::command]
 async fn open_temp_html_in_browser(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     name: String,
     html: String,
     source_key: Option<String>,
 ) -> Result<String, String> {
+    ensure_trusted_window(&window, false)?;
+    let dir = app
+        .path()
+        .app_cache_dir()
+        .map_err(|e| e.to_string())?
+        .join("html-preview");
     tauri::async_runtime::spawn_blocking(move || {
-        local_ops::open_temp_html_in_browser(&name, &html, source_key.as_deref())
+        local_ops::open_temp_html_in_browser(&dir, &name, &html, source_key.as_deref())
     })
     .await
     .map_err(|e| {
@@ -3418,6 +3642,9 @@ fn report_frontend_error(
     stack: Option<String>,
     url: Option<String>,
 ) {
+    if ensure_trusted_window(&window, true).is_err() {
+        return;
+    }
     let clean_url = url
         .as_deref()
         .map(diag_log::sanitize_url)
@@ -3438,8 +3665,10 @@ fn report_frontend_error(
 #[tauri::command]
 async fn copy_desktop_diagnostics(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     extra: Option<String>,
 ) -> Result<String, String> {
+    ensure_trusted_window(&window, true)?;
     let app_clone = app.clone();
     let report = tauri::async_runtime::spawn_blocking(move || {
         let text = build_diagnostic_report(&app_clone, extra.as_deref());
@@ -3461,6 +3690,7 @@ fn get_startup_error(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
 ) -> Option<StartupErrorPayload> {
+    ensure_trusted_window(&window, true).ok()?;
     let state = app.try_state::<ManagedDaemon>()?;
     state
         .last_errors
@@ -3476,6 +3706,7 @@ fn retry_desktop_startup(
     restart_daemon: Option<bool>,
     hc_action: Option<String>,
 ) -> Result<(), String> {
+    ensure_trusted_window(&window, true)?;
     let sanitized_hc = match hc_action.as_deref() {
         Some("start") => Some("start".to_string()),
         Some("restart") => Some("restart".to_string()),
@@ -3631,7 +3862,7 @@ pub fn run() {
                                 "diag",
                                 &format!("Menu copy_diagnostics copied={copied} bytes={}", report.len()),
                             );
-                            let _ = notifications::send_desktop_notification(
+                            let _ = notifications::deliver_native_notification(
                                 notifications::DesktopNotificationPayload {
                                     id: None,
                                     event_type: Some("diagnostics".to_string()),
@@ -3677,19 +3908,37 @@ pub fn run() {
             if let Some(hub) = handle.try_state::<DesktopServerHub>() {
                 let app_for_pf = handle.clone();
                 hub.port_forwards.set_on_change(Arc::new(move |items| {
-                    if let Ok(json) = serde_json::to_string(&items) {
-                        let script = format!(
-                            "window.dispatchEvent(new CustomEvent('muho:port-forwards-changed', {{ detail: {json} }}));"
-                        );
-                        for (_, win) in app_for_pf.webview_windows() {
-                            // Only dispatch into loaded LoopbackProxy windows (skip splash pages)
-                            let is_proxy_page = win
-                                .url()
-                                .map(|u| u.as_str().starts_with("http://127.0.0.1:"))
-                                .unwrap_or(false);
-                            if is_proxy_page {
-                                let _ = win.eval(&script);
-                            }
+                    let Some(hub_ref) = app_for_pf.try_state::<DesktopServerHub>() else {
+                        return;
+                    };
+                    for (label, win) in app_for_pf.webview_windows() {
+                        let binding = hub_ref
+                            .windows
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.get(&label).cloned());
+                        let Some(b) = binding else { continue };
+                        let url_ok = win
+                            .url()
+                            .map(|u| is_bound_proxy(&u, b.proxy_port))
+                            .unwrap_or(false);
+                        if !url_ok {
+                            continue;
+                        }
+                        // Scope remote Server windows strictly to their own Server's forwards (STRIDE M-13)
+                        let filtered: Vec<&PortForwardItem> = if b.server_id != "local" {
+                            items
+                                .iter()
+                                .filter(|item| item.server_id == b.server_id)
+                                .collect()
+                        } else {
+                            items.iter().collect()
+                        };
+                        if let Ok(json) = serde_json::to_string(&filtered) {
+                            let script = format!(
+                                "window.dispatchEvent(new CustomEvent('muho:port-forwards-changed', {{ detail: {json} }}));"
+                            );
+                            let _ = win.eval(&script);
                         }
                     }
                 }));

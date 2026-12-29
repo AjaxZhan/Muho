@@ -245,6 +245,32 @@ pub fn load_servers_config(muho_home: &Path) -> ServersConfig {
     normalize_servers_config(parsed)
 }
 
+/// Strict loader used before mutating `servers.yaml` so a syntax error or transient read error
+/// never overwrites existing remote server profiles with defaults (LESSONS_LEARNED.md §5).
+pub fn load_servers_config_strict(muho_home: &Path) -> Result<ServersConfig, String> {
+    let path = muho_home.join("servers.yaml");
+    if !path.exists() {
+        return Ok(normalize_servers_config(ServersConfig {
+            version: 1,
+            active_server: "local".to_string(),
+            servers: vec![builtin_local_profile()],
+        }));
+    }
+    let raw = fs::read_to_string(&path).map_err(|e| {
+        tr_format!(
+            "读取 servers.yaml 失败（拒绝覆盖）: {e}",
+            "Could not read servers.yaml. Write canceled: {e}"
+        )
+    })?;
+    let parsed: ServersConfig = serde_yaml::from_str(&raw).map_err(|e| {
+        tr_format!(
+            "解析 servers.yaml 失败（拒绝覆盖）: {e}",
+            "Could not parse servers.yaml. Write canceled: {e}"
+        )
+    })?;
+    Ok(normalize_servers_config(parsed))
+}
+
 pub fn save_servers_config(muho_home: &Path, cfg: ServersConfig) -> Result<ServersConfig, String> {
     let _guard = config_io_lock().lock().unwrap_or_else(|e| e.into_inner());
     let normalized = normalize_servers_config(cfg);
@@ -402,6 +428,18 @@ pub fn parse_pairing_uri(raw: &str) -> Result<PairingPayload, String> {
         )
         .to_string());
     }
+    if payload
+        .tls_sha256
+        .as_deref()
+        .is_some_and(|pin| !pin.trim().is_empty())
+        && parsed.scheme() != "https"
+    {
+        return Err(tr(
+            "配对串指定了 tls_sha256 证书指纹，但 Server URL 不是 https://（拒绝降级为明文 HTTP）",
+            "Pairing link specifies a tls_sha256 fingerprint, so the Server URL must use https://.",
+        )
+        .to_string());
+    }
     Ok(payload)
 }
 
@@ -471,6 +509,19 @@ mod tests {
         let loaded = load_servers_config(&dir);
         assert_eq!(loaded.active_server, "mac-mini");
         assert_eq!(loaded.servers.len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rejects_tls_pin_over_http_and_corrupt_servers_yaml_on_strict_load() {
+        let json = r#"{"url":"http://mac.ts.net:3721","code":"0123456789abcdef01234567","server_id":"srv_123","tls_sha256":"deadbeef"}"#;
+        let uri = format!("muho-pair://{}", URL_SAFE_NO_PAD.encode(json.as_bytes()));
+        assert!(parse_pairing_uri(&uri).is_err());
+
+        let dir = std::env::temp_dir().join(format!("muho-rust-corrupt-{}", random_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("servers.yaml"), "servers: [unterminated").unwrap();
+        assert!(load_servers_config_strict(&dir).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 }
