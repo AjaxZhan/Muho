@@ -1,0 +1,116 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="drawio" version="32.4.1">
+  <diagram id="orca-sessions" name="Bot 与 Session">
+    <mxGraphModel grid="0" page="1" pageScale="1" pageWidth="1104" pageHeight="561" background="#FFFFFF">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="title" value="Orca 中的一个 Bot 可以管理多个 Session" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;text;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;fontSize=35;fontStyle=1;fontColor=#102740;" vertex="1" parent="1">
+          <mxGeometry x="32" y="21" width="1040" height="54" as="geometry" />
+        </mxCell>
+        <mxCell id="bot" value="" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;rounded=1;absoluteArcSize=1;arcSize=24;container=1;collapsible=0;strokeWidth=1.8;fillColor=#123457;strokeColor=#123457;" vertex="1" parent="1">
+          <mxGeometry x="32" y="98" width="1040" height="108" as="geometry" />
+        </mxCell>
+        <mxCell id="bot-label" value="Bot" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;text;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;fontSize=34;fontStyle=1;fontColor=#FFFFFF;" vertex="1" parent="bot">
+          <mxGeometry x="16" y="15" width="215" height="41" as="geometry" />
+        </mxCell>
+        <mxCell id="bot-id" value="持久身份" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;text;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;fontSize=22;fontStyle=0;fontColor=#D4E7FF;" vertex="1" parent="bot">
+          <mxGeometry x="16" y="58" width="215" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="folder" value="Bot Home" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;text;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;fontSize=27;fontStyle=1;fontColor=#FFFFFF;" vertex="1" parent="bot">
+          <mxGeometry x="265" y="15" width="330" height="41" as="geometry" />
+        </mxCell>
+        <mxCell id="folder-info" value="各会话共用工作目录" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;text;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;fontSize=22;fontStyle=0;fontColor=#D4E7FF;" vertex="1" parent="bot">
+          <mxGeometry x="265" y="58" width="330" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="memory" value="角色与长期记忆" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;text;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;fontSize=26;fontStyle=1;fontColor=#FFFFFF;" vertex="1" parent="bot">
+          <mxGeometry x="622" y="15" width="400" height="41" as="geometry" />
+        </mxCell>
+        <mxCell id="memory-files" value="SOUL.md  ·  MEMORY.md" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;text;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;fontSize=22;fontStyle=0;fontColor=#D4E7FF;" vertex="1" parent="bot">
+          <mxGeometry x="622" y="58" width="400" height="36" as="geometry" />
+        </mxCell>
+        <mxCell id="divider-246" value="" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;strokeColor=none;fillColor=#527492;" vertex="1" parent="bot">
+          <mxGeometry x="246" y="22" width="1.5" height="64" as="geometry" />
+        </mxCell>
+        <mxCell id="divider-614" value="" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;strokeColor=none;fillColor=#527492;" vertex="1" parent="bot">
+          <mxGeometry x="614" y="22" width="1.5" height="64" as="geometry" />
+        </mxCell>
+        <mxCell id="owner" value="" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;rounded=1;absoluteArcSize=1;arcSize=24;container=1;collapsible=0;strokeWidth=1.8;fillColor=#EDF4FF;strokeColor=#8FB5EB;" vertex="1" parent="1">
+          <mxGeometry x="32" y="263" width="245" height="112" as="geometry" />
+        </mxCell>
+        <mxCell id="owner-type" value="个人主会话" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;text;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;fontSize=26;fontStyle=1;fontColor=#153F79;" vertex="1" parent="owner">
+          <mxGeometry x="2" y="14" width="241" height="41" as="geometry" />
+        </mxCell>
+        <mxCell id="owner-note" value="与所有者持续对话" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;text;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;fontSize=21;fontStyle=0;fontColor=#274E7C;" vertex="1" parent="owner">
+          <mxGeometry x="2" y="60" width="241" height="35" as="geometry" />
+        </mxCell>
+        <mxCell id="bot-to-owner" edge="1" parent="1" source="bot" target="owner" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.11778846153846154;exitY=1;entryX=0.5;entryY=0;strokeColor=#4079C9;strokeWidth=2.5;endArrow=block;endFill=1;endSize=7;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="teammate" value="" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;rounded=1;absoluteArcSize=1;arcSize=24;container=1;collapsible=0;strokeWidth=1.8;fillColor=#EDF4FF;strokeColor=#8FB5EB;" vertex="1" parent="1">
+          <mxGeometry x="297" y="263" width="245" height="112" as="geometry" />
+        </mxCell>
+        <mxCell id="teammate-type" value="成员会话" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;text;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;fontSize=26;fontStyle=1;fontColor=#153F79;" vertex="1" parent="teammate">
+          <mxGeometry x="2" y="14" width="241" height="41" as="geometry" />
+        </mxCell>
+        <mxCell id="teammate-note" value="成员各有独立主会话" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;text;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;fontSize=21;fontStyle=0;fontColor=#274E7C;" vertex="1" parent="teammate">
+          <mxGeometry x="2" y="60" width="241" height="35" as="geometry" />
+        </mxCell>
+        <mxCell id="bot-to-teammate" edge="1" parent="1" source="bot" target="teammate" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.37259615384615385;exitY=1;entryX=0.5;entryY=0;strokeColor=#4079C9;strokeWidth=2.5;endArrow=block;endFill=1;endSize=7;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="thread" value="" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;rounded=1;absoluteArcSize=1;arcSize=24;container=1;collapsible=0;strokeWidth=1.8;fillColor=#EDF4FF;strokeColor=#8FB5EB;" vertex="1" parent="1">
+          <mxGeometry x="562" y="263" width="245" height="112" as="geometry" />
+        </mxCell>
+        <mxCell id="thread-type" value="外部线程会话" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;text;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;fontSize=26;fontStyle=1;fontColor=#153F79;" vertex="1" parent="thread">
+          <mxGeometry x="2" y="14" width="241" height="41" as="geometry" />
+        </mxCell>
+        <mxCell id="thread-note" value="跟进群聊中的提问" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;text;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;fontSize=21;fontStyle=0;fontColor=#274E7C;" vertex="1" parent="thread">
+          <mxGeometry x="2" y="60" width="241" height="35" as="geometry" />
+        </mxCell>
+        <mxCell id="bot-to-thread" edge="1" parent="1" source="bot" target="thread" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.6274038461538461;exitY=1;entryX=0.5;entryY=0;strokeColor=#4079C9;strokeWidth=2.5;endArrow=block;endFill=1;endSize=7;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="automation" value="" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;rounded=1;absoluteArcSize=1;arcSize=24;container=1;collapsible=0;strokeWidth=1.8;fillColor=#EDF4FF;strokeColor=#8FB5EB;" vertex="1" parent="1">
+          <mxGeometry x="827" y="263" width="245" height="112" as="geometry" />
+        </mxCell>
+        <mxCell id="automation-type" value="自动化会话" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;text;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;fontSize=26;fontStyle=1;fontColor=#153F79;" vertex="1" parent="automation">
+          <mxGeometry x="2" y="14" width="241" height="41" as="geometry" />
+        </mxCell>
+        <mxCell id="automation-note" value="定时任务可另开会话" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;text;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;fontSize=21;fontStyle=0;fontColor=#274E7C;" vertex="1" parent="automation">
+          <mxGeometry x="2" y="60" width="241" height="35" as="geometry" />
+        </mxCell>
+        <mxCell id="bot-to-automation" edge="1" parent="1" source="bot" target="automation" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.8822115384615384;exitY=1;entryX=0.5;entryY=0;strokeColor=#4079C9;strokeWidth=2.5;endArrow=block;endFill=1;endSize=7;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="local" value="" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;rounded=1;absoluteArcSize=1;arcSize=24;container=1;collapsible=0;strokeWidth=1.8;fillColor=#E4F7F1;strokeColor=#62B6A3;" vertex="1" parent="1">
+          <mxGeometry x="32" y="445" width="510" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="local-title" value="本地 Worker" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;text;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;fontSize=25;fontStyle=1;fontColor=#075E52;" vertex="1" parent="local">
+          <mxGeometry x="6" y="6" width="498" height="38" as="geometry" />
+        </mxCell>
+        <mxCell id="local-detail" value="在独立 Worktree 中修改代码" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;text;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;fontSize=21;fontStyle=0;fontColor=#155F56;" vertex="1" parent="local">
+          <mxGeometry x="6" y="44" width="498" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="owner-to-local" edge="1" parent="1" source="owner" target="local" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;entryX=0.24019607843137256;entryY=0;strokeColor=#138C7A;strokeWidth=2.5;endArrow=block;endFill=1;endSize=7;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="remote" value="" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;rounded=1;absoluteArcSize=1;arcSize=24;container=1;collapsible=0;strokeWidth=1.8;fillColor=#E4F7F1;strokeColor=#62B6A3;" vertex="1" parent="1">
+          <mxGeometry x="562" y="445" width="510" height="84" as="geometry" />
+        </mxCell>
+        <mxCell id="remote-title" value="远端 Worker" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;text;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;fontSize=25;fontStyle=1;fontColor=#075E52;" vertex="1" parent="remote">
+          <mxGeometry x="6" y="6" width="498" height="38" as="geometry" />
+        </mxCell>
+        <mxCell id="remote-detail" value="在远端机器上运行评测" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;text;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;fontSize=21;fontStyle=0;fontColor=#155F56;" vertex="1" parent="remote">
+          <mxGeometry x="6" y="44" width="498" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="automation-to-remote" edge="1" parent="1" source="automation" target="remote" style="edgeStyle=orthogonalEdgeStyle;rounded=1;orthogonalLoop=1;jettySize=auto;html=1;exitX=0.5;exitY=1;entryX=0.7598039215686274;entryY=0;strokeColor=#138C7A;strokeWidth=2.5;endArrow=block;endFill=1;endSize=7;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="dispatch" value="各会话分别保存对话历史，可按需委派任务" style="html=1;whiteSpace=wrap;fontFamily=PingFang SC;text;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;fontSize=22;fontStyle=1;fontColor=#25425C;" vertex="1" parent="1">
+          <mxGeometry x="230" y="383" width="644" height="52" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>
