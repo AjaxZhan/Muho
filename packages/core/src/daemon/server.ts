@@ -4604,6 +4604,9 @@ export class MuhoDaemon {
       app.get(`${prefix}/system/hc/check`, async (c) => {
         const force = c.req.query('force') === 'true' || c.req.query('force') === '1';
         const result = await this.hcUpdater.checkForUpdates({ force });
+        if (force) {
+          this.broadcastGlobalEvent({ type: 'system.hc_update_status', status: result });
+        }
         return c.json(result);
       });
 
@@ -4622,6 +4625,12 @@ export class MuhoDaemon {
             force: body.force === true,
             syncRemotes: body.syncRemotes === true,
           });
+          void this.hcUpdater
+            .checkForUpdates({ force: false })
+            .then((status) => {
+              this.broadcastGlobalEvent({ type: 'system.hc_update_status', status });
+            })
+            .catch(() => {});
           return c.json(res);
         } catch (err) {
           const message = err instanceof Error ? err.message : String(err);
@@ -4651,6 +4660,9 @@ export class MuhoDaemon {
           force,
           runtimeByClient,
         });
+        if (force) {
+          this.broadcastGlobalEvent({ type: 'system.harness_update_status', status: result });
+        }
         return c.json(result);
       });
 
@@ -13584,27 +13596,33 @@ export class MuhoDaemon {
         this.sleepMonitorTimer.unref();
       }
       // Periodic background update check (notify-only; never auto-restarts)
+      const runBackgroundUpdateChecks = () => {
+        if (!this.updater.getStatus().config.autoCheck) return;
+        void this.updater.checkForUpdates({ force: false }).catch(() => {});
+        void this.hcUpdater
+          .checkForUpdates({ force: false })
+          .then((status) => {
+            this.broadcastGlobalEvent({ type: 'system.hc_update_status', status });
+          })
+          .catch(() => {});
+        void (async () => {
+          const runtimeByClient = await this.collectLocalHarnessRuntimeInfo().catch(() => undefined);
+          const status = await this.harnessUpdater.checkForUpdates({
+            force: false,
+            runtimeByClient,
+          });
+          this.broadcastGlobalEvent({ type: 'system.harness_update_status', status });
+        })().catch(() => {});
+      };
+
       const initialCheckTimer = setTimeout(() => {
         this.wakeFollowupTimers.delete(initialCheckTimer);
-        if (this.updater.getStatus().config.autoCheck) {
-          void this.updater.checkForUpdates({ force: false }).catch(() => {});
-          void this.hcUpdater.checkForUpdates({ force: false }).catch(() => {});
-          void this.harnessUpdater.checkForUpdates({ force: false }).catch(() => {});
-        }
+        runBackgroundUpdateChecks();
       }, 10_000);
       if (typeof initialCheckTimer.unref === 'function') initialCheckTimer.unref();
       this.wakeFollowupTimers.add(initialCheckTimer);
 
-      this.updateCheckTimer = setInterval(
-        () => {
-          if (this.updater.getStatus().config.autoCheck) {
-            void this.updater.checkForUpdates({ force: false }).catch(() => {});
-            void this.hcUpdater.checkForUpdates({ force: false }).catch(() => {});
-            void this.harnessUpdater.checkForUpdates({ force: false }).catch(() => {});
-          }
-        },
-        6 * 60 * 60 * 1000,
-      );
+      this.updateCheckTimer = setInterval(runBackgroundUpdateChecks, 6 * 60 * 60 * 1000);
       if (typeof this.updateCheckTimer.unref === 'function') {
         this.updateCheckTimer.unref();
       }
