@@ -899,6 +899,13 @@ export const App: React.FC<AppProps> = ({
   }, [daemonState, connectToDaemon, pushToast]);
 
   // Quietly probe cached update status to drive Settings badge and lightweight corner notice
+  const isMuhoUpdateActivePhase = (phase: MuhoUpdateStatus['phase'] | undefined) =>
+    phase === 'checking' ||
+    phase === 'downloading' ||
+    phase === 'verifying' ||
+    phase === 'installing' ||
+    phase === 'ready_to_restart';
+
   const refreshCachedUpdateStatus = useCallback(async (allowAutoCheck: boolean) => {
     try {
       const [muhoUpd, hcUpd, harnessUpd] = await Promise.all([
@@ -912,8 +919,7 @@ export const App: React.FC<AppProps> = ({
       if (
         allowAutoCheck &&
         muhoUpd?.config?.autoCheck &&
-        muhoUpd.phase === 'idle' &&
-        !muhoUpd.updateAvailable
+        !isMuhoUpdateActivePhase(muhoUpd.phase)
       ) {
         const checked = await daemonApi.checkMuhoUpdate(false).catch(() => null);
         if (checked) setMuhoUpdateStatus(checked);
@@ -931,7 +937,8 @@ export const App: React.FC<AppProps> = ({
       return;
     }
     let cancelled = false;
-    void (async () => {
+    let lastVisibleCheckAt = Date.now();
+    const runProbe = async () => {
       try {
         const [muhoUpd, hcUpd, harnessUpd] = await Promise.all([
           daemonApi.getMuhoUpdateStatus().catch(() => null),
@@ -944,8 +951,7 @@ export const App: React.FC<AppProps> = ({
         if (harnessUpd) setHarnessUpdateCheck(harnessUpd);
         if (
           muhoUpd?.config?.autoCheck &&
-          muhoUpd.phase === 'idle' &&
-          !muhoUpd.updateAvailable
+          !isMuhoUpdateActivePhase(muhoUpd.phase)
         ) {
           const checked = await daemonApi.checkMuhoUpdate(false).catch(() => null);
           if (!cancelled && checked) setMuhoUpdateStatus(checked);
@@ -953,11 +959,50 @@ export const App: React.FC<AppProps> = ({
       } catch {
         // Ignore background probe failures
       }
-    })();
+    };
+    void runProbe();
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return;
+      const now = Date.now();
+      if (now - lastVisibleCheckAt < 5 * 60 * 1000) return;
+      lastVisibleCheckAt = now;
+      void runProbe();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       cancelled = true;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [daemonConnected]);
+
+  const prevMuhoUpdatePhaseRef = useRef<MuhoUpdateStatus['phase'] | null>(null);
+  useEffect(() => {
+    const prev = prevMuhoUpdatePhaseRef.current;
+    const curr = muhoUpdateStatus?.phase ?? null;
+    prevMuhoUpdatePhaseRef.current = curr;
+    const wasInstalling =
+      prev === 'downloading' || prev === 'verifying' || prev === 'installing';
+    if (
+      wasInstalling &&
+      curr === 'error' &&
+      !(activeView === 'settings' && settingsSection === 'system')
+    ) {
+      pushToast({
+        tone: 'warning',
+        title: tr('Muho 更新失败'),
+        description: muhoUpdateStatus?.error ?? undefined,
+        actionLabel: tr('查看详情'),
+        onAction: () => {
+          if (activeView !== 'settings') {
+            setPrevNonSettingsView(activeView);
+          }
+          setSettingsSection('system');
+          setActiveView('settings');
+        },
+      });
+    }
+  }, [muhoUpdateStatus?.phase, muhoUpdateStatus?.error, activeView, settingsSection, pushToast]);
 
   const prevActiveViewForUpdatesRef = useRef(activeView);
   useEffect(() => {

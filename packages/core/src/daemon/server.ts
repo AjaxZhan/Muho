@@ -997,6 +997,7 @@ export class MuhoDaemon {
   private sleepMonitorTimer: ReturnType<typeof setInterval> | null = null;
   private sleepPollInFlight = false;
   private updateCheckTimer: ReturnType<typeof setInterval> | null = null;
+  private muhoUpdateCheckTimer: ReturnType<typeof setInterval> | null = null;
   private ptyHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private wakeFollowupTimers = new Set<ReturnType<typeof setTimeout>>();
   private lastMachineStates = new Map<string, string>();
@@ -13626,6 +13627,18 @@ export class MuhoDaemon {
       if (typeof this.updateCheckTimer.unref === 'function') {
         this.updateCheckTimer.unref();
       }
+      // Check Muho product releases more frequently (30 min; uses GitHub ETag 304 so unchanged polls cost 0 quota)
+      this.muhoUpdateCheckTimer = setInterval(
+        () => {
+          if (this.updater.getStatus().config.autoCheck) {
+            void this.updater.checkForUpdates({ force: false }).catch(() => {});
+          }
+        },
+        30 * 60 * 1000,
+      );
+      if (typeof this.muhoUpdateCheckTimer.unref === 'function') {
+        this.muhoUpdateCheckTimer.unref();
+      }
     }
 
     return this.runtimeInfo;
@@ -14137,6 +14150,10 @@ export class MuhoDaemon {
     if (this.updateCheckTimer) {
       clearInterval(this.updateCheckTimer);
       this.updateCheckTimer = null;
+    }
+    if (this.muhoUpdateCheckTimer) {
+      clearInterval(this.muhoUpdateCheckTimer);
+      this.muhoUpdateCheckTimer = null;
     }
     for (const t of this.wakeFollowupTimers) {
       clearTimeout(t);

@@ -26,7 +26,7 @@ import {
   type MuhoRuntimeMode,
 } from './runtime-info.ts';
 
-const CHECK_CACHE_TTL_MS = 6 * 60 * 60 * 1000;
+const CHECK_CACHE_TTL_MS = 30 * 60 * 1000;
 const SYSTEM_PROXY_CACHE_TTL_MS = 5_000;
 
 export interface ResolvedSystemProxy {
