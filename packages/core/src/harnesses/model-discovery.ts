@@ -609,7 +609,7 @@ export async function discoverHarnessModels(
     }
 
     case 'omp': {
-      const jsonRes = await execCliText(['omp', 'models', '--json'], { timeoutMs: 8_000 });
+      const jsonRes = await execCliText(['omp', 'models', '--json'], { timeoutMs: 15_000 });
       if (jsonRes.ok) {
         const models = parseOmpModelsJson(jsonRes.stdout);
         result = {

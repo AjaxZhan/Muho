@@ -62,6 +62,7 @@ describe('Local Harness version parsing & install-method detection', () => {
     expect(extractSemverFromOutput('rust-v0.177.4')).toBe('0.177.4');
     expect(extractSemverFromOutput('v2.5.1-beta.2')).toBe('2.5.1-beta.2');
     expect(extractSemverFromOutput('\x1b[32m2.9.0\x1b[0m')).toBe('2.9.0');
+    expect(extractSemverFromOutput('omp/19.8.15\n')).toBe('19.8.15');
     expect(extractSemverFromOutput('not a version')).toBeNull();
     expect(extractSemverFromOutput(null)).toBeNull();
   });

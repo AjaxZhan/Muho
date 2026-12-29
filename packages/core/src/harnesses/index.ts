@@ -1255,7 +1255,7 @@ export class OmpAdapter implements HarnessAdapter {
   }
 
   private buildBaseFlags(ctx: NodeLaunchContext, assets: PreparedAssets): string[] {
-    const flags: string[] = [];
+    const flags: string[] = ['--allow-home'];
     const cfg = ctx.node.agent?.config;
     if (cfg?.model) flags.push('--model', cfg.model);
     if (cfg?.effort) flags.push('--thinking', cfg.effort);
@@ -1478,8 +1478,8 @@ export function listHarnessMetadata(): Array<{
     {
       client: 'omp',
       launchSyntax:
-        'omp --yolo [--model <model>] [--thinking <level>] [--append-system-prompt ...] [--hook <path>]',
-      resumeSyntax: 'omp --session <session_id_or_path> --yolo',
+        'omp --allow-home --yolo [--model <model>] [--thinking <level>] [--append-system-prompt ...] [--hook <path>]',
+      resumeSyntax: 'omp --session <session_id_or_path> --allow-home --yolo',
       capabilities: ADAPTER_REGISTRY.omp.capabilities,
       providerMode: 'native_inherited',
     },

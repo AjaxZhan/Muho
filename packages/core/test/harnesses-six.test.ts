@@ -1264,6 +1264,7 @@ describe('Seven-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi, om
     const launch = adapter.buildLaunchArgv(defaultCtx, assets);
     expect(launch.argv).toEqual([
       'omp',
+      '--allow-home',
       '--model',
       'anthropic/claude-sonnet-4-5',
       '--thinking',

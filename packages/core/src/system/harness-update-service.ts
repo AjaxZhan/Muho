@@ -147,7 +147,7 @@ const HARNESS_SPECS: Record<HarnessClient, HarnessSpec> = {
     binary: 'omp',
     npmPackage: '@oh-my-pi/pi-coding-agent',
     githubRepo: 'can1357/oh-my-pi',
-    installCommand: 'bun install -g @oh-my-pi/pi-coding-agent',
+    installCommand: 'curl -fsSL https://omp.sh/install | sh',
   },
 };
 
