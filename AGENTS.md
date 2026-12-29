@@ -4,6 +4,7 @@
 - **Canonical Vocabulary**: Read [docs/GLOSSARY.md](./docs/GLOSSARY.md) before introducing or renaming domain terms.
 - **Engineering Lessons & Guardrails**: **MUST READ** [docs/LESSONS_LEARNED.md](./docs/LESSONS_LEARNED.md) before modifying frontend state, Desktop/Tauri proxy & packaging, disk/credential/symlink writes, or CI/release workflows.
 - **Documentation Hub**: Start at [docs/README.md](./docs/README.md).
+- **Working Documents**: Keep interim research, drafts, and their diagrams together in the Git-ignored `docs/local/` directory.
 
 ## Code ↔ Design Map
 

@@ -32,6 +32,9 @@ apps/desktop/src-tauri/gen/
 .archify/
 docs/diagrams/*.delivery.json
 
+# Local research, working notes, drafts and their diagrams
+/docs/local/
+
 # OS & editor junk
 .DS_Store
 Thumbs.db
