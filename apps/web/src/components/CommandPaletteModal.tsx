@@ -9,6 +9,7 @@ import {
   CornerDownLeft,
   FolderKanban,
   FileDiff,
+  Columns2,
 } from 'lucide-react';
 import { Mission, nodeDisplayName } from '../types/muho';
 import { matchesTip, type TipId, workbenchTips } from '../utils/workbenchTips';
@@ -36,6 +37,14 @@ interface CommandPaletteModalProps {
   attachAction?: { title: string; run: () => void };
   onOpenShared?: () => void;
   onOpenGitChanges?: () => void;
+  splitCommands?: Array<{
+    id: string;
+    title: string;
+    subtitle?: string;
+    shortcut?: string;
+    keywords: string;
+    run: () => void;
+  }>;
 }
 
 export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
@@ -48,6 +57,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
   attachAction,
   onOpenShared,
   onOpenGitChanges,
+  splitCommands,
 }) => {
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(0);
@@ -82,6 +92,21 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
         icon: <FileDiff className="h-3.5 w-3.5 text-amber-500" />,
         run: () => onOpenGitChanges(),
       });
+    }
+
+    if (activeMission && splitCommands && splitCommands.length > 0) {
+      for (const cmd of splitCommands) {
+        list.push({
+          id: `split-${cmd.id}`,
+          group: tr('分屏与布局'),
+          title: cmd.title,
+          subtitle: cmd.subtitle,
+          meta: cmd.shortcut,
+          keywords: `${cmd.keywords} split 分屏 pane 窗格 layout 布局`,
+          icon: <Columns2 className="h-3.5 w-3.5 text-accent" />,
+          run: cmd.run,
+        });
+      }
     }
 
     for (const m of missions) {
@@ -134,7 +159,7 @@ export const CommandPaletteModal: React.FC<CommandPaletteModalProps> = ({
     }
 
     return list;
-  }, [getLocale(), missions, activeMissionId, onJumpToNode, onSelectMission, onOpenShared, onOpenGitChanges]);
+  }, [getLocale(), missions, activeMissionId, onJumpToNode, onSelectMission, onOpenShared, onOpenGitChanges, splitCommands]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();

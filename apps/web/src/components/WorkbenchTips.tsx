@@ -16,7 +16,11 @@ function KeyboardShortcuts() {
   const mod = mac ? '⌘' : 'Ctrl';
   const keys: Array<[string, string]> = [
     [tr('搜索工作台'), mod + ' K'],
-    [tr('分屏查看会话'), mod + ' \\'],
+    [tr('向右分屏'), mac ? '⌘ D' : 'Ctrl Alt \\'],
+    [tr('向下分屏'), mac ? '⌘ ⌥ D' : 'Ctrl Alt -'],
+    [tr('方向切换窗格'), mac ? '⌘ ⌥ ←/→/↑/↓' : 'Ctrl Alt ←/→/↑/↓'],
+    [tr('放大 / 还原当前窗格'), mac ? '⌘ ⇧ ↵' : 'Ctrl Shift Enter'],
+    [tr('关闭当前分屏'), mac ? '⌘ ⇧ W' : 'Ctrl Shift W'],
     [tr('右侧文件辅佐'), mod + ' Shift E'],
     [tr('输入时换行'), 'Shift Enter'],
     [tr('切换工作台视图'), '1 – 4'],

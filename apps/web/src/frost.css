@@ -699,13 +699,13 @@
   padding-right: 8px;
   border-right: 1px solid var(--glass-line);
 }
-[data-theme|="frost"] .muho-console-header .topology-tabs > div:last-child button {
+[data-theme|="frost"] .muho-console-header .topology-tabs > div:last-child > button {
   width: 28px;
   height: 28px;
   justify-content: center;
   border-radius: 9px;
 }
-[data-theme|="frost"] .muho-console-header .topology-tabs > div:last-child svg {
+[data-theme|="frost"] .muho-console-header .topology-tabs > div:last-child > button svg {
   color: currentColor;
   width: 15px;
   height: 15px;

@@ -29,11 +29,31 @@ import {
   SuperAgentRuntimeState,
   TerminalTermCapture,
   ThemeId,
-  WorkspaceSplitPane,
   isThemeId,
   isFrostTheme,
   ToastNotice,
 } from './types/muho';
+import {
+  closeLeaf,
+  collectLeaves,
+  createInitialLayout,
+  cycleLeaf,
+  equalizeSplits,
+  findAdjacentLeaf,
+  findLeafByContent,
+  findLeafById,
+  findLeafByNodeId,
+  getVisibleNodeIds,
+  PaneContent,
+  PaneLayoutNode,
+  pruneInvalidNodeLeaves,
+  setLeafContent,
+  splitLeaf,
+  SplitSide,
+  swapTwoLeaves,
+  updateSplitRatio,
+} from './utils/paneLayout';
+import { isMacPlatform } from './utils/terminalLinks';
 import { isDarkTheme } from './components/ThemePicker';
 import { getXtermDisplayFacts } from './components/XtermCanvas';
 import { SEED_MISSIONS } from './data/seedMissions';
@@ -181,12 +201,16 @@ export const App: React.FC<AppProps> = ({
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('models');
   const [activeMissionId, setActiveMissionId] = useState<string>(resolvedInitialMissions[0]?.id ?? '');
   const [activeTab, setActiveTab] = useState<ConsoleTab>('topology');
-  const [activePane, setActivePane] = useState<'topology' | string>('topology');
+  const [paneTree, setPaneTree] = useState<PaneLayoutNode>(() =>
+    createInitialLayout({ kind: 'topology' }),
+  );
+  const [focusedLeafId, setFocusedLeafId] = useState<string>('leaf-root');
+  const [zoomedLeafId, setZoomedLeafId] = useState<string | null>(null);
+  const [focusRequest, setFocusRequest] = useState<{ leafId: string; nonce: number }>({
+    leafId: 'leaf-root',
+    nonce: 0,
+  });
   const [openNodeTabs, setOpenNodeTabs] = useState<string[]>([]);
-  const [splitPane, setSplitPane] = useState<WorkspaceSplitPane>(null);
-  const [focusedSplitSide, setFocusedSplitSide] = useState<'left' | 'right'>('left');
-  const [leftFocusNonce, setLeftFocusNonce] = useState(0);
-  const [rightFocusNonce, setRightFocusNonce] = useState(0);
   const [selectedNodeId, setSelectedNodeId] = useState<string>(resolvedInitialMissions[0]?.nodes[0]?.id ?? '');
   const [filesJumpTarget, setFilesJumpTarget] = useState<MissionFileJumpTarget | null>(null);
   const [filesTabMounted, setFilesTabMounted] = useState(false);
@@ -194,6 +218,42 @@ export const App: React.FC<AppProps> = ({
   const [splitFilesMounted, setSplitFilesMounted] = useState(false);
   const companionFilesSnapshotRef = useRef<CompanionFilesSnapshot | null>(null);
   const filesJumpNonceRef = useRef(0);
+  const paneTreeRef = useRef(paneTree);
+  paneTreeRef.current = paneTree;
+  const focusedLeafIdRef = useRef(focusedLeafId);
+  focusedLeafIdRef.current = focusedLeafId;
+
+  const focusedLeaf = useMemo(
+    () => findLeafById(paneTree, focusedLeafId) ?? collectLeaves(paneTree)[0] ?? null,
+    [paneTree, focusedLeafId],
+  );
+  const activePane: 'topology' | string =
+    focusedLeaf?.content.kind === 'node' ? focusedLeaf.content.nodeId : 'topology';
+  const visibleNodeIds = useMemo(() => getVisibleNodeIds(paneTree), [paneTree]);
+  const splitNodeIds = useMemo(() => {
+    const others = new Set<string>();
+    for (const id of visibleNodeIds) {
+      if (id !== activePane) others.add(id);
+    }
+    return others;
+  }, [visibleNodeIds, activePane]);
+  const hasFilesSplit = useMemo(
+    () => Boolean(findLeafByContent(paneTree, (c) => c.kind === 'files')),
+    [paneTree],
+  );
+
+  const resetPaneTree = useCallback((content: PaneContent = { kind: 'topology' }) => {
+    const root = createInitialLayout(content);
+    setPaneTree(root);
+    setFocusedLeafId(root.id);
+    setZoomedLeafId(null);
+    setFocusRequest((prev) => ({ leafId: root.id, nonce: prev.nonce + 1 }));
+  }, []);
+
+  const focusLeafWithTerminal = useCallback((leafId: string) => {
+    setFocusedLeafId(leafId);
+    setFocusRequest((prev) => ({ leafId, nonce: prev.nonce + 1 }));
+  }, []);
   const [theme, setTheme] = useState<ThemeId>(() => readSavedTheme());
   const frost = isFrostTheme(theme);
   const [railCollapsed, setRailCollapsed] = useState(false);
@@ -514,9 +574,8 @@ export const App: React.FC<AppProps> = ({
           setSelectedNodeId('');
           setFilesJumpTarget(null);
           setSplitFilesJumpTarget(null);
-          setSplitPane(null);
           setOpenNodeTabs([]);
-          setActivePane('topology');
+          resetPaneTree({ kind: 'topology' });
           setActiveView('overview');
         }
         if (wasReconnecting) {
@@ -1238,17 +1297,27 @@ export const App: React.FC<AppProps> = ({
     };
   }, [daemonConnected, mirrorNodeId, activeMission?.id, sessionRefreshTick, updateMissionById]);
 
-  const splitShortcutRef = useRef<{ toggleNode: () => void; toggleFiles: () => void }>({
-    toggleNode: () => {},
-    toggleFiles: () => {},
-  });
+  const workspaceMenuActionRef = useRef<(action: string) => void>(() => {});
 
-  // Global keyboard shortcuts (Cmd+K, Cmd+\, Cmd+Shift+E, Esc, 1-4 tabs, I inbox, M .muho/)
+  // Listen to native Desktop top-menu bar split & layout actions (`muho:menu-action`)
+  useEffect(() => {
+    const onMenuAction = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ action?: string }>).detail;
+      if (detail?.action) {
+        workspaceMenuActionRef.current(detail.action);
+      }
+    };
+    window.addEventListener('muho:menu-action', onMenuAction);
+    return () => window.removeEventListener('muho:menu-action', onMenuAction);
+  }, []);
+
+  // Global keyboard shortcuts (Cmd+K, Herdr-style Split/Focus/Zoom, Esc, 1-4 tabs, I inbox, M .muho/)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (currentTip || e.isComposing) return;
       const targetEl = e.target as HTMLElement | null;
       const inXterm = Boolean(targetEl?.classList?.contains('xterm-helper-textarea'));
+      const mac = isMacPlatform();
       if (
         e.key.toLowerCase() === 'k' &&
         (inXterm ? e.metaKey || (e.ctrlKey && e.shiftKey) : e.metaKey || e.ctrlKey)
@@ -1288,26 +1357,183 @@ export const App: React.FC<AppProps> = ({
         return;
       }
 
-      if (
-        e.key === '\\' &&
-        (inXterm ? e.metaKey || (e.ctrlKey && e.shiftKey) : e.metaKey || e.ctrlKey)
-      ) {
-        if (activeView === 'console' && activeTab === 'topology') {
-          e.preventDefault();
-          splitShortcutRef.current.toggleNode();
-          return;
-        }
-      }
-
-      if (
-        e.key.toLowerCase() === 'e' &&
-        e.shiftKey &&
-        (e.metaKey || e.ctrlKey)
-      ) {
-        if (activeView === 'console' && activeTab === 'topology') {
-          e.preventDefault();
-          splitShortcutRef.current.toggleFiles();
-          return;
+      // Herdr / Ghostty / iTerm2 split, directional focus, zoom, equalize & close shortcuts
+      if (activeView === 'console' && activeTab === 'topology') {
+        if (mac && e.metaKey && !e.ctrlKey) {
+          if (!e.altKey && !e.shiftKey && (e.code === 'KeyD' || e.code === 'Backslash')) {
+            e.preventDefault();
+            workspaceMenuActionRef.current('split_right');
+            return;
+          }
+          if (e.altKey && !e.shiftKey && e.code === 'KeyD') {
+            e.preventDefault();
+            workspaceMenuActionRef.current('split_down');
+            return;
+          }
+          if (!e.altKey && e.shiftKey && e.code === 'Backslash') {
+            e.preventDefault();
+            workspaceMenuActionRef.current('split_down');
+            return;
+          }
+          if (e.altKey && e.shiftKey) {
+            if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              workspaceMenuActionRef.current('split_right');
+              return;
+            }
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              workspaceMenuActionRef.current('split_left');
+              return;
+            }
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              workspaceMenuActionRef.current('split_down');
+              return;
+            }
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              workspaceMenuActionRef.current('split_up');
+              return;
+            }
+          }
+          if (e.altKey && !e.shiftKey) {
+            if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              workspaceMenuActionRef.current('focus_right');
+              return;
+            }
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              workspaceMenuActionRef.current('focus_left');
+              return;
+            }
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              workspaceMenuActionRef.current('focus_down');
+              return;
+            }
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              workspaceMenuActionRef.current('focus_up');
+              return;
+            }
+            if (e.code === 'Equal' || e.key === '=') {
+              e.preventDefault();
+              workspaceMenuActionRef.current('equalize_splits');
+              return;
+            }
+          }
+          if (!e.altKey && !e.shiftKey && e.code === 'BracketLeft') {
+            e.preventDefault();
+            workspaceMenuActionRef.current('focus_prev');
+            return;
+          }
+          if (!e.altKey && !e.shiftKey && e.code === 'BracketRight') {
+            e.preventDefault();
+            workspaceMenuActionRef.current('focus_next');
+            return;
+          }
+          if (!e.altKey && e.shiftKey && e.code === 'KeyE') {
+            e.preventDefault();
+            workspaceMenuActionRef.current('toggle_files');
+            return;
+          }
+          if (!e.altKey && e.shiftKey && e.key === 'Enter') {
+            e.preventDefault();
+            workspaceMenuActionRef.current('toggle_zoom');
+            return;
+          }
+          if (!e.altKey && e.shiftKey && e.code === 'KeyW') {
+            e.preventDefault();
+            workspaceMenuActionRef.current('close_pane');
+            return;
+          }
+        } else if (!mac && e.ctrlKey && !e.metaKey) {
+          if (e.altKey && !e.shiftKey && e.code === 'Backslash') {
+            e.preventDefault();
+            workspaceMenuActionRef.current('split_right');
+            return;
+          }
+          if (e.altKey && !e.shiftKey && e.code === 'Minus') {
+            e.preventDefault();
+            workspaceMenuActionRef.current('split_down');
+            return;
+          }
+          if (e.altKey && e.shiftKey) {
+            if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              workspaceMenuActionRef.current('split_right');
+              return;
+            }
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              workspaceMenuActionRef.current('split_left');
+              return;
+            }
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              workspaceMenuActionRef.current('split_down');
+              return;
+            }
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              workspaceMenuActionRef.current('split_up');
+              return;
+            }
+          }
+          if (e.altKey && !e.shiftKey) {
+            if (e.key === 'ArrowRight') {
+              e.preventDefault();
+              workspaceMenuActionRef.current('focus_right');
+              return;
+            }
+            if (e.key === 'ArrowLeft') {
+              e.preventDefault();
+              workspaceMenuActionRef.current('focus_left');
+              return;
+            }
+            if (e.key === 'ArrowDown') {
+              e.preventDefault();
+              workspaceMenuActionRef.current('focus_down');
+              return;
+            }
+            if (e.key === 'ArrowUp') {
+              e.preventDefault();
+              workspaceMenuActionRef.current('focus_up');
+              return;
+            }
+            if (e.code === 'Equal' || e.key === '=') {
+              e.preventDefault();
+              workspaceMenuActionRef.current('equalize_splits');
+              return;
+            }
+            if (e.code === 'BracketLeft') {
+              e.preventDefault();
+              workspaceMenuActionRef.current('focus_prev');
+              return;
+            }
+            if (e.code === 'BracketRight') {
+              e.preventDefault();
+              workspaceMenuActionRef.current('focus_next');
+              return;
+            }
+          }
+          if (!e.altKey && e.shiftKey && e.code === 'KeyE') {
+            e.preventDefault();
+            workspaceMenuActionRef.current('toggle_files');
+            return;
+          }
+          if (!e.altKey && e.shiftKey && e.key === 'Enter') {
+            e.preventDefault();
+            workspaceMenuActionRef.current('toggle_zoom');
+            return;
+          }
+          if (!e.altKey && e.shiftKey && e.code === 'KeyW') {
+            e.preventDefault();
+            workspaceMenuActionRef.current('close_pane');
+            return;
+          }
         }
       }
 
@@ -1387,15 +1613,32 @@ export const App: React.FC<AppProps> = ({
       setActiveMissionId(missionId);
       setActiveView('console');
       setActiveTab('topology');
-      setActivePane('topology');
       if (switchingMission) {
         setOpenNodeTabs([]);
         setSelectedNodeId(target.nodes[0]?.id ?? '');
-        setSplitPane((prev) => (prev?.kind === 'node' ? null : prev));
-        setFocusedSplitSide('left');
+        const keepFiles = Boolean(findLeafByContent(paneTreeRef.current, (c) => c.kind === 'files'));
+        if (keepFiles) {
+          const base = createInitialLayout({ kind: 'topology' });
+          const next = splitLeaf(base, base.id, 'right', { kind: 'files' }, 0.55);
+          if (next) {
+            setPaneTree(next.root);
+            setFocusedLeafId(base.id);
+            setZoomedLeafId(null);
+            return;
+          }
+        }
+        resetPaneTree({ kind: 'topology' });
+      } else {
+        const topoLeaf = findLeafByContent(paneTreeRef.current, (c) => c.kind === 'topology');
+        if (topoLeaf) {
+          setFocusedLeafId(topoLeaf.id);
+          setZoomedLeafId(null);
+        } else {
+          resetPaneTree({ kind: 'topology' });
+        }
       }
     },
-    [missions, activeMissionId, closeAllOverlays]
+    [missions, activeMissionId, closeAllOverlays, resetPaneTree]
   );
 
   const handleCreateMission = (newMission: Mission) => {
@@ -1413,7 +1656,7 @@ export const App: React.FC<AppProps> = ({
           setActiveMissionId(synced.id);
           setActiveView('console');
           setActiveTab('topology');
-          setActivePane('topology');
+          resetPaneTree({ kind: 'topology' });
           setOpenNodeTabs([]);
           setSelectedNodeId(synced.nodes[0]?.id ?? '');
           pushToast({
@@ -1443,7 +1686,7 @@ export const App: React.FC<AppProps> = ({
     setActiveMissionId(newMission.id);
     setActiveView('console');
     setActiveTab('topology');
-    setActivePane('topology');
+    resetPaneTree({ kind: 'topology' });
     setOpenNodeTabs([]);
     setSelectedNodeId(newMission.nodes[0]?.id ?? '');
     pushToast({
@@ -1460,43 +1703,209 @@ export const App: React.FC<AppProps> = ({
       setActiveTab('topology');
       setSelectedNodeId(nodeId);
       setOpenNodeTabs((prev) => (prev.includes(nodeId) ? prev : [...prev, nodeId]));
-      if (splitPane?.kind === 'node' && splitPane.nodeId === nodeId) {
-        setFocusedSplitSide('right');
-        setRightFocusNonce((n) => n + 1);
+      const curTree = paneTreeRef.current;
+      const existingLeaf = findLeafByNodeId(curTree, nodeId);
+      if (existingLeaf) {
+        if (zoomedLeafId && zoomedLeafId !== existingLeaf.id) {
+          setZoomedLeafId(existingLeaf.id);
+        }
+        focusLeafWithTerminal(existingLeaf.id);
         return;
       }
-      setActivePane(nodeId);
-      setFocusedSplitSide('left');
-      setLeftFocusNonce((n) => n + 1);
+      const leaves = collectLeaves(curTree);
+      const curFocused = findLeafById(curTree, focusedLeafIdRef.current) ?? leaves[0];
+      // Avoid overwriting a companion Files or Activity pane when clicking a node tab.
+      const preferredTarget =
+        curFocused && (curFocused.content.kind === 'node' || curFocused.content.kind === 'topology' || curFocused.content.kind === 'picker')
+          ? curFocused
+          : leaves.find((l) => l.content.kind === 'node' || l.content.kind === 'topology' || l.content.kind === 'picker') ?? curFocused;
+      if (!preferredTarget) {
+        resetPaneTree({ kind: 'node', nodeId });
+        return;
+      }
+      setPaneTree(setLeafContent(curTree, preferredTarget.id, { kind: 'node', nodeId }));
+      focusLeafWithTerminal(preferredTarget.id);
     },
-    [closeAllOverlays, splitPane]
+    [closeAllOverlays, zoomedLeafId, focusLeafWithTerminal, resetPaneTree]
   );
 
   const handleCloseNodeTab = useCallback((nodeId: string) => {
-    const rightSplitNodeId = splitPane?.kind === 'node' ? splitPane.nodeId : null;
-    if (rightSplitNodeId === nodeId) {
-      setSplitPane(null);
-      setFocusedSplitSide('left');
-    }
     setOpenNodeTabs((prev) => {
       const idx = prev.indexOf(nodeId);
       if (idx === -1) return prev;
       const next = prev.filter((id) => id !== nodeId);
-      setActivePane((curr) => {
-        if (curr !== nodeId) return curr;
-        const leftCandidates = next.filter((id) => id !== rightSplitNodeId);
-        if (leftCandidates.length === 0) return 'topology';
-        const fallback = leftCandidates[Math.min(idx, leftCandidates.length - 1)];
-        if (!fallback) return 'topology';
-        setSelectedNodeId(fallback);
-        return fallback;
-      });
+      const curTree = paneTreeRef.current;
+      const openLeaf = findLeafByNodeId(curTree, nodeId);
+      if (openLeaf) {
+        const visibleSet = getVisibleNodeIds(curTree);
+        const replacementId = next.filter((id) => !visibleSet.has(id))[
+          Math.min(idx, Math.max(0, next.filter((id) => !visibleSet.has(id)).length - 1))
+        ];
+        if (curTree.type === 'split') {
+          if (replacementId) {
+            setPaneTree(setLeafContent(curTree, openLeaf.id, { kind: 'node', nodeId: replacementId }));
+            setSelectedNodeId(replacementId);
+          } else {
+            const closed = closeLeaf(curTree, openLeaf.id);
+            if (closed) {
+              setPaneTree(closed.root);
+              if (zoomedLeafId === openLeaf.id) setZoomedLeafId(null);
+              if (focusedLeafIdRef.current === openLeaf.id) {
+                focusLeafWithTerminal(closed.nextFocusLeafId);
+              }
+            }
+          }
+        } else {
+          const fallback = next[Math.min(idx, next.length - 1)];
+          if (fallback) {
+            setPaneTree(setLeafContent(curTree, openLeaf.id, { kind: 'node', nodeId: fallback }));
+            setSelectedNodeId(fallback);
+          } else {
+            setPaneTree(setLeafContent(curTree, openLeaf.id, { kind: 'topology' }));
+          }
+        }
+      }
       return next;
     });
-  }, [splitPane]);
+  }, [zoomedLeafId, focusLeafWithTerminal]);
+
+  const handleSplitPane = useCallback(
+    (side: SplitSide, targetLeafId?: string, contentOverride?: PaneContent) => {
+      closeAllOverlays();
+      setActiveView('console');
+      setActiveTab('topology');
+      setZoomedLeafId(null);
+      const curTree = paneTreeRef.current;
+      const leaves = collectLeaves(curTree);
+      const effectiveTargetId =
+        (targetLeafId && findLeafById(curTree, targetLeafId)?.id) ??
+        findLeafById(curTree, focusedLeafIdRef.current)?.id ??
+        leaves[0]?.id;
+      if (!effectiveTargetId) return;
+
+      let nextContent: PaneContent;
+      if (contentOverride) {
+        nextContent = contentOverride;
+      } else {
+        const visibleSet = getVisibleNodeIds(curTree);
+        const reversedTabs = [...openNodeTabs].reverse();
+        const candidate =
+          reversedTabs.find(
+            (id) => !visibleSet.has(id) && activeMission?.nodes.some((n) => n.id === id),
+          ) ?? activeMission?.nodes.find((n) => !visibleSet.has(n.id))?.id;
+        nextContent = candidate ? { kind: 'node', nodeId: candidate } : { kind: 'picker' };
+      }
+
+      if (nextContent.kind === 'files') {
+        setSplitFilesMounted(true);
+        if (activeMission && !companionFilesSnapshotRef.current) {
+          const targetNodeId =
+            (activePane !== 'topology' && activeMission.nodes.some((n) => n.id === activePane)
+              ? activePane
+              : null) ??
+            (activeMission.nodes.some((n) => n.id === selectedNodeId) ? selectedNodeId : null) ??
+            activeMission.nodes[0]?.id;
+          filesJumpNonceRef.current += 1;
+          setSplitFilesJumpTarget({
+            missionId: activeMission.id,
+            scope: targetNodeId ? `node:${targetNodeId}` : 'shared',
+            mode: 'browse',
+            nonce: filesJumpNonceRef.current,
+          });
+        }
+      }
+
+      const ratio = nextContent.kind === 'activity' ? 0.72 : 0.5;
+      const res = splitLeaf(curTree, effectiveTargetId, side, nextContent, ratio);
+      if (!res) {
+        // Already open in target leaf itself or hit max pane cap: just focus existing if present
+        if (nextContent.kind === 'node') {
+          const existing = findLeafByNodeId(curTree, nextContent.nodeId);
+          if (existing) focusLeafWithTerminal(existing.id);
+        }
+        return;
+      }
+      if (nextContent.kind === 'node') {
+        const nid = nextContent.nodeId;
+        setOpenNodeTabs((prev) => (prev.includes(nid) ? prev : [...prev, nid]));
+        setSelectedNodeId(nid);
+      }
+      setPaneTree(res.root);
+      focusLeafWithTerminal(res.newLeafId);
+    },
+    [
+      closeAllOverlays,
+      openNodeTabs,
+      activeMission,
+      activePane,
+      selectedNodeId,
+      focusLeafWithTerminal,
+    ]
+  );
+
+  const handleClosePaneLeaf = useCallback(
+    (leafId: string) => {
+      const curTree = paneTreeRef.current;
+      const closed = closeLeaf(curTree, leafId);
+      if (!closed) return;
+      setPaneTree(closed.root);
+      setZoomedLeafId((prev) => (prev === leafId || closed.root.type === 'leaf' ? null : prev));
+      if (focusedLeafIdRef.current === leafId || !findLeafById(closed.root, focusedLeafIdRef.current)) {
+        focusLeafWithTerminal(closed.nextFocusLeafId);
+      }
+    },
+    [focusLeafWithTerminal]
+  );
+
+  const handleReplaceLeafContent = useCallback(
+    (leafId: string, content: PaneContent) => {
+      if (content.kind === 'files') setSplitFilesMounted(true);
+      if (content.kind === 'node') {
+        setOpenNodeTabs((prev) => (prev.includes(content.nodeId) ? prev : [...prev, content.nodeId]));
+        setSelectedNodeId(content.nodeId);
+      }
+      setPaneTree((prev) => setLeafContent(prev, leafId, content));
+      focusLeafWithTerminal(leafId);
+    },
+    [focusLeafWithTerminal]
+  );
+
+  const handleUpdateSplitRatio = useCallback((splitId: string, ratio: number) => {
+    setPaneTree((prev) => updateSplitRatio(prev, splitId, ratio));
+  }, []);
+
+  const handleToggleZoomLeaf = useCallback((leafId?: string) => {
+    const curTree = paneTreeRef.current;
+    if (curTree.type === 'leaf') {
+      setZoomedLeafId(null);
+      return;
+    }
+    const target = leafId ?? focusedLeafIdRef.current;
+    if (!findLeafById(curTree, target)) return;
+    setZoomedLeafId((prev) => (prev === target ? null : target));
+    focusLeafWithTerminal(target);
+  }, [focusLeafWithTerminal]);
+
+  const handleEqualizeSplits = useCallback(() => {
+    setZoomedLeafId(null);
+    setPaneTree((prev) => equalizeSplits(prev));
+  }, []);
+
+  const handleCloseAllSplits = useCallback(() => {
+    const curTree = paneTreeRef.current;
+    const curLeaf =
+      findLeafById(curTree, focusedLeafIdRef.current) ??
+      collectLeaves(curTree).find((l) => l.content.kind === 'node') ??
+      collectLeaves(curTree)[0];
+    const keepContent: PaneContent =
+      curLeaf && (curLeaf.content.kind === 'node' || curLeaf.content.kind === 'topology')
+        ? curLeaf.content
+        : { kind: 'topology' };
+    resetPaneTree(keepContent);
+  }, [resetPaneTree]);
 
   const handleOpenNodeInSplit = useCallback(
-    (nodeId: string, missionId?: string) => {
+    (nodeId: string, missionId?: string, side: SplitSide = 'right') => {
       if (missionId && missionId !== activeMissionId) {
         const target = missions.find((m) => m.id === missionId);
         if (!target) return;
@@ -1505,35 +1914,22 @@ export const App: React.FC<AppProps> = ({
         setActiveView('console');
         setActiveTab('topology');
         setOpenNodeTabs([nodeId]);
-        setActivePane('topology');
-        setSplitPane({ kind: 'node', nodeId });
         setSelectedNodeId(nodeId);
-        setFocusedSplitSide('right');
-        setRightFocusNonce((n) => n + 1);
+        const base = createInitialLayout({ kind: 'topology' });
+        const next = splitLeaf(base, base.id, side, { kind: 'node', nodeId }, 0.5);
+        if (next) {
+          setPaneTree(next.root);
+          setZoomedLeafId(null);
+          focusLeafWithTerminal(next.newLeafId);
+        } else {
+          resetPaneTree({ kind: 'node', nodeId });
+        }
         if (daemonConnected) {
           void refreshActiveMissionFromDaemon(missionId);
         }
         return;
       }
-      closeAllOverlays();
-      setActiveView('console');
-      setActiveTab('topology');
-      setSelectedNodeId(nodeId);
-      setOpenNodeTabs((prev) => (prev.includes(nodeId) ? prev : [...prev, nodeId]));
-      if (activePane === nodeId) {
-        if (splitPane?.kind === 'node' && splitPane.nodeId && splitPane.nodeId !== nodeId) {
-          setActivePane(splitPane.nodeId);
-          setSplitPane({ kind: 'node', nodeId });
-          setFocusedSplitSide('right');
-          setRightFocusNonce((n) => n + 1);
-          return;
-        }
-        const otherTab = openNodeTabs.find((id) => id !== nodeId);
-        setActivePane(otherTab ?? 'topology');
-      }
-      setSplitPane({ kind: 'node', nodeId });
-      setFocusedSplitSide('right');
-      setRightFocusNonce((n) => n + 1);
+      handleSplitPane(side, undefined, { kind: 'node', nodeId });
     },
     [
       activeMissionId,
@@ -1541,89 +1937,133 @@ export const App: React.FC<AppProps> = ({
       closeAllOverlays,
       daemonConnected,
       refreshActiveMissionFromDaemon,
-      activePane,
-      splitPane,
-      openNodeTabs,
+      handleSplitPane,
+      focusLeafWithTerminal,
+      resetPaneTree,
     ]
   );
 
   const handleSwapSplitPanes = useCallback(() => {
-    if (splitPane?.kind !== 'node' || !splitPane.nodeId) return;
-    if (activePane === 'topology' || activePane === splitPane.nodeId) return;
-    const prevLeft = activePane;
-    const prevRight = splitPane.nodeId;
-    setActivePane(prevRight);
-    setSplitPane({ kind: 'node', nodeId: prevLeft });
-    setFocusedSplitSide((side) => (side === 'left' ? 'right' : 'left'));
-  }, [activePane, splitPane]);
+    const leaves = collectLeaves(paneTreeRef.current);
+    if (leaves.length !== 2 || !leaves[0] || !leaves[1]) return;
+    setPaneTree((prev) => swapTwoLeaves(prev, leaves[0]!.id, leaves[1]!.id));
+  }, []);
 
-  const handleToggleSplitNode = useCallback(() => {
-    if (splitPane?.kind === 'node') {
-      setSplitPane(null);
-      setFocusedSplitSide('left');
-      return;
-    }
-    const reversedTabs = [...openNodeTabs].reverse();
-    const candidate =
-      reversedTabs.find((id) => id !== activePane && activeMission?.nodes.some((n) => n.id === id)) ??
-      activeMission?.nodes.find((n) => n.id !== activePane)?.id ??
-      '';
-    setActiveView('console');
-    setActiveTab('topology');
-    if (candidate) {
-      setOpenNodeTabs((prev) => (prev.includes(candidate) ? prev : [...prev, candidate]));
-      setSelectedNodeId(candidate);
-      setSplitPane({ kind: 'node', nodeId: candidate });
-      setRightFocusNonce((n) => n + 1);
-    } else {
-      setSplitPane({ kind: 'node', nodeId: '' });
-    }
-    setFocusedSplitSide('right');
-  }, [splitPane, openNodeTabs, activePane, activeMission]);
-
-  const handleToggleSplitFiles = useCallback(() => {
-    if (splitPane?.kind === 'files') {
-      setSplitPane(null);
-      setFocusedSplitSide('left');
-      return;
-    }
-    setActiveView('console');
-    setActiveTab('topology');
-    setSplitFilesMounted(true);
-    if (activeMission && !companionFilesSnapshotRef.current) {
-      const targetNodeId =
-        (activePane !== 'topology' && activeMission.nodes.some((n) => n.id === activePane)
-          ? activePane
-          : null) ??
-        (activeMission.nodes.some((n) => n.id === selectedNodeId) ? selectedNodeId : null) ??
-        activeMission.nodes[0]?.id;
-      filesJumpNonceRef.current += 1;
-      setSplitFilesJumpTarget({
-        missionId: activeMission.id,
-        scope: targetNodeId ? `node:${targetNodeId}` : 'shared',
-        mode: 'browse',
-        nonce: filesJumpNonceRef.current,
-      });
-    }
-    setSplitPane({ kind: 'files' });
-    setFocusedSplitSide('right');
-  }, [splitPane, activeMission, activePane, selectedNodeId]);
-
-  splitShortcutRef.current = {
-    toggleNode: handleToggleSplitNode,
-    toggleFiles: handleToggleSplitFiles,
-  };
+  const handleToggleSplitFiles = useCallback(
+    (side: SplitSide = 'right') => {
+      const existing = findLeafByContent(paneTreeRef.current, (c) => c.kind === 'files');
+      if (existing) {
+        handleClosePaneLeaf(existing.id);
+        return;
+      }
+      handleSplitPane(side, undefined, { kind: 'files' });
+    },
+    [handleClosePaneLeaf, handleSplitPane]
+  );
 
   const handleToggleSplitActivity = useCallback(() => {
-    setSplitPane((prev) => {
-      if (prev?.kind === 'activity') {
-        setFocusedSplitSide('left');
-        return null;
+    const existing = findLeafByContent(paneTreeRef.current, (c) => c.kind === 'activity');
+    if (existing) {
+      handleClosePaneLeaf(existing.id);
+      return;
+    }
+    handleSplitPane('right', undefined, { kind: 'activity' });
+  }, [handleClosePaneLeaf, handleSplitPane]);
+
+  const handleFocusAdjacentLeaf = useCallback(
+    (side: SplitSide) => {
+      const curTree = paneTreeRef.current;
+      const nextId = findAdjacentLeaf(curTree, focusedLeafIdRef.current, side);
+      if (!nextId) return;
+      setZoomedLeafId(null);
+      focusLeafWithTerminal(nextId);
+      const nextLeaf = findLeafById(curTree, nextId);
+      if (nextLeaf?.content.kind === 'node') {
+        setSelectedNodeId(nextLeaf.content.nodeId);
       }
-      setFocusedSplitSide('right');
-      return { kind: 'activity' };
-    });
-  }, []);
+    },
+    [focusLeafWithTerminal]
+  );
+
+  const handleCyclePaneLeaf = useCallback(
+    (delta: 1 | -1) => {
+      const curTree = paneTreeRef.current;
+      const nextId = cycleLeaf(curTree, focusedLeafIdRef.current, delta);
+      if (!nextId) return;
+      setZoomedLeafId(null);
+      focusLeafWithTerminal(nextId);
+      const nextLeaf = findLeafById(curTree, nextId);
+      if (nextLeaf?.content.kind === 'node') {
+        setSelectedNodeId(nextLeaf.content.nodeId);
+      }
+    },
+    [focusLeafWithTerminal]
+  );
+
+  const lastWorkspaceActionRef = useRef<{ action: string; ts: number } | null>(null);
+  workspaceMenuActionRef.current = (action: string) => {
+    const now = Date.now();
+    const prev = lastWorkspaceActionRef.current;
+    if (prev && prev.action === action && now - prev.ts < 60) {
+      return;
+    }
+    lastWorkspaceActionRef.current = { action, ts: now };
+    switch (action) {
+      case 'split_right':
+        handleSplitPane('right');
+        break;
+      case 'split_down':
+        handleSplitPane('down');
+        break;
+      case 'split_left':
+        handleSplitPane('left');
+        break;
+      case 'split_up':
+        handleSplitPane('up');
+        break;
+      case 'toggle_files':
+        handleToggleSplitFiles('right');
+        break;
+      case 'split_files_down':
+        handleSplitPane('down', undefined, { kind: 'files' });
+        break;
+      case 'toggle_activity':
+        handleToggleSplitActivity();
+        break;
+      case 'focus_left':
+        handleFocusAdjacentLeaf('left');
+        break;
+      case 'focus_right':
+        handleFocusAdjacentLeaf('right');
+        break;
+      case 'focus_up':
+        handleFocusAdjacentLeaf('up');
+        break;
+      case 'focus_down':
+        handleFocusAdjacentLeaf('down');
+        break;
+      case 'focus_prev':
+        handleCyclePaneLeaf(-1);
+        break;
+      case 'focus_next':
+        handleCyclePaneLeaf(1);
+        break;
+      case 'toggle_zoom':
+        handleToggleZoomLeaf();
+        break;
+      case 'equalize_splits':
+        handleEqualizeSplits();
+        break;
+      case 'close_pane':
+        handleClosePaneLeaf(focusedLeafIdRef.current);
+        break;
+      case 'close_all_splits':
+        handleCloseAllSplits();
+        break;
+      default:
+        break;
+    }
+  };
 
   const handleOpenCompanionFiles = useCallback(
     (jump: Omit<MissionFileJumpTarget, 'nonce'>) => {
@@ -1636,10 +2076,15 @@ export const App: React.FC<AppProps> = ({
         ...jump,
         nonce: filesJumpNonceRef.current,
       });
-      setSplitPane({ kind: 'files' });
-      setFocusedSplitSide('right');
+      const existing = findLeafByContent(paneTreeRef.current, (c) => c.kind === 'files');
+      if (existing) {
+        if (zoomedLeafId && zoomedLeafId !== existing.id) setZoomedLeafId(null);
+        setFocusedLeafId(existing.id);
+        return;
+      }
+      handleSplitPane('right', undefined, { kind: 'files' });
     },
-    [closeAllOverlays]
+    [closeAllOverlays, zoomedLeafId, handleSplitPane]
   );
 
   const handlePromoteCompanionFiles = useCallback(() => {
@@ -1662,9 +2107,21 @@ export const App: React.FC<AppProps> = ({
   const handleActivateTopology = useCallback(() => {
     setActiveView('console');
     setActiveTab('topology');
-    setActivePane('topology');
-    setFocusedSplitSide('left');
-  }, []);
+    const curTree = paneTreeRef.current;
+    const existing = findLeafByContent(curTree, (c) => c.kind === 'topology');
+    if (existing) {
+      if (zoomedLeafId && zoomedLeafId !== existing.id) setZoomedLeafId(null);
+      setFocusedLeafId(existing.id);
+      return;
+    }
+    const targetId = focusedLeafIdRef.current;
+    if (findLeafById(curTree, targetId)) {
+      setPaneTree(setLeafContent(curTree, targetId, { kind: 'topology' }));
+      setFocusedLeafId(targetId);
+    } else {
+      resetPaneTree({ kind: 'topology' });
+    }
+  }, [zoomedLeafId, resetPaneTree]);
 
   const handleJumpToNode = useCallback(
     (nodeId: string, missionId?: string) => {
@@ -1676,10 +2133,8 @@ export const App: React.FC<AppProps> = ({
           setActiveView('console');
           setActiveTab('topology');
           setOpenNodeTabs([nodeId]);
-          setActivePane(nodeId);
           setSelectedNodeId(nodeId);
-          setSplitPane((prev) => (prev?.kind === 'node' ? null : prev));
-          setFocusedSplitSide('left');
+          resetPaneTree({ kind: 'node', nodeId });
           if (daemonConnected) {
             void refreshActiveMissionFromDaemon(missionId);
           }
@@ -1695,6 +2150,7 @@ export const App: React.FC<AppProps> = ({
       daemonConnected,
       refreshActiveMissionFromDaemon,
       handleOpenNodeTab,
+      resetPaneTree,
     ]
   );
 
@@ -1733,8 +2189,8 @@ export const App: React.FC<AppProps> = ({
             setActiveView('console');
             setActiveTab('topology');
             setOpenNodeTabs([nodeId]);
-            setActivePane(nodeId);
             setSelectedNodeId(nodeId);
+            resetPaneTree({ kind: 'node', nodeId });
             if (daemonConnected) {
               void refreshActiveMissionFromDaemon(missionId);
             }
@@ -1910,10 +2366,17 @@ export const App: React.FC<AppProps> = ({
   }, [activeTab]);
 
   useEffect(() => {
-    if (splitPane?.kind === 'files') {
+    if (hasFilesSplit) {
       setSplitFilesMounted(true);
     }
-  }, [splitPane]);
+  }, [hasFilesSplit]);
+
+  // Prune any node leaves deleted/disappeared from the active Mission snapshot
+  useEffect(() => {
+    if (!activeMission) return;
+    const validIds = new Set(activeMission.nodes.map((n) => n.id));
+    setPaneTree((prev) => pruneInvalidNodeLeaves(prev, validIds));
+  }, [activeMission]);
 
   // Idle-prefetch the lazy FilesTab chunk once connected so first click / Cmd+Click opens instantaneously
   useEffect(() => {
@@ -2786,8 +3249,12 @@ export const App: React.FC<AppProps> = ({
         await daemonApi.deleteNode(missionId, nodeId, deleteKillTerminal);
         await refreshActiveMissionFromDaemon(missionId);
         setOpenNodeTabs((prev) => prev.filter((id) => id !== nodeId));
-        if (activePane === nodeId) setActivePane('topology');
-        setSplitPane((prev) => (prev?.kind === 'node' && prev.nodeId === nodeId ? null : prev));
+        setPaneTree((prev) => {
+          const validIds = new Set(
+            (activeMission?.nodes ?? []).filter((n) => n.id !== nodeId).map((n) => n.id),
+          );
+          return pruneInvalidNodeLeaves(prev, validIds);
+        });
         if (selectedNodeId === nodeId) setSelectedNodeId('');
         setDeleteTargetNodeId(null);
         pushToast({
@@ -2812,8 +3279,12 @@ export const App: React.FC<AppProps> = ({
       nodes: m.nodes.filter((n) => n.id !== nodeId),
     }));
     setOpenNodeTabs((prev) => prev.filter((id) => id !== nodeId));
-    if (activePane === nodeId) setActivePane('topology');
-    setSplitPane((prev) => (prev?.kind === 'node' && prev.nodeId === nodeId ? null : prev));
+    setPaneTree((prev) => {
+      const validIds = new Set(
+        (activeMission?.nodes ?? []).filter((n) => n.id !== nodeId).map((n) => n.id),
+      );
+      return pruneInvalidNodeLeaves(prev, validIds);
+    });
     if (selectedNodeId === nodeId) setSelectedNodeId('');
     setDeleteTargetNodeId(null);
     pushToast({ tone: 'success', title: tr('已删除节点 {0}', nodeId) });
@@ -2831,8 +3302,6 @@ export const App: React.FC<AppProps> = ({
       const adoptedIds = (res.adopted ?? []).map((n) => n.id).filter(Boolean);
       const firstId = adoptedIds[0];
       if (firstId) {
-        setSelectedNodeId(firstId);
-        setActivePane(firstId);
         setOpenNodeTabs((prev) => {
           const next = [...prev];
           for (const id of adoptedIds) {
@@ -2840,6 +3309,7 @@ export const App: React.FC<AppProps> = ({
           }
           return next;
         });
+        handleOpenNodeTab(firstId);
       }
       pushToast({
         tone: 'success',
@@ -2864,9 +3334,7 @@ export const App: React.FC<AppProps> = ({
         const res = await daemonApi.addNode(missionId, newNode, true, startupCommand);
         setSpawnParentId(undefined);
         await refreshActiveMissionFromDaemon(missionId);
-        setSelectedNodeId(newNode.id);
-        setActivePane(newNode.id);
-        setOpenNodeTabs((prev) => (prev.includes(newNode.id) ? prev : [...prev, newNode.id]));
+        handleOpenNodeTab(newNode.id);
         const offline = res.node?.reconcileState === 'machine_offline';
         pushToast({
           tone: offline ? 'warning' : 'success',
@@ -2918,9 +3386,7 @@ export const App: React.FC<AppProps> = ({
     }));
 
     setSpawnParentId(undefined);
-    setSelectedNodeId(newNode.id);
-    setActivePane(newNode.id);
-    setOpenNodeTabs((prev) => (prev.includes(newNode.id) ? prev : [...prev, newNode.id]));
+    handleOpenNodeTab(newNode.id);
     pushToast({
       tone: 'success',
       title: tr('已派生节点 {0}', newNode.id),
@@ -4043,18 +4509,12 @@ export const App: React.FC<AppProps> = ({
 
   const focusNodeForSuperAgent = useMemo<MuhoNode | null>(() => {
     if (!activeMission) return null;
-    if (activeView === 'console' && activeTab === 'topology') {
-      if (focusedSplitSide === 'right' && splitPane?.kind === 'node' && splitPane.nodeId) {
-        const fromSplit = activeMission.nodes.find((n) => n.id === splitPane.nodeId);
-        if (fromSplit) return fromSplit;
-      }
-      if (activePane !== 'topology') {
-        const fromPane = activeMission.nodes.find((n) => n.id === activePane);
-        if (fromPane) return fromPane;
-      }
+    if (activeView === 'console' && activeTab === 'topology' && activePane !== 'topology') {
+      const fromPane = activeMission.nodes.find((n) => n.id === activePane);
+      if (fromPane) return fromPane;
     }
     return activeMission.nodes.find((n) => n.id === selectedNodeId) ?? null;
-  }, [activeMission, activeView, activeTab, activePane, splitPane, focusedSplitSide, selectedNodeId]);
+  }, [activeMission, activeView, activeTab, activePane, selectedNodeId]);
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
@@ -5015,8 +5475,12 @@ export const App: React.FC<AppProps> = ({
       try {
         const res = await daemonApi.archiveNode(missionId, nodeId, payload);
         setOpenNodeTabs((prev) => prev.filter((id) => id !== nodeId));
-        if (activePane === nodeId) setActivePane('topology');
-        setSplitPane((prev) => (prev?.kind === 'node' && prev.nodeId === nodeId ? null : prev));
+        setPaneTree((prev) => {
+          const validIds = new Set(
+            (activeMission?.nodes ?? []).filter((n) => n.id !== nodeId).map((n) => n.id),
+          );
+          return pruneInvalidNodeLeaves(prev, validIds);
+        });
         await refreshActiveMissionFromDaemon(missionId);
         pushToast({
           tone: 'success',
@@ -5115,14 +5579,8 @@ export const App: React.FC<AppProps> = ({
       ? activeMission.nodes.find((n) => n.id === mirrorNodeId) ?? null
       : null;
 
-  const focusedWorkspaceNodeId =
-    focusedSplitSide === 'right' && splitPane?.kind === 'node' && splitPane.nodeId
-      ? splitPane.nodeId
-      : activePane !== 'topology'
-        ? activePane
-        : null;
   const activeAgent = activeMission?.nodes.find(node =>
-    node.agent && node.id === focusedWorkspaceNodeId && activeView === 'console' && activeTab === 'topology',
+    node.agent && node.id === activePane && activeView === 'console' && activeTab === 'topology',
   );
   const attachAction = activeAgent && attachmentPicker &&
     attachmentPicker.missionId === activeMission?.id && attachmentPicker.nodeId === activeAgent.id
@@ -5223,7 +5681,7 @@ export const App: React.FC<AppProps> = ({
           activeTab={displayActiveTab}
           activeMissionId={displayActiveMission?.id ?? ''}
           activePane={displayActivePane}
-          splitNodeId={!isTourActive && splitPane?.kind === 'node' ? splitPane.nodeId : null}
+          splitNodeIds={!isTourActive ? splitNodeIds : undefined}
           operatorCount={effectiveAttentionItems.length}
           machineStats={
             machineStats ??
@@ -5269,16 +5727,14 @@ export const App: React.FC<AppProps> = ({
           }}
           onOpenNodeInSplit={(nodeId, missionId) => {
             setRailOverlayOpen(false);
-            if (
-              (!missionId || missionId === activeMissionId) &&
-              splitPane?.kind === 'node' &&
-              splitPane.nodeId === nodeId
-            ) {
-              setSplitPane(null);
-              setFocusedSplitSide('left');
-              return;
+            if (!missionId || missionId === activeMissionId) {
+              const existingLeaf = findLeafByNodeId(paneTreeRef.current, nodeId);
+              if (existingLeaf && paneTreeRef.current.type === 'split') {
+                handleClosePaneLeaf(existingLeaf.id);
+                return;
+              }
             }
-            handleOpenNodeInSplit(nodeId, missionId);
+            handleOpenNodeInSplit(nodeId, missionId, 'right');
           }}
           onAddNode={(mid) => {
             handleSelectMission(mid);
@@ -5427,19 +5883,30 @@ export const App: React.FC<AppProps> = ({
                   activePane={displayActivePane}
                   openNodeTabs={isTourActive ? [] : openNodeTabs}
                   selectedNodeId={displaySelectedNodeId}
-                  splitPane={isTourActive ? null : splitPane}
-                  focusedSplitSide={focusedSplitSide}
-                  leftFocusNonce={leftFocusNonce}
-                  rightFocusNonce={rightFocusNonce}
-                  onFocusSplitSide={setFocusedSplitSide}
-                  onSetSplitPane={setSplitPane}
-                  onOpenNodeInSplit={handleOpenNodeInSplit}
+                  paneTree={isTourActive ? createInitialLayout({ kind: 'topology' }) : paneTree}
+                  focusedLeafId={focusedLeafId}
+                  zoomedLeafId={isTourActive ? null : zoomedLeafId}
+                  focusRequest={focusRequest}
+                  onFocusLeaf={(leafId) => {
+                    setFocusedLeafId(leafId);
+                    const leaf = findLeafById(paneTreeRef.current, leafId);
+                    if (leaf?.content.kind === 'node') {
+                      setSelectedNodeId(leaf.content.nodeId);
+                    }
+                  }}
+                  onSplitPane={handleSplitPane}
+                  onClosePaneLeaf={handleClosePaneLeaf}
+                  onReplaceLeafContent={handleReplaceLeafContent}
+                  onUpdateSplitRatio={handleUpdateSplitRatio}
+                  onToggleZoomLeaf={handleToggleZoomLeaf}
+                  onEqualizeSplits={handleEqualizeSplits}
+                  onCloseAllSplits={handleCloseAllSplits}
+                  onOpenNodeInSplit={(nid, side) => handleOpenNodeInSplit(nid, undefined, side)}
                   onSwapSplitPanes={handleSwapSplitPanes}
-                  onToggleSplitNode={handleToggleSplitNode}
                   onToggleSplitFiles={handleToggleSplitFiles}
                   onToggleSplitActivity={handleToggleSplitActivity}
                   renderCompanionFiles={
-                    !isTourActive && (splitPane?.kind === 'files' || splitFilesMounted)
+                    !isTourActive && (hasFilesSplit || splitFilesMounted)
                       ? () => (
                           <React.Suspense
                             fallback={
@@ -5450,7 +5917,7 @@ export const App: React.FC<AppProps> = ({
                           >
                             <LazyFilesTab
                               mission={displayActiveMission}
-                              active={displayActiveTab === 'topology' && splitPane?.kind === 'files'}
+                              active={displayActiveTab === 'topology' && hasFilesSplit}
                               compact
                               selectedNodeId={displaySelectedNodeId}
                               followNode={
@@ -5467,8 +5934,8 @@ export const App: React.FC<AppProps> = ({
                               onStateChange={handleCompanionFilesStateChange}
                               onPromoteToFullTab={handlePromoteCompanionFiles}
                               onCloseSplit={() => {
-                                setSplitPane(null);
-                                setFocusedSplitSide('left');
+                                const leaf = findLeafByContent(paneTreeRef.current, (c) => c.kind === 'files');
+                                if (leaf) handleClosePaneLeaf(leaf.id);
                               }}
                               onJumpToNode={handleJumpToNode}
                               diffComments={diffComments}
@@ -5851,6 +6318,84 @@ export const App: React.FC<AppProps> = ({
                     activeMission.nodes[0]?.id;
                   if (targetNid) handleJumpToDiff(targetNid);
                 }
+              : undefined
+          }
+          splitCommands={
+            activeMission
+              ? [
+                  {
+                    id: 'right',
+                    title: tr('向右分屏 (Split Right)'),
+                    shortcut: isMacPlatform() ? '⌘D' : 'Ctrl+Alt+\\',
+                    keywords: 'split right horizontal 向右 左右',
+                    run: () => handleSplitPane('right'),
+                  },
+                  {
+                    id: 'down',
+                    title: tr('向下分屏 (Split Down)'),
+                    shortcut: isMacPlatform() ? '⌘⌥D' : 'Ctrl+Alt+-',
+                    keywords: 'split down vertical 向下 上下',
+                    run: () => handleSplitPane('down'),
+                  },
+                  {
+                    id: 'left',
+                    title: tr('向左分屏 (Split Left)'),
+                    shortcut: isMacPlatform() ? '⌘⌥⇧←' : 'Ctrl+Alt+⇧←',
+                    keywords: 'split left horizontal 向左',
+                    run: () => handleSplitPane('left'),
+                  },
+                  {
+                    id: 'up',
+                    title: tr('向上分屏 (Split Up)'),
+                    shortcut: isMacPlatform() ? '⌘⌥⇧↑' : 'Ctrl+Alt+⇧↑',
+                    keywords: 'split up vertical 向上',
+                    run: () => handleSplitPane('up'),
+                  },
+                  {
+                    id: 'files-right',
+                    title: hasFilesSplit ? tr('关闭文件辅佐视图') : tr('在右侧打开文件辅佐视图'),
+                    shortcut: isMacPlatform() ? '⌘⇧E' : 'Ctrl+⇧E',
+                    keywords: 'files companion sidebar 文件 辅佐 右侧',
+                    run: () => handleToggleSplitFiles('right'),
+                  },
+                  {
+                    id: 'files-down',
+                    title: tr('在下方打开文件辅佐视图'),
+                    keywords: 'files companion bottom down 文件 辅佐 下方',
+                    run: () => handleSplitPane('down', undefined, { kind: 'files' }),
+                  },
+                  ...(paneTree.type === 'split'
+                    ? [
+                        {
+                          id: 'zoom',
+                          title: zoomedLeafId ? tr('还原分屏布局') : tr('放大当前窗格 (Zoom Pane)'),
+                          shortcut: isMacPlatform() ? '⌘⇧↵' : 'Ctrl+⇧↵',
+                          keywords: 'zoom maximize restore 放大 还原 全屏',
+                          run: () => handleToggleZoomLeaf(),
+                        },
+                        {
+                          id: 'equalize',
+                          title: tr('均分所有窗格尺寸 (Equalize Splits)'),
+                          shortcut: isMacPlatform() ? '⌘⌥=' : 'Ctrl+Alt+=',
+                          keywords: 'equalize balance size 均分 平衡 尺寸',
+                          run: () => handleEqualizeSplits(),
+                        },
+                        {
+                          id: 'close-pane',
+                          title: tr('关闭当前分屏窗格'),
+                          shortcut: isMacPlatform() ? '⌘⇧W' : 'Ctrl+⇧W',
+                          keywords: 'close pane split 关闭 当前 窗格',
+                          run: () => handleClosePaneLeaf(focusedLeafId),
+                        },
+                        {
+                          id: 'close-all',
+                          title: tr('关闭所有分屏（回到单窗格）'),
+                          keywords: 'close all splits single reset 关闭 所有 单窗格',
+                          run: () => handleCloseAllSplits(),
+                        },
+                      ]
+                    : []),
+                ]
               : undefined
           }
         />

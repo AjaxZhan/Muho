@@ -127,13 +127,165 @@ impl Locale {
             .build()?;
         menu.append(&edit)?;
 
+        let split_right_accel = if cfg!(target_os = "macos") {
+            "Cmd+D"
+        } else {
+            "Ctrl+Alt+Backslash"
+        };
+        let split_down_accel = if cfg!(target_os = "macos") {
+            "Cmd+Alt+D"
+        } else {
+            "Ctrl+Alt+Minus"
+        };
+        let split_left_accel = if cfg!(target_os = "macos") {
+            "Cmd+Alt+Shift+Left"
+        } else {
+            "Ctrl+Alt+Shift+Left"
+        };
+        let split_up_accel = if cfg!(target_os = "macos") {
+            "Cmd+Alt+Shift+Up"
+        } else {
+            "Ctrl+Alt+Shift+Up"
+        };
+        let focus_left_accel = if cfg!(target_os = "macos") {
+            "Cmd+Alt+Left"
+        } else {
+            "Ctrl+Alt+Left"
+        };
+        let focus_right_accel = if cfg!(target_os = "macos") {
+            "Cmd+Alt+Right"
+        } else {
+            "Ctrl+Alt+Right"
+        };
+        let focus_up_accel = if cfg!(target_os = "macos") {
+            "Cmd+Alt+Up"
+        } else {
+            "Ctrl+Alt+Up"
+        };
+        let focus_down_accel = if cfg!(target_os = "macos") {
+            "Cmd+Alt+Down"
+        } else {
+            "Ctrl+Alt+Down"
+        };
+        let equalize_accel = if cfg!(target_os = "macos") {
+            "Cmd+Alt+Equal"
+        } else {
+            "Ctrl+Alt+Equal"
+        };
+
+        let split_right = MenuItemBuilder::with_id(
+            "muho_split_right",
+            self.text("向右分屏", "Split Right"),
+        )
+        .accelerator(split_right_accel)
+        .build(app)?;
+        let split_down = MenuItemBuilder::with_id(
+            "muho_split_down",
+            self.text("向下分屏", "Split Down"),
+        )
+        .accelerator(split_down_accel)
+        .build(app)?;
+        let split_left = MenuItemBuilder::with_id(
+            "muho_split_left",
+            self.text("向左分屏", "Split Left"),
+        )
+        .accelerator(split_left_accel)
+        .build(app)?;
+        let split_up = MenuItemBuilder::with_id(
+            "muho_split_up",
+            self.text("向上分屏", "Split Up"),
+        )
+        .accelerator(split_up_accel)
+        .build(app)?;
+        let toggle_files = MenuItemBuilder::with_id(
+            "muho_toggle_files",
+            self.text("右侧文件辅佐", "Toggle Companion Files"),
+        )
+        .accelerator("CmdOrCtrl+Shift+E")
+        .build(app)?;
+        let split_files_down = MenuItemBuilder::with_id(
+            "muho_split_files_down",
+            self.text("下方文件辅佐", "Split Files Down"),
+        )
+        .build(app)?;
+        let focus_left = MenuItemBuilder::with_id(
+            "muho_focus_left",
+            self.text("聚焦左侧窗格", "Focus Left Pane"),
+        )
+        .accelerator(focus_left_accel)
+        .build(app)?;
+        let focus_right = MenuItemBuilder::with_id(
+            "muho_focus_right",
+            self.text("聚焦右侧窗格", "Focus Right Pane"),
+        )
+        .accelerator(focus_right_accel)
+        .build(app)?;
+        let focus_up = MenuItemBuilder::with_id(
+            "muho_focus_up",
+            self.text("聚焦上方窗格", "Focus Upper Pane"),
+        )
+        .accelerator(focus_up_accel)
+        .build(app)?;
+        let focus_down = MenuItemBuilder::with_id(
+            "muho_focus_down",
+            self.text("聚焦下方窗格", "Focus Lower Pane"),
+        )
+        .accelerator(focus_down_accel)
+        .build(app)?;
+        let toggle_zoom = MenuItemBuilder::with_id(
+            "muho_toggle_zoom",
+            self.text("放大 / 还原当前窗格", "Zoom / Restore Pane"),
+        )
+        .accelerator("CmdOrCtrl+Shift+Return")
+        .build(app)?;
+        let equalize_splits = MenuItemBuilder::with_id(
+            "muho_equalize_splits",
+            self.text("均分窗格尺寸", "Equalize Splits"),
+        )
+        .accelerator(equalize_accel)
+        .build(app)?;
+        let close_pane = MenuItemBuilder::with_id(
+            "muho_close_pane",
+            self.text("关闭当前分屏", "Close Split Pane"),
+        )
+        .accelerator("CmdOrCtrl+Shift+W")
+        .build(app)?;
+        let close_all_splits = MenuItemBuilder::with_id(
+            "muho_close_all_splits",
+            self.text("关闭所有分屏", "Close All Splits"),
+        )
+        .build(app)?;
+
+        let split_submenu = SubmenuBuilder::new(app, self.text("分屏", "Split"))
+            .item(&split_right)
+            .item(&split_down)
+            .item(&split_left)
+            .item(&split_up)
+            .separator()
+            .item(&toggle_files)
+            .item(&split_files_down)
+            .separator()
+            .item(&focus_left)
+            .item(&focus_right)
+            .item(&focus_up)
+            .item(&focus_down)
+            .separator()
+            .item(&toggle_zoom)
+            .item(&equalize_splits)
+            .item(&close_pane)
+            .item(&close_all_splits)
+            .build()?;
+
         let reload = MenuItemBuilder::with_id(
             "muho_reload_window",
             self.text("重新加载窗口", "Reload Window"),
         )
         .accelerator("CmdOrCtrl+R")
         .build(app)?;
-        let view = SubmenuBuilder::new(app, self.text("显示", "View")).item(&reload);
+        let view = SubmenuBuilder::new(app, self.text("显示", "View"))
+            .item(&split_submenu)
+            .separator()
+            .item(&reload);
         #[cfg(target_os = "macos")]
         let view = view
             .separator()

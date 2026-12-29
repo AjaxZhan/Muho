@@ -1648,8 +1648,49 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
         clearHelperTextarea();
       }
 
-      // Let the workbench search shortcut bubble without sending it to the PTY.
+      // Let workbench search & split-pane shortcuts bubble cleanly without sending escape bytes to the PTY.
       if ((ev.metaKey || (ev.ctrlKey && ev.shiftKey)) && ev.key.toLowerCase() === 'k') return false;
+      if (isMacPlatform()) {
+        if (
+          ev.metaKey &&
+          !ev.ctrlKey &&
+          (ev.code === 'KeyD' ||
+            ev.code === 'Backslash' ||
+            (ev.altKey &&
+              (ev.key === 'ArrowLeft' ||
+                ev.key === 'ArrowRight' ||
+                ev.key === 'ArrowUp' ||
+                ev.key === 'ArrowDown' ||
+                ev.code === 'Equal')) ||
+            (!ev.altKey &&
+              !ev.shiftKey &&
+              (ev.code === 'BracketLeft' || ev.code === 'BracketRight')) ||
+            (ev.shiftKey && !ev.altKey && (ev.key === 'Enter' || ev.code === 'KeyW')))
+        ) {
+          return false;
+        }
+        if (ev.metaKey && ev.shiftKey && !ev.ctrlKey && !ev.altKey && ev.code === 'KeyE' && !term.hasSelection()) {
+          return false;
+        }
+      } else if (ev.ctrlKey && !ev.metaKey) {
+        if (
+          (ev.altKey &&
+            (ev.code === 'Backslash' ||
+              ev.code === 'Minus' ||
+              ev.code === 'Equal' ||
+              ev.code === 'BracketLeft' ||
+              ev.code === 'BracketRight' ||
+              ev.key === 'ArrowLeft' ||
+              ev.key === 'ArrowRight' ||
+              ev.key === 'ArrowUp' ||
+              ev.key === 'ArrowDown')) ||
+          (ev.shiftKey &&
+            !ev.altKey &&
+            (ev.key === 'Enter' || ev.code === 'KeyW' || ev.code === 'KeyE'))
+        ) {
+          return false;
+        }
+      }
 
       if (ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey && ev.key.toLowerCase() === 'v') {
         const {

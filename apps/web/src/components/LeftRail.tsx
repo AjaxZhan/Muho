@@ -70,6 +70,7 @@ interface LeftRailProps {
   activeMissionId: string;
   activePane: 'topology' | string;
   splitNodeId?: string | null;
+  splitNodeIds?: ReadonlySet<string>;
   operatorCount?: number;
   machineStats?: { online: number; total: number };
   width?: number;
@@ -333,6 +334,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   activeMissionId,
   activePane,
   splitNodeId = null,
+  splitNodeIds,
   operatorCount = 0,
   machineStats,
   width = 264,
@@ -1068,7 +1070,10 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                           const activeNode =
                             isSelected && activeTab === 'topology' && activePane === node.id;
                           const isSplitNode =
-                            isSelected && activeTab === 'topology' && splitNodeId === node.id;
+                            isSelected &&
+                            activeTab === 'topology' &&
+                            !activeNode &&
+                            (splitNodeId === node.id || Boolean(splitNodeIds?.has(node.id)));
                           const displayName = nodeDisplayName(node);
                           const idHint = displayName !== node.id ? ` (${node.id})` : '';
                           const nodeGit = gitSyncStatus?.byNode?.[`${mission.id}:${node.id}`];

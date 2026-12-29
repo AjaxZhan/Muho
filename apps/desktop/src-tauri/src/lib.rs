@@ -3900,6 +3900,42 @@ pub fn run() {
                             let _ = win.reload();
                         }
                     }
+                    "muho_split_right"
+                    | "muho_split_down"
+                    | "muho_split_left"
+                    | "muho_split_up"
+                    | "muho_toggle_files"
+                    | "muho_split_files_down"
+                    | "muho_focus_left"
+                    | "muho_focus_right"
+                    | "muho_focus_up"
+                    | "muho_focus_down"
+                    | "muho_toggle_zoom"
+                    | "muho_equalize_splits"
+                    | "muho_close_pane"
+                    | "muho_close_all_splits" => {
+                        let action = event.id().as_ref().trim_start_matches("muho_");
+                        if let (Some(win), Some(hub)) = (
+                            app_handle.get_webview_window(&target_label),
+                            app_handle.try_state::<DesktopServerHub>(),
+                        ) {
+                            let binding = hub
+                                .windows
+                                .lock()
+                                .ok()
+                                .and_then(|g| g.get(&target_label).cloned());
+                            let url_ok = binding
+                                .as_ref()
+                                .and_then(|b| win.url().ok().map(|u| is_bound_proxy(&u, b.proxy_port)))
+                                .unwrap_or(false);
+                            if url_ok {
+                                let script = format!(
+                                    "window.dispatchEvent(new CustomEvent('muho:menu-action', {{ detail: {{ action: '{action}' }} }}));"
+                                );
+                                let _ = win.eval(&script);
+                            }
+                        }
+                    }
                     _ => {}
                 }
             });

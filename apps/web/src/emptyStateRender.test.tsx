@@ -41,6 +41,7 @@ import { SuperAgentStream } from './components/superagent/SuperAgentStream';
 import { MentionComposer } from './components/superagent/MentionComposer';
 import { FilesTab } from './components/files/FilesTab';
 import { TopologyConsoleTab } from './components/TopologyConsoleTab';
+import { createInitialLayout, splitLeaf } from './utils/paneLayout';
 import { GitDiffViewer } from './components/files/GitDiffViewer';
 import { HtmlPreviewViewer, prepareSandboxedHtml } from './components/files/HtmlPreviewViewer';
 import { MarkdownFileViewer } from './components/files/MarkdownFileViewer';
@@ -2363,5 +2364,43 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
     );
     expect(zeroFilesHtml).toContain('@container/files');
     expect(zeroFilesHtml).toContain('shared/');
+  });
+
+  test('Arbitrary nested horizontal + vertical split tree and zoom mode render cleanly', () => {
+    const lead = makeMinimalNode('lead', null);
+    const worker = makeMinimalNode('worker', 'lead');
+    const runner = makeMinimalNode('runner', 'lead');
+    const mission = makeEmptyMission('split-nested', [lead, worker, runner]);
+
+    const root = createInitialLayout({ kind: 'node', nodeId: 'lead' });
+    const s1 = splitLeaf(root, root.id, 'right', { kind: 'node', nodeId: 'worker' })!;
+    const s2 = splitLeaf(s1.root, s1.newLeafId, 'down', { kind: 'node', nodeId: 'runner' })!;
+
+    const nestedHtml = renderToStaticMarkup(
+      <TopologyConsoleTab
+        {...baseTopologyProps(mission)}
+        paneTree={s2.root}
+        focusedLeafId={s2.newLeafId}
+        onToggleZoomLeaf={noop}
+        onEqualizeSplits={noop}
+      />,
+    );
+    expect(nestedHtml).toContain('data-split-divider="horizontal"');
+    expect(nestedHtml).toContain('data-split-divider="vertical"');
+    expect(nestedHtml).toContain('lead');
+    expect(nestedHtml).toContain('worker');
+    expect(nestedHtml).toContain('runner');
+
+    const zoomedHtml = renderToStaticMarkup(
+      <TopologyConsoleTab
+        {...baseTopologyProps(mission)}
+        paneTree={s2.root}
+        focusedLeafId={s2.newLeafId}
+        zoomedLeafId={s2.newLeafId}
+        onToggleZoomLeaf={noop}
+      />,
+    );
+    expect(zoomedHtml).not.toContain('data-split-divider=');
+    expect(zoomedHtml).toContain('还原');
   });
 });
