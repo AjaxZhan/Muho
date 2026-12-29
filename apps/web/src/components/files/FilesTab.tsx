@@ -37,6 +37,7 @@ import {
 } from 'lucide-react';
 import { daemonApi } from '../../api/daemonClient';
 import {
+  CompanionFilesSnapshot,
   DiffComment,
   GitChangedFileItem,
   GitCommitDetail,
@@ -83,11 +84,13 @@ import {
 interface FilesTabProps {
   mission: Mission;
   active?: boolean;
+  compact?: boolean;
   selectedNodeId: string;
   liveMode?: boolean;
   isRemoteServer?: boolean;
   jumpTarget?: MissionFileJumpTarget | null;
   onConsumeJumpTarget?: (nonce: number) => void;
+  onStateChange?: (snapshot: CompanionFilesSnapshot) => void;
   onJumpToNode: (nodeId: string) => void;
   diffComments?: DiffComment[];
   onAddDiffComment?: (
@@ -538,11 +541,13 @@ const SandboxedStandaloneImage: React.FC<{
 export const FilesTab: React.FC<FilesTabProps> = ({
   mission,
   active = true,
+  compact = false,
   selectedNodeId,
   liveMode = false,
   isRemoteServer,
   jumpTarget = null,
   onConsumeJumpTarget,
+  onStateChange,
   onJumpToNode,
   diffComments = [],
   onAddDiffComment,
@@ -574,7 +579,11 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   const [treeFilter, setTreeFilter] = useState('');
   const [treeCollapsed, setTreeCollapsed] = useState(false);
   const directoryToReveal = useRef<string | null>(null);
-  const [treeWidth, setTreeWidth] = useState(268);
+  const [treeWidth, setTreeWidth] = useState(() => (compact ? 210 : 268));
+  const filesRootRef = useRef<HTMLDivElement>(null);
+  const [filesContainerWidth, setFilesContainerWidth] = useState(0);
+  const filesContainerWidthRef = useRef(0);
+  filesContainerWidthRef.current = filesContainerWidth;
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set(['']));
   const [dirCache, setDirCache] = useState<Record<string, DirCacheRecord>>({});
 
@@ -1442,6 +1451,9 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     }
 
     if (jumpTarget.externalPath) {
+      if (compact && filesContainerWidthRef.current > 0 && filesContainerWidthRef.current < 500) {
+        setTreeCollapsed(true);
+      }
       // Prioritize file content fetch ahead of tree directory listing
       void openFile(targetScope, '', {
         externalPath: jumpTarget.externalPath,
@@ -1458,6 +1470,9 @@ export const FilesTab: React.FC<FilesTabProps> = ({
         }, 15);
       }
     } else if (jumpTarget.path) {
+      if (compact && filesContainerWidthRef.current > 0 && filesContainerWidthRef.current < 500) {
+        setTreeCollapsed(true);
+      }
       const ancestors = getAncestorDirPaths(jumpTarget.path);
       const needsHidden = jumpTarget.path
         .split('/')
@@ -1636,13 +1651,43 @@ export const FilesTab: React.FC<FilesTabProps> = ({
     [openFile, scope],
   );
 
+  // Track root width in compact split mode so the directory tree never cramps the viewer.
+  useEffect(() => {
+    if (!compact) return;
+    const el = filesRootRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    setFilesContainerWidth(el.clientWidth);
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        setFilesContainerWidth(entry.contentRect.width);
+      }
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [compact]);
+
+  useEffect(() => {
+    if (!onStateChange) return;
+    onStateChange({
+      scope,
+      mode: viewMode,
+      ...(selectedFilePath
+        ? selectedFileIsExternal
+          ? { externalPath: selectedFilePath }
+          : { path: selectedFilePath }
+        : {}),
+    });
+  }, [onStateChange, scope, viewMode, selectedFilePath, selectedFileIsExternal]);
+
   // Drag handle to resize tree width
   const startTreeResize = (e: React.MouseEvent) => {
     e.preventDefault();
     const startX = e.clientX;
     const startW = treeWidth;
+    const minW = compact ? 150 : 200;
+    const maxW = compact ? 340 : 440;
     const onMove = (ev: MouseEvent) => {
-      const next = Math.max(200, Math.min(440, startW + (ev.clientX - startX)));
+      const next = Math.max(minW, Math.min(maxW, startW + (ev.clientX - startX)));
       setTreeWidth(next);
     };
     const onUp = () => {
@@ -2354,9 +2399,13 @@ export const FilesTab: React.FC<FilesTabProps> = ({
   }, [lastNodeScope, mission.nodes, selectedNodeId]);
 
   const gitTargetNodes = activeRepoGroup?.nodes ?? (activeScopeNode ? [activeScopeNode] : []);
+  const effectiveTreeWidth =
+    compact && filesContainerWidth > 0
+      ? Math.min(treeWidth, Math.max(150, Math.floor(filesContainerWidth * 0.44)))
+      : treeWidth;
 
   return (
-    <div className="flex h-full min-h-0 bg-canvas">
+    <div ref={filesRootRef} className="@container/files flex h-full min-h-0 bg-canvas">
       {fileContextMenu && (
         <div
           ref={fileContextMenuRef}
@@ -2411,7 +2460,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
       {!treeCollapsed && (
         <>
           <aside
-            style={{ width: treeWidth }}
+            style={{ width: effectiveTreeWidth }}
             className="shrink-0 flex flex-col min-h-0 bg-surface border-r border-hairline"
           >
             {/* First-class Root Space Switch: shared/ is always 1 click away */}
@@ -3100,7 +3149,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
           {/* Resizer */}
           <div
             onMouseDown={startTreeResize}
-            onDoubleClick={() => setTreeWidth(268)}
+            onDoubleClick={() => setTreeWidth(compact ? 210 : 268)}
             title={tr('拖拽调整目录树宽度（双击重置）')}
             className="w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-[var(--accent-soft)] transition-colors"
           />
@@ -3269,7 +3318,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                   </button>
                 )}
 
-                {activeScopeNode && (
+                {!compact && activeScopeNode && (
                   <button
                     type="button"
                     onClick={() => onJumpToNode(activeScopeNode.id)}
@@ -3277,7 +3326,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                   >
                     <ExternalLink className="h-3 w-3" />
-                    <span className="hidden sm:inline">{tr('终端')}</span>
+                    <span className="hidden @[520px]/files:inline">{tr('终端')}</span>
                   </button>
                 )}
               </>
@@ -3490,7 +3539,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
             )}
 
                 {/* Jump back to Node terminal */}
-                {activeScopeNode && (
+                {!compact && activeScopeNode && (
                   <button
                     type="button"
                     onClick={() => onJumpToNode(activeScopeNode.id)}
@@ -3498,7 +3547,7 @@ export const FilesTab: React.FC<FilesTabProps> = ({
                     className="inline-flex h-7 items-center gap-1 rounded-lg border border-hairline bg-surface px-2 text-[11px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
                   >
                     <ExternalLink className="h-3 w-3" />
-                    <span className="hidden sm:inline">{tr('终端')}</span>
+                    <span className="hidden @[520px]/files:inline">{tr('终端')}</span>
                   </button>
                 )}
               </>

@@ -17,9 +17,15 @@ import {
   useReactFlow,
 } from '@xyflow/react';
 import {
+  Activity,
+  ArrowLeftRight,
   ArrowUpRight,
-  FolderKanban,
+  Check,
+  ChevronDown,
+  Columns2,
+  FolderTree,
   GitBranch,
+  Maximize2,
   Plus,
   AlertTriangle,
   Clock,
@@ -27,7 +33,6 @@ import {
   Share2,
   GitFork,
   X,
-  PanelRight,
   Sparkles,
   Pencil,
   Trash2,
@@ -41,6 +46,7 @@ import {
   nodeDisplayName,
   TerminalTermCapture,
   ThemeId,
+  WorkspaceSplitPane,
 } from '../types/muho';
 import { shortHost, StatusDot } from './StatusBadge';
 import { NodeTerminalPanel } from './NodeTerminalPanel';
@@ -64,6 +70,42 @@ import {
 } from './topology/TopologyView';
 
 const TOPOLOGY_VIEW_STORAGE_KEY = 'muho_topology_view_v1';
+const SPLIT_RATIO_STORAGE_KEY = 'muho_split_ratio_v1';
+const ACTIVITY_WIDTH_STORAGE_KEY = 'muho_activity_width_v1';
+
+function readSavedSplitRatio(): number {
+  try {
+    if (typeof window !== 'undefined') {
+      const raw = window.localStorage.getItem(SPLIT_RATIO_STORAGE_KEY);
+      if (raw) {
+        const parsed = Number.parseFloat(raw);
+        if (Number.isFinite(parsed)) {
+          return Math.min(0.75, Math.max(0.25, parsed));
+        }
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 0.48;
+}
+
+function readSavedActivityWidth(): number {
+  try {
+    if (typeof window !== 'undefined') {
+      const raw = window.localStorage.getItem(ACTIVITY_WIDTH_STORAGE_KEY);
+      if (raw) {
+        const parsed = Number.parseInt(raw, 10);
+        if (Number.isFinite(parsed)) {
+          return Math.min(480, Math.max(220, parsed));
+        }
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
+  return 324;
+}
 
 function readSavedTopologyView(): TopologyViewMode | null {
   try {
@@ -81,6 +123,7 @@ interface MuhoNodeCardData extends Record<string, unknown> {
   isOpenTab: boolean;
   compact: boolean;
   onOpenNodeTab: (id: string) => void;
+  onOpenNodeInSplit?: (id: string) => void;
   onSpawnChild: (parentId: string) => void;
   onEditNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
@@ -163,6 +206,13 @@ const MuhoFlowNode: React.FC<NodeProps<Node<MuhoNodeCardData>>> = ({ data }) => 
             label={isOpenTab ? tr('切到终端') : tr('打开终端')}
             onClick={() => data.onOpenNodeTab(node.id)}
           />
+          {data.onOpenNodeInSplit && (
+            <ToolButton
+              icon={Columns2}
+              label={tr('在右侧分屏打开')}
+              onClick={() => data.onOpenNodeInSplit?.(node.id)}
+            />
+          )}
           <ToolButton
             icon={Pencil}
             label={tr('编辑节点 {0}', node.id)}
@@ -317,6 +367,17 @@ export interface TopologyConsoleTabProps {
   activePane: 'topology' | string;
   openNodeTabs: string[];
   selectedNodeId: string;
+  splitPane?: WorkspaceSplitPane;
+  focusedSplitSide?: 'left' | 'right';
+  onFocusSplitSide?: (side: 'left' | 'right') => void;
+  onSetSplitPane?: (next: WorkspaceSplitPane) => void;
+  onOpenNodeInSplit?: (nodeId: string) => void;
+  onSwapSplitPanes?: () => void;
+  onToggleSplitNode?: () => void;
+  onToggleSplitFiles?: () => void;
+  onToggleSplitActivity?: () => void;
+  renderCompanionFiles?: () => React.ReactNode;
+  onPromoteCompanionFiles?: () => void;
   onActivateTopology: () => void;
   onOpenNodeTab: (nodeId: string) => void;
   onCloseNodeTab: (nodeId: string) => void;
@@ -353,6 +414,7 @@ export interface TopologyConsoleTabProps {
 const TopologyCanvasInner: React.FC<
   TopologyViewProps & {
     openNodeTabSet: Set<string>;
+    onOpenNodeInSplit?: (nodeId: string) => void;
     onOpenOperatorDrawer?: () => void;
     onEditNode: (nodeId: string) => void;
     onDeleteNode: (nodeId: string) => void;
@@ -364,6 +426,7 @@ const TopologyCanvasInner: React.FC<
   onChangeView,
   onOverview,
   onOpenNodeTab,
+  onOpenNodeInSplit,
   onOpenSpawnModal,
   onOpenOperatorDrawer,
   onEditNode,
@@ -410,6 +473,7 @@ const TopologyCanvasInner: React.FC<
           isOpenTab: openNodeTabSet.has(node.id),
           onSpawnChild: onOpenSpawnModal,
           onOpenNodeTab,
+          onOpenNodeInSplit,
           onEditNode,
           onDeleteNode,
         },
@@ -426,6 +490,7 @@ const TopologyCanvasInner: React.FC<
     setFlowNodes,
     onOpenSpawnModal,
     onOpenNodeTab,
+    onOpenNodeInSplit,
     onEditNode,
     onDeleteNode,
   ]);
@@ -593,6 +658,17 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
   activePane,
   openNodeTabs,
   selectedNodeId,
+  splitPane,
+  focusedSplitSide = 'left',
+  onFocusSplitSide,
+  onSetSplitPane,
+  onOpenNodeInSplit,
+  onSwapSplitPanes,
+  onToggleSplitNode,
+  onToggleSplitFiles,
+  onToggleSplitActivity,
+  renderCompanionFiles,
+  onPromoteCompanionFiles,
   onActivateTopology,
   onOpenNodeTab,
   onCloseNodeTab,
@@ -625,8 +701,24 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
   onOpenSystemUpdates,
   forceLogPanelOpen = false,
 }) => {
-  const [rightWidth, setRightWidth] = useState(324);
-  const [logPanelOpen, setLogPanelOpen] = useState(true);
+  const [internalSplitPane, setInternalSplitPane] = useState<WorkspaceSplitPane>(null);
+  const resolvedSplitPane: WorkspaceSplitPane =
+    splitPane !== undefined ? splitPane : internalSplitPane;
+  const effectiveSplitPane: WorkspaceSplitPane = forceLogPanelOpen
+    ? { kind: 'activity' }
+    : resolvedSplitPane;
+  const setSplit = useCallback(
+    (next: WorkspaceSplitPane) => {
+      if (onSetSplitPane) onSetSplitPane(next);
+      else setInternalSplitPane(next);
+    },
+    [onSetSplitPane],
+  );
+
+  const [splitRatio, setSplitRatio] = useState<number>(() => readSavedSplitRatio());
+  const [activityWidth, setActivityWidth] = useState<number>(() => readSavedActivityWidth());
+  const [splitNodeMenuOpen, setSplitNodeMenuOpen] = useState(false);
+  const splitNodeMenuRef = useRef<HTMLDivElement>(null);
   const [topologyViewOverride, setTopologyViewOverride] = useState<TopologyViewMode | null>(() =>
     readSavedTopologyView(),
   );
@@ -647,44 +739,24 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
     }
   }, []);
 
-  useEffect(() => {
-    if (forceLogPanelOpen) {
-      setLogPanelOpen(true);
-    }
-  }, [forceLogPanelOpen]);
   const [containerWidth, setContainerWidth] = useState(0);
   const [tabMenu, setTabMenu] = useState<{ nodeId: string; x: number; y: number } | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
+  const stageRef = useRef<HTMLDivElement>(null);
   const tabStripRef = useRef<HTMLDivElement>(null);
-  const draggingRef = useRef(false);
-  const logPanelOpenRef = useRef(logPanelOpen);
-  const autoCollapsedLogRef = useRef(false);
-  const manualNarrowLogRef = useRef(false);
-  logPanelOpenRef.current = logPanelOpen;
+  const draggingRef = useRef<'ratio' | 'activity' | null>(null);
+  const splitRatioRef = useRef(splitRatio);
+  splitRatioRef.current = splitRatio;
+  const activityWidthRef = useRef(activityWidth);
+  activityWidthRef.current = activityWidth;
 
   useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const NARROW_THRESHOLD = 740;
-    const applyWidth = (width: number) => {
-      setContainerWidth(width);
-      if (width > 0 && width < NARROW_THRESHOLD) {
-        if (logPanelOpenRef.current && !manualNarrowLogRef.current) {
-          autoCollapsedLogRef.current = true;
-          setLogPanelOpen(false);
-        }
-      } else if (width >= NARROW_THRESHOLD) {
-        manualNarrowLogRef.current = false;
-        if (autoCollapsedLogRef.current) {
-          autoCollapsedLogRef.current = false;
-          setLogPanelOpen(true);
-        }
-      }
-    };
-    applyWidth(el.clientWidth);
+    const el = stageRef.current ?? containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    setContainerWidth(el.clientWidth);
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
-        applyWidth(entry.contentRect.width);
+        setContainerWidth(entry.contentRect.width);
       }
     });
     observer.observe(el);
@@ -705,6 +777,28 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
     };
   }, [tabMenu]);
 
+  useEffect(() => {
+    if (!splitNodeMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (
+        splitNodeMenuRef.current &&
+        e.target instanceof globalThis.Node &&
+        !splitNodeMenuRef.current.contains(e.target)
+      ) {
+        setSplitNodeMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSplitNodeMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [splitNodeMenuOpen]);
+
   const mergedHeader = Boolean(renderHeader);
   const nodeMap = useMemo(
     () => new Map(mission.nodes.map((n) => [n.id, n])),
@@ -723,6 +817,21 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
       ? nodeMap.get(activePane)
       : undefined;
 
+  // Enforce single-mount invariant: never show the exact same node in both panes at once.
+  const splitNode: MuhoNode | undefined =
+    effectiveSplitPane?.kind === 'node' &&
+    effectiveSplitPane.nodeId &&
+    effectiveSplitPane.nodeId !== activePane
+      ? nodeMap.get(effectiveSplitPane.nodeId)
+      : undefined;
+
+  const mountedNodeIds = useMemo(() => {
+    if (!splitNode || openNodeTabSet.has(splitNode.id)) return validOpenTabs;
+    return [...validOpenTabs, splitNode.id];
+  }, [validOpenTabs, openNodeTabSet, splitNode]);
+
+  const hasSplit = effectiveSplitPane !== null;
+
   useEffect(() => {
     const strip = tabStripRef.current;
     if (!strip) return;
@@ -732,20 +841,36 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
 
   useEffect(() => {
     const onMove = (e: MouseEvent) => {
-      if (!draggingRef.current) return;
-      const rect = containerRef.current?.getBoundingClientRect();
+      const mode = draggingRef.current;
+      if (!mode) return;
+      const rect = (stageRef.current ?? containerRef.current)?.getBoundingClientRect();
+      const totalWidth = rect ? rect.width : window.innerWidth;
       const rightEdge = rect ? rect.right : window.innerWidth;
-      const maxWidth = rect
-        ? Math.min(480, Math.max(240, Math.floor(rect.width * 0.5)))
-        : 480;
-      const next = Math.min(maxWidth, Math.max(220, rightEdge - e.clientX));
-      setRightWidth(next);
+      const rawRight = rightEdge - e.clientX;
+      if (mode === 'activity') {
+        const maxWidth = Math.min(520, Math.max(240, Math.floor(totalWidth * 0.5)));
+        const next = Math.min(maxWidth, Math.max(220, Math.round(rawRight)));
+        setActivityWidth(next);
+      } else {
+        const ratio = totalWidth > 0 ? rawRight / totalWidth : 0.48;
+        const clamped = Math.min(0.75, Math.max(0.25, ratio));
+        setSplitRatio(clamped);
+      }
     };
     const onUp = () => {
-      if (draggingRef.current) {
-        draggingRef.current = false;
-        document.body.style.cursor = '';
-        document.body.style.userSelect = '';
+      const mode = draggingRef.current;
+      if (!mode) return;
+      draggingRef.current = null;
+      document.body.style.cursor = '';
+      document.body.style.userSelect = '';
+      try {
+        if (mode === 'activity') {
+          window.localStorage.setItem(ACTIVITY_WIDTH_STORAGE_KEY, String(activityWidthRef.current));
+        } else {
+          window.localStorage.setItem(SPLIT_RATIO_STORAGE_KEY, splitRatioRef.current.toFixed(3));
+        }
+      } catch {
+        // Ignore storage errors
       }
     };
     window.addEventListener('mousemove', onMove);
@@ -757,26 +882,293 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
   }, []);
 
   const startResize = () => {
-    draggingRef.current = true;
+    draggingRef.current = effectiveSplitPane?.kind === 'activity' ? 'activity' : 'ratio';
     document.body.style.cursor = 'col-resize';
     document.body.style.userSelect = 'none';
   };
 
-  const handleToggleLogPanel = () => {
-    setLogPanelOpen((prev) => {
-      const next = !prev;
-      autoCollapsedLogRef.current = false;
-      if (containerWidth > 0 && containerWidth < 740) {
-        manualNarrowLogRef.current = next;
+  const resetSplitSize = () => {
+    if (effectiveSplitPane?.kind === 'activity') {
+      setActivityWidth(324);
+      try {
+        window.localStorage.setItem(ACTIVITY_WIDTH_STORAGE_KEY, '324');
+      } catch {
+        // Ignore storage errors
       }
-      return next;
-    });
+    } else {
+      const next = effectiveSplitPane?.kind === 'files' ? 0.45 : 0.5;
+      setSplitRatio(next);
+      try {
+        window.localStorage.setItem(SPLIT_RATIO_STORAGE_KEY, next.toFixed(3));
+      } catch {
+        // Ignore storage errors
+      }
+    }
   };
 
-  const effectiveRightWidth =
-    containerWidth > 0
-      ? Math.min(rightWidth, Math.max(220, Math.floor(containerWidth * 0.42)))
-      : rightWidth;
+  const handleToggleNodeSplitAction = () => {
+    if (onToggleSplitNode) {
+      onToggleSplitNode();
+      return;
+    }
+    if (effectiveSplitPane?.kind === 'node') {
+      setSplit(null);
+      return;
+    }
+    const candidate =
+      validOpenTabs.find((id) => id !== activePane) ??
+      mission.nodes.find((n) => n.id !== activePane)?.id ??
+      '';
+    setSplit({ kind: 'node', nodeId: candidate });
+  };
+
+  const handleToggleFilesSplitAction = () => {
+    if (onToggleSplitFiles) {
+      onToggleSplitFiles();
+      return;
+    }
+    setSplit(effectiveSplitPane?.kind === 'files' ? null : { kind: 'files' });
+  };
+
+  const handleToggleActivitySplitAction = () => {
+    if (onToggleSplitActivity) {
+      onToggleSplitActivity();
+      return;
+    }
+    setSplit(effectiveSplitPane?.kind === 'activity' ? null : { kind: 'activity' });
+  };
+
+  const handleSelectSplitNode = (nodeId: string) => {
+    setSplitNodeMenuOpen(false);
+    if (onOpenNodeInSplit) {
+      onOpenNodeInSplit(nodeId);
+      return;
+    }
+    if (nodeId === activePane && splitNode && onSwapSplitPanes) {
+      onSwapSplitPanes();
+      return;
+    }
+    setSplit({ kind: 'node', nodeId });
+  };
+
+  const effectiveRightWidth = useMemo(() => {
+    if (!effectiveSplitPane) return 0;
+    if (effectiveSplitPane.kind === 'activity') {
+      return containerWidth > 0
+        ? Math.min(activityWidth, Math.max(220, Math.floor(containerWidth * 0.45)))
+        : activityWidth;
+    }
+    if (containerWidth > 0) {
+      const minRight = Math.min(280, Math.floor(containerWidth * 0.45));
+      const maxRight = Math.max(minRight, containerWidth - 260);
+      return Math.min(maxRight, Math.max(minRight, Math.round(containerWidth * splitRatio)));
+    }
+    return 460;
+  }, [effectiveSplitPane, containerWidth, activityWidth, splitRatio]);
+
+  const availableSplitCandidates = useMemo(
+    () => mission.nodes.filter((n) => n.id !== activePane),
+    [mission.nodes, activePane],
+  );
+
+  const renderRightSplitHeader = (
+    mode: 'node' | 'files' | 'activity',
+    currentSplitNode?: MuhoNode,
+  ) => (
+    <div className="split-pane-header @container/split-bar flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-hairline bg-surface px-2 select-none">
+      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+        {/* Compact 3-mode switcher: Session / Files / Activity */}
+        <div className="inline-flex shrink-0 items-center rounded-lg border border-hairline bg-elevated/60 p-0.5 text-[11px]">
+          <button
+            type="button"
+            onClick={() => {
+              if (mode === 'node') return;
+              const candidate =
+                validOpenTabs.find((id) => id !== activePane) ??
+                mission.nodes.find((n) => n.id !== activePane)?.id ??
+                '';
+              if (candidate && onOpenNodeInSplit) {
+                onOpenNodeInSplit(candidate);
+              } else {
+                setSplit({ kind: 'node', nodeId: candidate });
+              }
+            }}
+            title={tr('在右侧分屏查看另一个会话')}
+            className={`inline-flex h-5 items-center gap-1 rounded-md px-1.5 font-medium transition-colors cursor-pointer ${
+              mode === 'node'
+                ? 'bg-surface text-primary shadow-2xs'
+                : 'text-secondary hover:text-primary'
+            }`}
+          >
+            <Columns2 className="h-3 w-3 shrink-0" />
+            <span className="hidden @[360px]/split-bar:inline">{tr('会话')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (mode !== 'files') {
+                if (onToggleSplitFiles && effectiveSplitPane?.kind !== 'files') {
+                  onToggleSplitFiles();
+                } else {
+                  setSplit({ kind: 'files' });
+                }
+              }
+            }}
+            title={tr('在右侧打开只读文件与 Git 变更辅佐视图')}
+            className={`inline-flex h-5 items-center gap-1 rounded-md px-1.5 font-medium transition-colors cursor-pointer ${
+              mode === 'files'
+                ? 'bg-surface text-primary shadow-2xs'
+                : 'text-secondary hover:text-primary'
+            }`}
+          >
+            <FolderTree className="h-3 w-3 shrink-0" />
+            <span className="hidden @[360px]/split-bar:inline">{tr('文件')}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (mode !== 'activity') setSplit({ kind: 'activity' });
+            }}
+            title={tr('在右侧查看实时动态流')}
+            className={`inline-flex h-5 items-center gap-1 rounded-md px-1.5 font-medium transition-colors cursor-pointer ${
+              mode === 'activity'
+                ? 'bg-surface text-primary shadow-2xs'
+                : 'text-secondary hover:text-primary'
+            }`}
+          >
+            <Activity className="h-3 w-3 shrink-0" />
+            <span className="hidden @[420px]/split-bar:inline">{tr('动态')}</span>
+          </button>
+        </div>
+
+        {/* Node Selector Dropdown when in Session Split mode */}
+        {mode === 'node' && (
+          <div ref={splitNodeMenuRef} className="relative min-w-0 flex-1 max-w-[240px]">
+            <button
+              type="button"
+              onClick={() => setSplitNodeMenuOpen((v) => !v)}
+              aria-expanded={splitNodeMenuOpen}
+              title={tr('切换右侧分屏会话')}
+              className="flex h-6 w-full items-center justify-between gap-1.5 rounded-md border border-hairline bg-elevated/45 px-2 text-[11.5px] text-primary hover:bg-elevated transition-colors cursor-pointer"
+            >
+              <span className="flex min-w-0 items-center gap-1.5">
+                {currentSplitNode ? (
+                  <>
+                    <StatusDot status={currentSplitNode.status} size="sm" />
+                    <NodeAppIcon node={currentSplitNode} />
+                    <span className="truncate font-mono-code font-medium">
+                      {nodeDisplayName(currentSplitNode)}
+                    </span>
+                  </>
+                ) : (
+                  <span className="truncate text-muted">{tr('选择分屏会话…')}</span>
+                )}
+              </span>
+              <ChevronDown className="h-3 w-3 shrink-0 text-muted" />
+            </button>
+
+            {splitNodeMenuOpen && (
+              <div className="muho-popover absolute left-0 top-full mt-1 z-40 w-60 max-h-72 overflow-y-auto rounded-xl border border-strong bg-surface p-1 shadow-xl text-[12px]">
+                <div className="px-2 py-1 text-[10.5px] font-medium text-muted">
+                  {tr('选择右侧分屏会话')}
+                </div>
+                {mission.nodes.length === 0 ? (
+                  <div className="px-2.5 py-2 text-[11.5px] text-muted">
+                    {tr('当前 Mission 暂无节点')}
+                  </div>
+                ) : (
+                  mission.nodes.map((node) => {
+                    const isCurrentRight = currentSplitNode?.id === node.id;
+                    const isCurrentLeft = activePane === node.id;
+                    return (
+                      <button
+                        key={node.id}
+                        type="button"
+                        disabled={isCurrentRight}
+                        onClick={() => handleSelectSplitNode(node.id)}
+                        className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left transition-colors ${
+                          isCurrentRight
+                            ? 'bg-elevated/75 text-primary font-medium cursor-default'
+                            : 'text-primary hover:bg-elevated cursor-pointer'
+                        }`}
+                      >
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <StatusDot status={node.status} size="sm" />
+                          <NodeAppIcon node={node} />
+                          <span className="truncate font-mono-code">
+                            {nodeDisplayName(node)}
+                          </span>
+                        </span>
+                        {isCurrentRight ? (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                        ) : isCurrentLeft ? (
+                          <span className="shrink-0 rounded bg-elevated px-1.5 py-0.5 text-[10px] text-muted">
+                            {currentSplitNode ? tr('交换') : tr('左侧')}
+                          </span>
+                        ) : (
+                          <span className="shrink-0 font-mono-code text-[10px] text-muted">
+                            {shortHost(node.hc.machine)}
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })
+                )}
+                <div className="my-1 h-px bg-[var(--border-hairline)]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSplitNodeMenuOpen(false);
+                    onOpenSpawnModal(activeNode?.id ?? selectedNodeId ?? null);
+                  }}
+                  className="flex w-full items-center gap-1.5 rounded-lg px-2 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5 shrink-0" />
+                  <span>{tr('派生新节点')}</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      <div className="flex shrink-0 items-center gap-0.5">
+        {mode === 'node' && currentSplitNode && activeNode && onSwapSplitPanes && (
+          <button
+            type="button"
+            onClick={onSwapSplitPanes}
+            title={tr('交换左右分屏会话')}
+            aria-label={tr('交换左右分屏会话')}
+            className="flex h-6 w-6 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5" />
+          </button>
+        )}
+        {mode === 'files' && onPromoteCompanionFiles && (
+          <button
+            type="button"
+            onClick={onPromoteCompanionFiles}
+            title={tr('在独立「文件」页签全屏打开')}
+            aria-label={tr('全屏打开文件')}
+            className="flex h-6 w-6 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+          >
+            <Maximize2 className="h-3.5 w-3.5" />
+          </button>
+        )}
+        {!forceLogPanelOpen && (
+          <button
+            type="button"
+            onClick={() => setSplit(null)}
+            title={tr('关闭右侧分屏')}
+            aria-label={tr('关闭右侧分屏')}
+            className="flex h-6 w-6 items-center justify-center rounded-md text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        )}
+      </div>
+    </div>
+  );
 
   const paneTabs = (
     <div className="topology-tabs @container/tab-strip flex w-full h-10 shrink-0 items-center justify-between gap-2 border-b border-hairline bg-rail/60 px-2 select-none">
@@ -809,30 +1201,42 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
           <span className="h-4 w-px bg-[var(--border-hairline)] mx-0.5 shrink-0" />
         )}
 
-        {/* Open Node Terminal Tabs (Herdr style) */}
+        {/* Open Node Terminal Tabs (Herdr style + Split indicator) */}
         {validOpenTabs.map((nodeId) => {
           const node = nodeMap.get(nodeId)!;
-          const isActive = activePane === nodeId;
+          const isLeftActive = activePane === nodeId;
+          const isRightActive = splitNode?.id === nodeId;
+          const isVisible = isLeftActive || isRightActive;
           return (
             <div
               key={nodeId}
-              data-active-tab={isActive ? 'true' : undefined}
+              data-active-tab={isLeftActive ? 'true' : undefined}
+              data-split-tab={isRightActive ? 'true' : undefined}
               onContextMenu={(e) => {
                 e.preventDefault();
                 e.stopPropagation();
                 setTabMenu({ nodeId, x: e.clientX, y: e.clientY });
               }}
-              title={tr('{0}{1} · {2} ({3}) — 右键打开操作菜单', nodeDisplayName(node), node.name && node.name !== node.id ? ` (${node.id})` : '', node.hc.machine, node.status)}
-              className={`group inline-flex h-7 max-w-[200px] shrink-0 items-center whitespace-nowrap rounded-lg pr-1.5 text-[12px] transition-colors cursor-pointer ${
-                isActive
+              title={tr('{0}{1} · {2} ({3}) — Alt+点击右侧分屏，右键打开菜单', nodeDisplayName(node), node.name && node.name !== node.id ? ` (${node.id})` : '', node.hc.machine, node.status)}
+              className={`group inline-flex h-7 max-w-[210px] shrink-0 items-center whitespace-nowrap rounded-lg pr-1.5 text-[12px] transition-colors cursor-pointer ${
+                isLeftActive
                   ? 'bg-surface text-primary border border-hairline shadow-2xs font-medium'
-                  : 'text-secondary hover:bg-elevated/70 hover:text-primary border border-transparent'
+                  : isRightActive
+                    ? 'bg-accent-soft/60 text-primary border border-[var(--accent)]/35 font-medium'
+                    : 'text-secondary hover:bg-elevated/70 hover:text-primary border border-transparent'
               }`}
             >
               <button
                 type="button"
-                aria-current={isActive ? 'page' : undefined}
-                onClick={() => onOpenNodeTab(nodeId)}
+                aria-current={isVisible ? 'page' : undefined}
+                onClick={(e) => {
+                  if (e.altKey && onOpenNodeInSplit) {
+                    e.preventDefault();
+                    onOpenNodeInSplit(nodeId);
+                    return;
+                  }
+                  onOpenNodeTab(nodeId);
+                }}
                 className="inline-flex h-full min-w-0 cursor-pointer items-center gap-1.5 rounded-lg pl-2.5 pr-1.5"
               >
                 <StatusDot status={node.status} size="sm" />
@@ -840,6 +1244,14 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                 <span className="truncate font-mono-code text-[11.5px]">
                   {nodeDisplayName(node)}
                 </span>
+                {isRightActive && (
+                  <span
+                    title={tr('正在右侧分屏显示')}
+                    className="inline-flex items-center rounded bg-[var(--accent)]/15 px-1 py-0.2 text-[9.5px] font-semibold text-accent shrink-0"
+                  >
+                    <Columns2 className="h-2.5 w-2.5" />
+                  </span>
+                )}
                 {node.queuedMessages.length > 0 && (
                   <span className="rounded-full bg-violet-500/15 px-1 font-mono-code text-[9.5px] font-semibold text-violet-600 dark:text-violet-300 shrink-0">
                     {node.queuedMessages.length}
@@ -852,7 +1264,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                 aria-label={`${tr('关闭标签')} · ${nodeDisplayName(node)}`}
                 title={tr('关闭标签')}
                 className={`ml-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted hover:bg-elevated hover:text-primary transition-opacity cursor-pointer ${
-                  isActive ? 'opacity-75 hover:opacity-100' : 'opacity-0 group-hover:opacity-80 focus-visible:opacity-100'
+                  isVisible ? 'opacity-75 hover:opacity-100' : 'opacity-0 group-hover:opacity-80 focus-visible:opacity-100'
                 }`}
               >
                 <X className="h-3 w-3" />
@@ -871,33 +1283,64 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
         </button>
       </div>
 
-      {/* Right side: Quick shared/ space jump + Toggle right Live Activity Stream panel */}
+      {/* Right side: Split Session + Companion Files + Activity toggle */}
       <div className="flex items-center gap-1 shrink-0">
-        {onOpenShared && (
-          <button
-            type="button"
-            onClick={() => onOpenShared()}
-            aria-label={tr('共享目录')}
-            title={tr('快速打开当前 Mission 的公共 shared/ 共享空间')}
-            className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-transparent px-2 text-[11.5px] font-medium text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
-          >
-            <FolderKanban className="h-3.5 w-3.5 shrink-0 text-sky-500" />
-            {!mergedHeader && <span className="hidden @[380px]/tab-strip:inline font-mono-code">shared/</span>}
-          </button>
-        )}
         <button
-          aria-label={tr('动态')}
-          aria-expanded={logPanelOpen}
-          onClick={handleToggleLogPanel}
-          title={logPanelOpen ? tr('收起右侧动态流') : tr('展开右侧动态流')}
+          type="button"
+          aria-label={tr('分屏会话')}
+          aria-expanded={effectiveSplitPane?.kind === 'node'}
+          onClick={handleToggleNodeSplitAction}
+          title={
+            effectiveSplitPane?.kind === 'node'
+              ? tr('关闭会话分屏 (⌘\\)')
+              : tr('分屏查看另一个会话 (⌘\\)')
+          }
           className={`inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11.5px] font-medium transition-colors cursor-pointer ${
-            logPanelOpen
+            effectiveSplitPane?.kind === 'node'
               ? 'bg-surface border border-hairline text-primary shadow-2xs'
               : 'text-secondary hover:bg-elevated hover:text-primary border border-transparent'
           }`}
         >
-          <PanelRight className="h-3.5 w-3.5 shrink-0" />
-          {!mergedHeader && <span className="hidden @[340px]/tab-strip:inline">{tr('动态')}</span>}
+          <Columns2 className="h-3.5 w-3.5 shrink-0" />
+          {!mergedHeader && <span className="hidden @[380px]/tab-strip:inline">{tr('分屏')}</span>}
+        </button>
+        <button
+          type="button"
+          aria-label={tr('文件视图')}
+          aria-expanded={effectiveSplitPane?.kind === 'files'}
+          onClick={handleToggleFilesSplitAction}
+          title={
+            effectiveSplitPane?.kind === 'files'
+              ? tr('关闭右侧文件辅佐视图 (⌘⇧E)')
+              : tr('在右侧打开文件与 Git 辅佐视图 (⌘⇧E)')
+          }
+          className={`inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11.5px] font-medium transition-colors cursor-pointer ${
+            effectiveSplitPane?.kind === 'files'
+              ? 'bg-surface border border-hairline text-primary shadow-2xs'
+              : 'text-secondary hover:bg-elevated hover:text-primary border border-transparent'
+          }`}
+        >
+          <FolderTree className="h-3.5 w-3.5 shrink-0" />
+          {!mergedHeader && <span className="hidden @[440px]/tab-strip:inline">{tr('文件')}</span>}
+        </button>
+        <button
+          type="button"
+          aria-label={tr('动态')}
+          aria-expanded={effectiveSplitPane?.kind === 'activity'}
+          onClick={handleToggleActivitySplitAction}
+          title={
+            effectiveSplitPane?.kind === 'activity'
+              ? tr('收起右侧动态流')
+              : tr('展开右侧动态流')
+          }
+          className={`inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[11.5px] font-medium transition-colors cursor-pointer ${
+            effectiveSplitPane?.kind === 'activity'
+              ? 'bg-surface border border-hairline text-primary shadow-2xs'
+              : 'text-secondary hover:bg-elevated hover:text-primary border border-transparent'
+          }`}
+        >
+          <Activity className="h-3.5 w-3.5 shrink-0" />
+          {!mergedHeader && <span className="hidden @[500px]/tab-strip:inline">{tr('动态')}</span>}
         </button>
       </div>
     </div>
@@ -905,100 +1348,148 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
 
   // Keep the pane subtree in the same React position as the sidebar toggles.
   const workspace = (
-    <div ref={containerRef} className="flex min-h-0 flex-1 overflow-hidden">
-      <div className="flex flex-1 min-w-0 min-h-0 flex-col bg-canvas">
-        {!mergedHeader && paneTabs}
+    <div ref={containerRef} className="flex flex-1 min-w-0 min-h-0 flex-col bg-canvas overflow-hidden">
+      {!mergedHeader && paneTabs}
 
-        {/* Custom Node Tab Right-Click Context Menu (replaces WebView native Reload menu) */}
-        {tabMenu && (() => {
-          const targetNode = nodeMap.get(tabMenu.nodeId);
-          if (!targetNode) return null;
-          const isRestarting = Boolean(restartingNodeIds?.has(targetNode.id));
-          return (
-            <div
-              style={{
-                left: Math.min(tabMenu.x, window.innerWidth - 236),
-                top: Math.min(tabMenu.y, window.innerHeight - 180),
-              }}
-              onMouseDown={(e) => e.stopPropagation()}
-              className="fixed z-50 w-56 rounded-xl border border-strong bg-surface p-1 shadow-xl text-[12px] select-none"
-            >
-              <div className="px-2.5 py-1 text-[10.5px] font-mono-code text-muted truncate border-b border-hairline mb-1">
-                {targetNode.id} · {targetNode.hc.machine}
-              </div>
-              {liveMode && onRestartNode && (
-                <>
+      {/* Custom Node Tab Right-Click Context Menu (replaces WebView native Reload menu) */}
+      {tabMenu && (() => {
+        const targetNode = nodeMap.get(tabMenu.nodeId);
+        if (!targetNode) return null;
+        const isRestarting = Boolean(restartingNodeIds?.has(targetNode.id));
+        const isTargetInRightSplit = splitNode?.id === targetNode.id;
+        return (
+          <div
+            style={{
+              left: Math.min(tabMenu.x, window.innerWidth - 236),
+              top: Math.min(tabMenu.y, window.innerHeight - 230),
+            }}
+            onMouseDown={(e) => e.stopPropagation()}
+            className="fixed z-50 w-56 rounded-xl border border-strong bg-surface p-1 shadow-xl text-[12px] select-none"
+          >
+            <div className="px-2.5 py-1 text-[10.5px] font-mono-code text-muted truncate border-b border-hairline mb-1">
+              {targetNode.id} · {targetNode.hc.machine}
+            </div>
+            {isTargetInRightSplit ? (
+              <>
+                {activeNode && onSwapSplitPanes && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTabMenu(null);
+                      onSwapSplitPanes();
+                    }}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
+                  >
+                    <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 text-accent" />
+                    <span className="whitespace-nowrap">{tr('与左侧交换位置')}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTabMenu(null);
+                    setSplit(null);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5 shrink-0" />
+                  <span className="whitespace-nowrap">{tr('关闭右侧分屏')}</span>
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setTabMenu(null);
+                  handleSelectSplitNode(targetNode.id);
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated cursor-pointer"
+              >
+                <Columns2 className="h-3.5 w-3.5 shrink-0 text-accent" />
+                <span className="whitespace-nowrap">{tr('在右侧分屏打开')}</span>
+              </button>
+            )}
+            <div className="my-1 h-px bg-[var(--border-hairline)]" />
+            {liveMode && onRestartNode && (
+              <>
+                <button
+                  type="button"
+                  disabled={isRestarting}
+                  onClick={() => {
+                    setTabMenu(null);
+                    onRestartNode(targetNode.id, { fresh: false });
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
+                >
+                  <RotateCcw
+                    className={`h-3.5 w-3.5 shrink-0 text-emerald-500 ${isRestarting ? 'animate-spin' : ''}`}
+                  />
+                  <span className="whitespace-nowrap">
+                    {isRestarting
+                      ? tr('重启中…')
+                      : targetNode.agent
+                        ? tr('重启并恢复会话')
+                        : tr('重启终端')}
+                  </span>
+                </button>
+                {targetNode.agent && (
                   <button
                     type="button"
                     disabled={isRestarting}
                     onClick={() => {
                       setTabMenu(null);
-                      onRestartNode(targetNode.id, { fresh: false });
+                      onRestartNode(targetNode.id, { fresh: true });
                     }}
-                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
+                    title={tr('清空当前 Session ID 并重启终端新建会话')}
+                    className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
                   >
-                    <RotateCcw
-                      className={`h-3.5 w-3.5 shrink-0 text-emerald-500 ${isRestarting ? 'animate-spin' : ''}`}
-                    />
-                    <span className="whitespace-nowrap">
-                      {isRestarting
-                        ? tr('重启中…')
-                        : targetNode.agent
-                          ? tr('重启并恢复会话')
-                          : tr('重启终端')}
-                    </span>
+                    <PowerOff className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                    <span className="whitespace-nowrap">{tr('重启并新建会话')}</span>
                   </button>
-                  {targetNode.agent && (
-                    <button
-                      type="button"
-                      disabled={isRestarting}
-                      onClick={() => {
-                        setTabMenu(null);
-                        onRestartNode(targetNode.id, { fresh: true });
-                      }}
-                      title={tr('清空当前 Session ID 并重启终端新建会话')}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 cursor-pointer"
-                    >
-                      <PowerOff className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-                      <span className="whitespace-nowrap">{tr('重启并新建会话')}</span>
-                    </button>
-                  )}
-                </>
-              )}
-              <button
-                type="button"
-                onClick={() => {
-                  setTabMenu(null);
-                  onEditNode(targetNode.id);
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
-              >
-                <Pencil className="h-3.5 w-3.5 shrink-0" />
-                <span className="whitespace-nowrap">{tr('编辑节点')}</span>
-              </button>
-              <div className="my-1 h-px bg-[var(--border-hairline)]" />
-              <button
-                type="button"
-                onClick={() => {
-                  setTabMenu(null);
-                  onCloseNodeTab(targetNode.id);
-                }}
-                title={tr('关闭标签页（不停止后台终端）')}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5 shrink-0" />
-                <span className="whitespace-nowrap">{tr('关闭标签页')}</span>
-              </button>
-            </div>
-          );
-        })()}
+                )}
+              </>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setTabMenu(null);
+                onEditNode(targetNode.id);
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+            >
+              <Pencil className="h-3.5 w-3.5 shrink-0" />
+              <span className="whitespace-nowrap">{tr('编辑节点')}</span>
+            </button>
+            <div className="my-1 h-px bg-[var(--border-hairline)]" />
+            <button
+              type="button"
+              onClick={() => {
+                setTabMenu(null);
+                onCloseNodeTab(targetNode.id);
+              }}
+              title={tr('关闭标签页（不停止后台终端）')}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5 shrink-0" />
+              <span className="whitespace-nowrap">{tr('关闭标签页')}</span>
+            </button>
+          </div>
+        );
+      })()}
 
-        {/* Main Left Pane Content: Keep open terminal tabs mounted for 0ms Herdr/Orca-style switching */}
+      {/* Unified Split Stage: Left (order: 1) | Divider (order: 2) | Right Split (order: 3) */}
+      <div ref={stageRef} className="relative flex flex-1 min-w-0 min-h-0 overflow-hidden">
+        {/* Main Left Pane: Topology Canvas when activePane === 'topology' */}
         {!activeNode && (
-          <div data-tour="topology-canvas" className="relative flex flex-1 min-h-0 flex-col">
+          <div
+            data-tour="topology-canvas"
+            style={{ order: 1 }}
+            onMouseDown={() => onFocusSplitSide?.('left')}
+            className="relative flex flex-1 min-w-0 min-h-0 flex-col"
+          >
             {large && expandedMission !== mission.id ? (
               <SwarmView
-                width={containerWidth - (logPanelOpen ? effectiveRightWidth + 4 : 0)}
+                width={containerWidth - (hasSplit ? effectiveRightWidth + 4 : 0)}
                 key={mission.id}
                 view={topologyView}
                 mission={mission}
@@ -1035,6 +1526,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                   selectedNodeId={selectedNodeId}
                   openNodeTabSet={openNodeTabSet}
                   onOpenNodeTab={onOpenNodeTab}
+                  onOpenNodeInSplit={handleSelectSplitNode}
                   onOpenSpawnModal={onOpenSpawnModal}
                   onOpenOperatorDrawer={onOpenOperatorDrawer}
                   onEditNode={onEditNode}
@@ -1045,94 +1537,230 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
           </div>
         )}
 
-        {/* Persistent mounted terminal tabs: switching tabs never drops WebSocket or replays history */}
-        {validOpenTabs.map((nodeId) => {
+        {/* Single flat list of persistent mounted terminals: swapping Left <-> Right never drops WS or replays history */}
+        {mountedNodeIds.map((nodeId) => {
           const tabNode = nodeMap.get(nodeId)!;
-          const isVisible = activePane === nodeId;
+          const isLeft = activePane === nodeId;
+          const isRight = splitNode?.id === nodeId;
+          const isVisible = isLeft || isRight;
+          const isDualTerminals = Boolean(activeNode && splitNode);
+          const isFocusedPane = isLeft
+            ? !hasSplit || focusedSplitSide === 'left'
+            : isRight
+              ? focusedSplitSide === 'right'
+              : false;
           return (
             <div
               key={`${mission.id}:${nodeId}`}
-              className={isVisible ? 'flex flex-1 min-h-0 flex-col' : 'hidden'}
+              style={
+                isRight
+                  ? { width: effectiveRightWidth, order: 3 }
+                  : isLeft
+                    ? { order: 1 }
+                    : undefined
+              }
+              onMouseDown={
+                isLeft
+                  ? () => onFocusSplitSide?.('left')
+                  : isRight
+                    ? () => onFocusSplitSide?.('right')
+                    : undefined
+              }
+              className={
+                isLeft
+                  ? 'flex flex-1 min-w-0 min-h-0 flex-col'
+                  : isRight
+                    ? 'flex shrink-0 min-w-0 min-h-0 flex-col bg-canvas'
+                    : 'hidden'
+              }
             >
-              <NodeTerminalPanel
-                missionId={mission.id}
-                node={tabNode}
-                theme={theme}
-                visible={isVisible}
-                liveMode={liveMode}
-                onSendMessage={onSendMessage}
-                onCompleteTurnFlush={() => onCompleteTurnFlush(tabNode.id)}
-                onFlushQueuedSteer={() => onFlushQueuedSteer(tabNode.id)}
-                onCancelMessage={onCancelMessage}
-                cancellingMessageId={cancellingMessageId}
-                onOpenInbox={onOpenInbox}
-                onTerminalQuickCommand={(cmd) => onTerminalQuickCommand(tabNode.id, cmd)}
-                onAppendTerminalLine={(text) => onAppendTerminalLine(tabNode.id, text)}
-                onOpenSpawnModal={() => onOpenSpawnModal(tabNode.id)}
-                onEditNode={() => onEditNode(tabNode.id)}
-                onToggleWindowClose={() => onToggleWindowClose(tabNode.id)}
-                onRestartNode={
-                  onRestartNode
-                    ? (opts) => onRestartNode(tabNode.id, opts)
-                    : undefined
-                }
-                onSwitchHarness={
-                  onSwitchNodeHarness
-                    ? (client) => onSwitchNodeHarness(tabNode.id, client)
-                    : undefined
-                }
-                onEnsureNodeAlive={
-                  onEnsureNodeAlive
-                    ? () => onEnsureNodeAlive(tabNode.id)
-                    : undefined
-                }
-                restarting={restartingNodeIds?.has(tabNode.id) ?? false}
-                onDeleteNode={() => onDeleteNode(tabNode.id)}
-                onOpenSessionMirror={() => onOpenSessionMirror(tabNode.id)}
-                onJumpToDiff={() => onJumpToDiff(tabNode.id)}
-                onJumpToFiles={onJumpToFiles ? () => onJumpToFiles(tabNode.id) : undefined}
-                onOpenPathInFiles={
-                  onOpenPathInFiles
-                    ? (target, fallbackTarget) =>
-                        onOpenPathInFiles(tabNode.id, target, fallbackTarget)
-                    : undefined
-                }
-                glossaryEnabled={glossaryEnabled}
-                glossaryTrigger={glossaryTrigger}
-                glossaryContextLines={glossaryContextLines}
-                onCaptureGlossaryTerm={onCaptureGlossaryTerm}
-                onOpenSystemUpdates={onOpenSystemUpdates}
-              />
+              {isRight && renderRightSplitHeader('node', tabNode)}
+              <div className="flex flex-1 min-h-0 flex-col">
+                <NodeTerminalPanel
+                  missionId={mission.id}
+                  node={tabNode}
+                  theme={theme}
+                  visible={isVisible}
+                  focused={isFocusedPane}
+                  splitActiveHighlight={isDualTerminals && isFocusedPane}
+                  liveMode={liveMode}
+                  onSendMessage={onSendMessage}
+                  onCompleteTurnFlush={() => onCompleteTurnFlush(tabNode.id)}
+                  onFlushQueuedSteer={() => onFlushQueuedSteer(tabNode.id)}
+                  onCancelMessage={onCancelMessage}
+                  cancellingMessageId={cancellingMessageId}
+                  onOpenInbox={onOpenInbox}
+                  onTerminalQuickCommand={(cmd) => onTerminalQuickCommand(tabNode.id, cmd)}
+                  onAppendTerminalLine={(text) => onAppendTerminalLine(tabNode.id, text)}
+                  onOpenSpawnModal={() => onOpenSpawnModal(tabNode.id)}
+                  onEditNode={() => onEditNode(tabNode.id)}
+                  onToggleWindowClose={() => onToggleWindowClose(tabNode.id)}
+                  onRestartNode={
+                    onRestartNode
+                      ? (opts) => onRestartNode(tabNode.id, opts)
+                      : undefined
+                  }
+                  onSwitchHarness={
+                    onSwitchNodeHarness
+                      ? (client) => onSwitchNodeHarness(tabNode.id, client)
+                      : undefined
+                  }
+                  onEnsureNodeAlive={
+                    onEnsureNodeAlive
+                      ? () => onEnsureNodeAlive(tabNode.id)
+                      : undefined
+                  }
+                  restarting={restartingNodeIds?.has(tabNode.id) ?? false}
+                  onDeleteNode={() => onDeleteNode(tabNode.id)}
+                  onOpenSessionMirror={() => onOpenSessionMirror(tabNode.id)}
+                  onJumpToDiff={() => onJumpToDiff(tabNode.id)}
+                  onJumpToFiles={onJumpToFiles ? () => onJumpToFiles(tabNode.id) : undefined}
+                  onOpenPathInFiles={
+                    onOpenPathInFiles
+                      ? (target, fallbackTarget) =>
+                          onOpenPathInFiles(tabNode.id, target, fallbackTarget)
+                      : undefined
+                  }
+                  glossaryEnabled={glossaryEnabled}
+                  glossaryTrigger={glossaryTrigger}
+                  glossaryContextLines={glossaryContextLines}
+                  onCaptureGlossaryTerm={onCaptureGlossaryTerm}
+                  onOpenSystemUpdates={onOpenSystemUpdates}
+                />
+              </div>
             </div>
           );
         })}
-      </div>
 
-      {/* Right Panel: Minimalist Real-Time Activity Bubble Stream */}
-      {logPanelOpen && (
-        <>
+        {/* Shared Drag-to-Resize Divider (order: 2) */}
+        {hasSplit && (
           <div
+            style={{ order: 2 }}
             onMouseDown={startResize}
-            onDoubleClick={() => setRightWidth(324)}
-            title={tr('拖拽调整宽度（双击重置）')}
-            className="group relative w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-[var(--accent-soft)] transition-colors border-l border-hairline"
+            onDoubleClick={resetSplitSize}
+            title={tr('拖拽调整分屏宽度（双击重置）')}
+            className="group relative w-1 shrink-0 cursor-col-resize bg-transparent hover:bg-[var(--accent)]/40 transition-colors border-l border-hairline"
           />
+        )}
 
+        {/* Right Split Empty / Session Picker State (when kind === 'node' without a distinct node selected) */}
+        {effectiveSplitPane?.kind === 'node' && !splitNode && (
+          <div
+            style={{ width: effectiveRightWidth, order: 3 }}
+            onMouseDown={() => onFocusSplitSide?.('right')}
+            className="flex shrink-0 min-w-0 min-h-0 flex-col bg-surface"
+          >
+            {renderRightSplitHeader('node', undefined)}
+            <div className="flex flex-1 min-h-0 flex-col items-center justify-center p-6 text-center select-none">
+              <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-hairline bg-elevated/60 text-secondary">
+                <Columns2 className="h-5 w-5" />
+              </div>
+              <h3 className="mt-3 text-[14px] font-semibold text-primary">
+                {availableSplitCandidates.length > 0
+                  ? tr('选择要在右侧分屏打开的会话')
+                  : tr('当前没有可分屏的其他会话')}
+              </h3>
+              <p className="mt-1 max-w-[260px] text-[12px] text-secondary">
+                {availableSplitCandidates.length > 0
+                  ? tr('同一会话不会在左右两侧重复打开，可从下方选择另一个节点或切换为文件视图')
+                  : tr('可派生新节点并行协作，或切换右侧为文件视图辅佐当前会话')}
+              </p>
+
+              {availableSplitCandidates.length > 0 && (
+                <div className="mt-4 w-full max-w-[260px] max-h-52 overflow-y-auto rounded-xl border border-hairline bg-canvas p-1 text-left space-y-0.5">
+                  {availableSplitCandidates.map((node) => (
+                    <button
+                      key={node.id}
+                      type="button"
+                      onClick={() => handleSelectSplitNode(node.id)}
+                      className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-[12px] text-primary hover:bg-elevated transition-colors cursor-pointer"
+                    >
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        <StatusDot status={node.status} size="sm" />
+                        <NodeAppIcon node={node} />
+                        <span className="truncate font-mono-code">
+                          {nodeDisplayName(node)}
+                        </span>
+                      </span>
+                      <span className="shrink-0 font-mono-code text-[10px] text-muted">
+                        {shortHost(node.hc.machine)}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => onOpenSpawnModal(activeNode?.id ?? selectedNodeId ?? null)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-3 text-[12px] font-medium hover:opacity-90 transition-opacity cursor-pointer"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{tr('派生新节点')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleToggleFilesSplitAction}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-strong bg-surface px-3 text-[12px] font-medium text-primary hover:bg-elevated transition-colors cursor-pointer"
+                >
+                  <FolderTree className="h-3.5 w-3.5" />
+                  <span>{tr('打开文件视图')}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Right Companion Files Pane (kept mounted once opened for 0ms switching) */}
+        {renderCompanionFiles && (
+          <div
+            data-split-pane="files"
+            aria-hidden={effectiveSplitPane?.kind !== 'files'}
+            style={
+              effectiveSplitPane?.kind === 'files'
+                ? { width: effectiveRightWidth, order: 3 }
+                : undefined
+            }
+            onMouseDown={
+              effectiveSplitPane?.kind === 'files'
+                ? () => onFocusSplitSide?.('right')
+                : undefined
+            }
+            className={
+              effectiveSplitPane?.kind === 'files'
+                ? 'flex shrink-0 min-w-0 min-h-0 flex-col bg-canvas'
+                : 'hidden'
+            }
+          >
+            {renderRightSplitHeader('files')}
+            <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
+              {renderCompanionFiles()}
+            </div>
+          </div>
+        )}
+
+        {/* Right Activity Panel (opt-in, off by default; forced open only during OnboardingTour step 5) */}
+        {effectiveSplitPane?.kind === 'activity' && (
           <div
             data-tour="activity-feed"
-            style={{ width: effectiveRightWidth }}
-            className="shrink-0 bg-surface flex flex-col min-h-0"
+            style={{ width: effectiveRightWidth, order: 3 }}
+            onMouseDown={() => onFocusSplitSide?.('right')}
+            className="flex shrink-0 min-w-0 min-h-0 flex-col bg-surface"
           >
-            <MissionLogPanel
-              mission={mission}
-              activeNodeId={activeNode?.id ?? null}
-              onSelectNode={onOpenNodeTab}
-              onJumpToDiff={onJumpToDiff}
-              onOpenSharedFile={onOpenShared}
-            />
+            {renderRightSplitHeader('activity')}
+            <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
+              <MissionLogPanel
+                mission={mission}
+                activeNodeId={activeNode?.id ?? null}
+                onSelectNode={onOpenNodeTab}
+                onJumpToDiff={onJumpToDiff}
+                onOpenSharedFile={onOpenShared}
+              />
+            </div>
           </div>
-        </>
-      )}
+        )}
+      </div>
     </div>
   );
 

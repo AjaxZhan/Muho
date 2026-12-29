@@ -55,6 +55,8 @@ interface NodeTerminalPanelProps {
   node: MuhoNode;
   theme: ThemeId;
   visible?: boolean;
+  focused?: boolean;
+  splitActiveHighlight?: boolean;
   liveMode?: boolean;
   onSendMessage: (nodeId: string, text: string, mode: 'aware' | 'steer') => void;
   onCompleteTurnFlush: () => void;
@@ -134,6 +136,8 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   node,
   theme,
   visible = true,
+  focused = true,
+  splitActiveHighlight = false,
   liveMode = false,
   onSendMessage,
   onCompleteTurnFlush,
@@ -432,10 +436,10 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   const connected = Boolean(liveWsUrl && wsStatus === 'connected');
   const publishPicker = React.useContext(AttachmentPickerContext);
   React.useLayoutEffect(() => {
-    if (!publishPicker || !connected || !visible || isTerminal) return;
+    if (!publishPicker || !connected || !visible || !focused || isTerminal) return;
     publishPicker({ missionId, nodeId: node.id, choose: () => xtermRef.current?.chooseFiles() });
     return () => publishPicker(null);
-  }, [connected, visible, isTerminal, missionId, node.id, publishPicker]);
+  }, [connected, visible, focused, isTerminal, missionId, node.id, publishPicker]);
 
   const readyForTask = !isTerminal && connected && !observeOnly && !node.hasPendingRequest &&
     (node.status === 'idle' || node.status === 'done') && node.queuedMessages.length === 0;
@@ -556,9 +560,16 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   );
 
   return (
-    <div className="node-terminal flex h-full flex-col min-h-0 bg-canvas p-2">
+    <div
+      data-split-focused={splitActiveHighlight ? 'true' : undefined}
+      className="node-terminal flex h-full flex-col min-h-0 bg-canvas p-2"
+    >
       {/* Herdr-style crisp framed session card */}
-      <div className="flex flex-1 min-h-0 flex-col rounded-xl border border-hairline bg-herdr-pane shadow-2xs overflow-hidden">
+      <div
+        className={`flex flex-1 min-h-0 flex-col rounded-xl border bg-herdr-pane shadow-2xs overflow-hidden transition-colors ${
+          splitActiveHighlight ? 'border-[var(--accent)]/60' : 'border-hairline'
+        }`}
+      >
         {/* Session controls */}
         <div className="term-bar @container/term-bar relative z-20 flex h-9 shrink-0 items-center justify-between gap-2 border-b border-hairline px-2.5 @[420px]/term-bar:px-3 bg-surface">
           {frost && harnessPicker}

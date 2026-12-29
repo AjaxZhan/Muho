@@ -40,6 +40,7 @@ import { mergeSuperAgentEntries } from './api/daemonClient';
 import { SuperAgentStream } from './components/superagent/SuperAgentStream';
 import { MentionComposer } from './components/superagent/MentionComposer';
 import { FilesTab } from './components/files/FilesTab';
+import { TopologyConsoleTab } from './components/TopologyConsoleTab';
 import { GitDiffViewer } from './components/files/GitDiffViewer';
 import { HtmlPreviewViewer, prepareSandboxedHtml } from './components/files/HtmlPreviewViewer';
 import { MarkdownFileViewer } from './components/files/MarkdownFileViewer';
@@ -2205,4 +2206,151 @@ test('MiniMax Code (mcode) harness metadata, alias resolution, NodeAppIcon, and 
     }),
   );
   expect(consoleHtml).toContain('mcode-dev');
+});
+
+describe('Workspace split view & companion Files pane SSR smoke tests', () => {
+  const noop = () => {};
+
+  function baseTopologyProps(mission: Mission) {
+    return {
+      mission,
+      theme: 'frost-light' as const,
+      activePane: mission.nodes[0]?.id ?? 'topology',
+      openNodeTabs: mission.nodes.map((n) => n.id),
+      selectedNodeId: mission.nodes[0]?.id ?? '',
+      onActivateTopology: noop,
+      onOpenNodeTab: noop,
+      onCloseNodeTab: noop,
+      onSendMessage: noop,
+      onCompleteTurnFlush: noop,
+      onFlushQueuedSteer: noop,
+      onTerminalQuickCommand: noop,
+      onAppendTerminalLine: noop,
+      onOpenSpawnModal: noop,
+      onEditNode: noop,
+      onDeleteNode: noop,
+      onToggleWindowClose: noop,
+      onOpenSessionMirror: noop,
+      onJumpToDiff: noop,
+      onJumpToFiles: noop,
+      onOpenShared: noop,
+    };
+  }
+
+  test('Activity panel is closed by default and opens only when requested or forced by tour', () => {
+    const lead = makeMinimalNode('lead', null);
+    const worker = makeMinimalNode('worker', 'lead');
+    const mission = makeEmptyMission('split-default', [lead, worker]);
+
+    const closedHtml = renderToStaticMarkup(
+      <TopologyConsoleTab {...baseTopologyProps(mission)} splitPane={null} />,
+    );
+    expect(closedHtml).not.toContain('data-tour="activity-feed"');
+    expect(closedHtml).toContain('aria-label="分屏会话"');
+    expect(closedHtml).toContain('aria-label="文件视图"');
+    expect(closedHtml).toContain('aria-label="动态"');
+
+    const activityHtml = renderToStaticMarkup(
+      <TopologyConsoleTab {...baseTopologyProps(mission)} splitPane={{ kind: 'activity' }} />,
+    );
+    expect(activityHtml).toContain('data-tour="activity-feed"');
+
+    const tourForcedHtml = renderToStaticMarkup(
+      <TopologyConsoleTab {...baseTopologyProps(mission)} splitPane={null} forceLogPanelOpen />,
+    );
+    expect(tourForcedHtml).toContain('data-tour="activity-feed"');
+  });
+
+  test('Session split renders dual nodes cleanly and handles duplicate, missing, and 0-node fallbacks', () => {
+    const lead = makeMinimalNode('lead', null);
+    const worker = makeMinimalNode('worker', 'lead');
+    const mission = makeEmptyMission('split-dual', [lead, worker]);
+
+    const dualHtml = renderToStaticMarkup(
+      <TopologyConsoleTab
+        {...baseTopologyProps(mission)}
+        activePane="lead"
+        splitPane={{ kind: 'node', nodeId: 'worker' }}
+        onSwapSplitPanes={noop}
+      />,
+    );
+    expect(dualHtml).toContain('data-split-tab="true"');
+    expect(dualHtml).toContain('aria-label="交换左右分屏会话"');
+    expect(dualHtml).toContain('worker');
+    expect(dualHtml).toContain('lead');
+
+    // Guard against duplicating the same node in both panes
+    const duplicateHtml = renderToStaticMarkup(
+      <TopologyConsoleTab
+        {...baseTopologyProps(mission)}
+        activePane="lead"
+        splitPane={{ kind: 'node', nodeId: 'lead' }}
+      />,
+    );
+    expect(duplicateHtml).toContain('选择要在右侧分屏打开的会话');
+
+    // Guard against deleted / nonexistent split nodeId
+    const missingHtml = renderToStaticMarkup(
+      <TopologyConsoleTab
+        {...baseTopologyProps(mission)}
+        activePane="lead"
+        splitPane={{ kind: 'node', nodeId: 'deleted-node' }}
+      />,
+    );
+    expect(missingHtml).toContain('选择要在右侧分屏打开的会话');
+
+    // Guard against 0-node Mission in session split
+    const zeroMission = makeEmptyMission('split-zero', []);
+    const zeroHtml = renderToStaticMarkup(
+      <TopologyConsoleTab
+        {...baseTopologyProps(zeroMission)}
+        activePane="topology"
+        openNodeTabs={[]}
+        splitPane={{ kind: 'node', nodeId: '' }}
+      />,
+    );
+    expect(zeroHtml).toContain('当前没有可分屏的其他会话');
+  });
+
+  test('Companion Files split renders compact FilesTab alongside active session', () => {
+    const lead = makeMinimalNode('lead', null);
+    const mission = makeEmptyMission('split-files', [lead]);
+
+    const filesSplitHtml = renderToStaticMarkup(
+      <TopologyConsoleTab
+        {...baseTopologyProps(mission)}
+        activePane="lead"
+        splitPane={{ kind: 'files' }}
+        onPromoteCompanionFiles={noop}
+        renderCompanionFiles={() => (
+          <FilesTab
+            mission={mission}
+            active
+            compact
+            selectedNodeId="lead"
+            liveMode={false}
+            onJumpToNode={noop}
+          />
+        )}
+      />,
+    );
+    expect(filesSplitHtml).toContain('data-split-pane="files"');
+    expect(filesSplitHtml).toContain('aria-label="全屏打开文件"');
+    expect(filesSplitHtml).toContain('@container/files');
+    expect(filesSplitHtml).toContain('shared/');
+
+    // Also verify compact FilesTab with 0 nodes
+    const zeroFilesHtml = renderToStaticMarkup(
+      <FilesTab
+        mission={makeEmptyMission('zero-files', [])}
+        active
+        compact
+        selectedNodeId=""
+        liveMode={false}
+        onJumpToNode={noop}
+      />,
+    );
+    expect(zeroFilesHtml).toContain('@container/files');
+    expect(zeroFilesHtml).toContain('shared/');
+  });
 });

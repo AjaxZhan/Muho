@@ -89,6 +89,19 @@ export interface MissionFileJumpTarget {
   nonce: number;
 }
 
+export type WorkspaceSplitPane =
+  | { kind: 'node'; nodeId: string }
+  | { kind: 'files' }
+  | { kind: 'activity' }
+  | null;
+
+export interface CompanionFilesSnapshot {
+  scope: MissionFileScope;
+  mode: 'browse' | 'git';
+  path?: string;
+  externalPath?: string;
+}
+
 export type GitChangeStatus =
   | 'modified'
   | 'added'

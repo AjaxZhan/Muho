@@ -23,6 +23,7 @@ import {
   ArrowDown,
   ArrowUp,
   ArrowUpCircle,
+  Columns2,
   GripVertical,
 } from 'lucide-react';
 import {
@@ -68,6 +69,7 @@ interface LeftRailProps {
   activeTab: ConsoleTab;
   activeMissionId: string;
   activePane: 'topology' | string;
+  splitNodeId?: string | null;
   operatorCount?: number;
   machineStats?: { online: number; total: number };
   width?: number;
@@ -81,6 +83,7 @@ interface LeftRailProps {
   onSelectMachines: () => void;
   onSelectMission: (missionId: string) => void;
   onSelectNode: (nodeId: string, missionId?: string) => void;
+  onOpenNodeInSplit?: (nodeId: string, missionId?: string) => void;
   onAddNode?: (missionId: string) => void;
   onEditMission?: (missionId: string) => void;
   onDeleteMission?: (missionId: string) => void;
@@ -329,6 +332,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   activeTab,
   activeMissionId,
   activePane,
+  splitNodeId = null,
   operatorCount = 0,
   machineStats,
   width = 264,
@@ -342,6 +346,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onSelectMachines,
   onSelectMission,
   onSelectNode,
+  onOpenNodeInSplit,
   onAddNode,
   onEditMission,
   onDeleteMission,
@@ -1062,6 +1067,8 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                           const { node, depth, normalizedParent } = entry;
                           const activeNode =
                             isSelected && activeTab === 'topology' && activePane === node.id;
+                          const isSplitNode =
+                            isSelected && activeTab === 'topology' && splitNodeId === node.id;
                           const displayName = nodeDisplayName(node);
                           const idHint = displayName !== node.id ? ` (${node.id})` : '';
                           const nodeGit = gitSyncStatus?.byNode?.[`${mission.id}:${node.id}`];
@@ -1081,7 +1088,8 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                               node.installedHarnessVersion,
                           );
                           const hasHoverActions = Boolean(
-                            isSelected && (onEditNode || onArchiveNode || onDeleteNode),
+                            (isSelected && (onEditNode || onArchiveNode || onDeleteNode)) ||
+                              onOpenNodeInSplit,
                           );
                           const appHint = node.runningApp || node.agent?.client || 'terminal';
                           const nodeLastActive = formatCompactRelativeTime(node.lastActiveAt, nowMs);
@@ -1099,9 +1107,14 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                               onPointerUp={event => reorder.finish(event, mission)}
                               onLostPointerCapture={reorder.cancel}
                               onPointerCancel={reorder.cancel}
-                              aria-current={activeNode ? 'page' : undefined}
+                              aria-current={activeNode || isSplitNode ? 'page' : undefined}
                               onClick={event => {
                                 if (event.detail && reorder.suppressClick.current) return;
+                                if (event.altKey && onOpenNodeInSplit) {
+                                  event.preventDefault();
+                                  onOpenNodeInSplit(node.id, mission.id);
+                                  return;
+                                }
                                 onSelectNode(node.id, mission.id);
                               }}
                               style={{ paddingLeft: `${12 + Math.min(depth, 4) * 12}px` }}
@@ -1117,7 +1130,9 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                               className={`group relative flex w-full items-center justify-between gap-1.5 rounded-lg pr-2 py-1.5 text-left transition-colors cursor-pointer ${
                                 activeNode
                                   ? 'bg-surface text-primary font-medium shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
-                                  : 'text-secondary hover:bg-elevated/60 hover:text-primary'
+                                  : isSplitNode
+                                    ? 'bg-accent-soft/55 text-primary font-medium'
+                                    : 'text-secondary hover:bg-elevated/60 hover:text-primary'
                               } ${
                                 dropMark === 'invalid' ? 'bg-rose-500/10' : ''
                               }`}
@@ -1141,6 +1156,14 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                 <StatusDot status={node.status} size="sm" />
                                 <NodeAppIcon node={node} />
                                 <span className="truncate text-[13.5px]">{displayName}</span>
+                                {isSplitNode && (
+                                  <span
+                                    title={tr('正在右侧分屏显示')}
+                                    className="inline-flex shrink-0 items-center rounded bg-[var(--accent)]/15 px-1 py-0.5 text-accent"
+                                  >
+                                    <Columns2 className="h-2.5 w-2.5" />
+                                  </span>
+                                )}
                               </span>
                               {(isStaleHarness || isRemoteMachine || nodeLastActive) && (
                                 <span
@@ -1179,7 +1202,20 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                               )}
                               {hasHoverActions && (
                                 <span className="hidden group-hover:flex items-center gap-0.5 shrink-0">
-                                  {onEditNode && (
+                                  {onOpenNodeInSplit && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onOpenNodeInSplit(node.id, mission.id);
+                                      }}
+                                      title={tr('在右侧分屏打开 {0}', displayName)}
+                                      className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+                                    >
+                                      <Columns2 className="h-3 w-3" />
+                                    </button>
+                                  )}
+                                  {isSelected && onEditNode && (
                                     <button
                                       type="button"
                                       onClick={(e) => {
@@ -1192,7 +1228,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                       <Pencil className="h-3 w-3" />
                                     </button>
                                   )}
-                                  {onArchiveNode && node.agent !== null && (
+                                  {isSelected && onArchiveNode && node.agent !== null && (
                                     <button
                                       type="button"
                                       onClick={(e) => {
@@ -1205,7 +1241,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                       <Archive className="h-3 w-3" />
                                     </button>
                                   )}
-                                  {onDeleteNode && (
+                                  {isSelected && onDeleteNode && (
                                     <button
                                       type="button"
                                       onClick={(e) => {
