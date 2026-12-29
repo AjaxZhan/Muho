@@ -143,10 +143,10 @@ export const HARNESS_DESCRIPTORS: Record<HarnessClient, HarnessDescriptor> = {
     executableAliases: ['omp', 'oh-my-pi'],
     noApprovalHint: '--yolo',
     resumeHint: 'omp --session <id_or_path>',
-    defaultEfforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto'],
+    defaultEfforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'persistent', 'auto'],
     detectDir: '.omp/agent',
     skillsRelDir: '.omp/agent/skills',
-    extraPathRelDirs: [],
+    extraPathRelDirs: ['.local/bin'],
     demoModel: 'anthropic/claude-sonnet-4-5',
   },
 };

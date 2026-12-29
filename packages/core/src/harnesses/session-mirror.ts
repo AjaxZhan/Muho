@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HcClient } from '@muho/hc-client';
 import type { HarnessClient } from '@muho/shared';
@@ -17,6 +17,40 @@ export interface SessionMirrorSyncResult {
   localPath: string;
 }
 
+function countFileLines(filePath: string): number {
+  if (!existsSync(filePath)) return 0;
+  try {
+    const content = readFileSync(filePath, 'utf8');
+    if (!content) return 0;
+    const lines = content.split('\n');
+    return content.endsWith('\n') ? lines.length - 1 : lines.length;
+  } catch {
+    return 0;
+  }
+}
+
+function sniffClientFromJsonl(raw: string): HarnessClient | null {
+  const firstLines = raw.split('\n').slice(0, 5);
+  for (const line of firstLines) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const obj = JSON.parse(trimmed) as Record<string, unknown>;
+      if (obj.type === 'title' && obj.v === 1) return 'omp';
+      if (obj.type === 'session' && typeof obj.id === 'string') {
+        return obj.version === 3 ? 'omp' : 'pi';
+      }
+      if (obj.type === 'response_item' || obj.type === 'event_msg') return 'codex';
+      if (obj.type === 'context.append_message' || obj.type === 'metadata') return 'kimi';
+      if (obj.type === 'USER_INPUT' || obj.type === 'PLANNER_RESPONSE') return 'agy';
+      if (Array.isArray(obj.parts)) return 'opencode';
+    } catch {
+      // ignore
+    }
+  }
+  return null;
+}
+
 /**
  * Incremental 1-based `line_offset` session transcript mirror
  * (docs/architecture/04-harness-and-muho-skill.md §2.5).
@@ -29,6 +63,7 @@ export class SessionMirrorService {
   private readonly store: MissionStore;
   private readonly hc: HcClient;
   private readonly syncLocks = new Map<string, Promise<void>>();
+  private readonly bindGenerations = new Map<string, number>();
 
   constructor(options: { store: MissionStore; hc: HcClient }) {
     this.store = options.store;
@@ -48,6 +83,7 @@ export class SessionMirrorService {
     sessionId: string;
     remotePath: string;
   }): void {
+    const key = `${options.missionId}:${options.nodeId}`;
     const existing = this.store.db
       .select()
       .from(schema.sessionMirrors)
@@ -59,9 +95,22 @@ export class SessionMirrorService {
       )
       .get();
 
-    const resetOffset =
-      existing &&
-      (existing.sessionId !== options.sessionId || existing.remotePath !== options.remotePath);
+    const targetChanged =
+      !existing ||
+      existing.sessionId !== options.sessionId ||
+      existing.remotePath !== options.remotePath;
+    if (targetChanged) {
+      this.bindGenerations.set(key, (this.bindGenerations.get(key) ?? 0) + 1);
+    }
+
+    // When re-binding to a session whose local mirror already has lines (e.g. A -> B -> A),
+    // resume from existing local line count + 1 instead of duplicating lines from offset 1.
+    const existingLocalLines = targetChanged
+      ? countFileLines(this.localSessionPath(options.missionId, options.sessionId))
+      : 0;
+    const nextLineOffset = targetChanged
+      ? existingLocalLines + 1
+      : (existing?.lineOffset ?? 1);
 
     this.store.db
       .insert(schema.sessionMirrors)
@@ -71,7 +120,7 @@ export class SessionMirrorService {
         machine: options.machine,
         remotePath: options.remotePath,
         sessionId: options.sessionId,
-        lineOffset: 1,
+        lineOffset: nextLineOffset,
         lastSyncedAt: Date.now(),
       })
       .onConflictDoUpdate({
@@ -80,7 +129,7 @@ export class SessionMirrorService {
           machine: options.machine,
           remotePath: options.remotePath,
           sessionId: options.sessionId,
-          lineOffset: resetOffset ? 1 : (existing?.lineOffset ?? 1),
+          lineOffset: nextLineOffset,
           lastSyncedAt: Date.now(),
         },
       })
@@ -122,6 +171,8 @@ export class SessionMirrorService {
     nodeId: string,
     chunkLimit = 500,
   ): Promise<SessionMirrorSyncResult | null> {
+    const key = `${missionId}:${nodeId}`;
+    const startGen = this.bindGenerations.get(key) ?? 0;
     const mirror = this.store.db
       .select()
       .from(schema.sessionMirrors)
@@ -141,10 +192,14 @@ export class SessionMirrorService {
 
     let offset = Math.max(1, mirror.lineOffset);
     let appendedLines = 0;
+    let rewroteLocal = false;
     const on = mirror.machine !== 'local' ? mirror.machine : undefined;
 
     try {
       for (let page = 0; page < 50; page++) {
+        if ((this.bindGenerations.get(key) ?? 0) !== startGen) {
+          break;
+        }
         const delta = await this.hc.fileRead({
           on,
           path: mirror.remotePath,
@@ -152,13 +207,30 @@ export class SessionMirrorService {
           limit: chunkLimit,
         });
 
+        // Abort if bindSession switched this node while fileRead was in flight!
+        if ((this.bindGenerations.get(key) ?? 0) !== startGen) {
+          return null;
+        }
+
+        // Detect in-place rewrite/truncation (e.g. OMP session compaction/rewrite)
+        if (offset > 1 && delta.lines > 0 && delta.lines < offset - 1) {
+          offset = 1;
+          rewroteLocal = true;
+          continue;
+        }
+
         if (delta.last < delta.first || delta.text.length === 0) {
           break;
         }
 
         const redacted = redactSecrets(delta.text);
         const normalizedChunk = redacted.endsWith('\n') ? redacted : `${redacted}\n`;
-        appendFileSync(localPath, normalizedChunk, 'utf8');
+        if (rewroteLocal && offset === 1) {
+          writeFileSync(localPath, normalizedChunk, 'utf8');
+          rewroteLocal = false;
+        } else {
+          appendFileSync(localPath, normalizedChunk, 'utf8');
+        }
 
         const count = delta.last - delta.first + 1;
         appendedLines += count;
@@ -169,7 +241,8 @@ export class SessionMirrorService {
         }
       }
     } finally {
-      if (appendedLines > 0) {
+      // Only commit lineOffset if the binding did NOT change while syncing
+      if (appendedLines > 0 && (this.bindGenerations.get(key) ?? 0) === startGen) {
         this.store.db
           .update(schema.sessionMirrors)
           .set({
@@ -180,6 +253,8 @@ export class SessionMirrorService {
             and(
               eq(schema.sessionMirrors.missionId, missionId),
               eq(schema.sessionMirrors.nodeId, nodeId),
+              eq(schema.sessionMirrors.sessionId, mirror.sessionId),
+              eq(schema.sessionMirrors.remotePath, mirror.remotePath),
             ),
           )
           .run();
@@ -209,7 +284,34 @@ export class SessionMirrorService {
       return { sessionId, turns: [] };
     }
     const raw = readFileSync(localPath, 'utf8');
-    const adapter = getHarnessAdapter((nodeRow?.client as HarnessClient | null) ?? 'codex');
+    let resolvedClient = (nodeRow?.client as HarnessClient | null) ?? null;
+    if (!resolvedClient) {
+      const bySessionNode = this.store
+        .listNodeRows(missionId)
+        .find((n) => n.sessionId === sessionId && n.client);
+      if (bySessionNode?.client) {
+        resolvedClient = bySessionNode.client as HarnessClient;
+      }
+    }
+    if (!resolvedClient) {
+      const archived = this.store.db
+        .select({ client: schema.archivedSessions.client })
+        .from(schema.archivedSessions)
+        .where(
+          and(
+            eq(schema.archivedSessions.missionId, missionId),
+            eq(schema.archivedSessions.sessionId, sessionId),
+          ),
+        )
+        .get();
+      if (archived?.client) {
+        resolvedClient = archived.client as HarnessClient;
+      }
+    }
+    if (!resolvedClient) {
+      resolvedClient = sniffClientFromJsonl(raw);
+    }
+    const adapter = getHarnessAdapter(resolvedClient ?? 'codex');
     return {
       sessionId,
       turns: adapter.normalizeSessionTurns(raw, tailTurns),

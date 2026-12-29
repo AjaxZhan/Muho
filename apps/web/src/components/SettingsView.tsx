@@ -91,7 +91,7 @@ const NAV_ITEMS: SettingsNavItem[] = [
     id: 'operator',
     group: '总控',
     get label() { return tr('SuperAgent 路由'); },
-    keywords: 'superagent operator 总控 全局 路由 harness model effort rotate memory codex claude agy kimi 飞书 feishu openviking 长期记忆',
+    keywords: 'superagent operator 总控 全局 路由 harness model effort rotate memory codex claude agy kimi pi opencode omp 飞书 feishu openviking 长期记忆',
     icon: <Sparkles className="h-4 w-4" />,
   },
   {

@@ -147,7 +147,7 @@ export const HARNESS_UI_META: Record<HarnessClient, WebHarnessMeta> = {
     accentAnsi: '\x1b[36m',
     noApprovalMeta: '--yolo',
     resumeHint: 'omp --session <id_or_path>',
-    fallbackEfforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto'],
+    fallbackEfforts: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'persistent', 'auto'],
     demoModel: 'anthropic/claude-sonnet-4-5',
     iconKind: 'bot',
   },

@@ -56,7 +56,15 @@ class _CreateNodeSheetState extends State<CreateNodeSheet> {
   String? _selectedEffort;
   CreateNodeOptionsModel _options = const CreateNodeOptionsModel();
 
-  static const List<String> _fallbackHarnesses = ['codex', 'claude', 'agy'];
+  static const List<String> _fallbackHarnesses = [
+    'codex',
+    'claude',
+    'agy',
+    'pi',
+    'opencode',
+    'kimi',
+    'omp',
+  ];
   static const List<String> _effortChoices = ['low', 'medium', 'high', 'xhigh'];
 
   @override

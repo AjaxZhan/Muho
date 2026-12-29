@@ -416,11 +416,21 @@ export function parseOpenCodeModelsOutput(raw: string): DiscoveredModelEntry[] {
   return models;
 }
 
-const OMP_DEFAULT_EFFORTS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto'];
+const OMP_DEFAULT_EFFORTS = [
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+  'persistent',
+  'auto',
+];
 
-export function parseOmpModelsJson(raw: string): DiscoveredModelEntry[] {
+function parseOmpModelsJsonInternal(raw: string): DiscoveredModelEntry[] | null {
   const trimmed = raw.trim();
-  if (!trimmed) return [];
+  if (!trimmed) return null;
   try {
     const parsed = JSON.parse(trimmed) as {
       models?: Array<{
@@ -428,10 +438,16 @@ export function parseOmpModelsJson(raw: string): DiscoveredModelEntry[] {
         id?: string;
         selector?: string;
         name?: string;
+        reasoning?: boolean;
         thinking?: string[] | null;
       }>;
     };
-    const items = Array.isArray(parsed) ? parsed : (parsed.models ?? []);
+    const items = Array.isArray(parsed)
+      ? parsed
+      : Array.isArray(parsed?.models)
+        ? parsed.models
+        : null;
+    if (!items) return null;
     const models: DiscoveredModelEntry[] = [];
     const seen = new Set<string>();
     for (const item of items) {
@@ -447,19 +463,26 @@ export function parseOmpModelsJson(raw: string): DiscoveredModelEntry[] {
       const supportedEfforts =
         rawThinking.length > 0
           ? Array.from(new Set(['off', ...rawThinking, 'auto']))
-          : OMP_DEFAULT_EFFORTS;
+          : item.reasoning === false
+            ? []
+            : OMP_DEFAULT_EFFORTS;
       models.push({
         id: selector,
-        label: typeof item.name === 'string' && item.name.trim() && item.name.trim() !== selector
-          ? item.name.trim()
-          : undefined,
+        label:
+          typeof item.name === 'string' && item.name.trim() && item.name.trim() !== selector
+            ? item.name.trim()
+            : undefined,
         supportedEfforts,
       });
     }
     return models;
   } catch {
-    return [];
+    return null;
   }
+}
+
+export function parseOmpModelsJson(raw: string): DiscoveredModelEntry[] {
+  return parseOmpModelsJsonInternal(raw) ?? [];
 }
 
 function readFileOrNull(path: string): string | null {
@@ -609,44 +632,31 @@ export async function discoverHarnessModels(
     }
 
     case 'omp': {
-      const jsonRes = await execCliText(['omp', 'models', '--json'], { timeoutMs: 15_000 });
-      if (jsonRes.ok) {
-        const models = parseOmpModelsJson(jsonRes.stdout);
+      const ompExtraPaths = [join(home, '.local', 'bin'), join(home, '.bun', 'bin')];
+      const jsonRes = await execCliText(['omp', 'models', '--json'], {
+        timeoutMs: 15_000,
+        extraPathDirs: ompExtraPaths,
+      });
+      const parsedModels = jsonRes.ok ? parseOmpModelsJsonInternal(jsonRes.stdout) : null;
+      if (parsedModels !== null) {
         result = {
           client,
           available: true,
           source: 'omp models --json',
           defaultEfforts: OMP_DEFAULT_EFFORTS,
-          models,
+          models: parsedModels,
           probedAt,
         };
         break;
       }
-      const listRes = await execCliText(['omp', '--list-models'], { timeoutMs: 6_000 });
-      if (listRes.ok) {
-        const models = parsePiModelsOutput(listRes.stdout).map((m) => ({
-          ...m,
-          supportedEfforts: OMP_DEFAULT_EFFORTS,
-        }));
-        result = {
-          client,
-          available: true,
-          source: 'omp --list-models',
-          defaultEfforts: OMP_DEFAULT_EFFORTS,
-          models,
-          probedAt,
-        };
-        break;
-      }
-      const hasConfig = Boolean(
-        readFileOrNull(join(home, '.omp', 'agent', 'config.yml')) ||
-          readFileOrNull(join(home, '.omp', 'agent', 'models.yml')),
-      );
-      const hasVersion = hasConfig || (await execCliText(['omp', '--version'], { timeoutMs: 3_000 })).ok;
+      const verRes = await execCliText(['omp', '--version'], {
+        timeoutMs: 3_000,
+        extraPathDirs: ompExtraPaths,
+      });
       result = {
         client,
-        available: hasVersion,
-        source: hasVersion ? 'omp' : 'omp (未安装)',
+        available: verRes.ok,
+        source: verRes.ok ? 'omp' : 'omp (未安装)',
         defaultEfforts: OMP_DEFAULT_EFFORTS,
         models: [],
         probedAt,

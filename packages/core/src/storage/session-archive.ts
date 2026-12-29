@@ -172,7 +172,7 @@ export class SessionArchiveService {
           const neverStartedHookedNode =
             nodeCfg.ownership !== 'adopted' &&
             adapter.capabilities.supportsHooks &&
-            adapter.capabilities.emitsOsc7501 &&
+            (adapter.capabilities.emitsOsc7501 || adapter.capabilities.supportsDeterministicSessionId) &&
             nodeRow.lastTurn === 0 &&
             nodeRow.hcStatus !== 'working';
           const discovered = neverStartedHookedNode
@@ -661,9 +661,14 @@ export class SessionArchiveService {
 
     const resumeSessionArg =
       restoreMode === 'native'
-        ? (targetClient === 'pi' || targetClient === 'omp') && archive.rollout_path
+        ? targetClient === 'pi' && archive.rollout_path
           ? archive.rollout_path
-          : archive.session_id
+          : targetClient === 'omp' &&
+              targetMachine === 'local' &&
+              archive.rollout_path &&
+              existsSync(archive.rollout_path)
+            ? archive.rollout_path
+            : archive.session_id
         : null;
 
     const bootstrapPrompt =

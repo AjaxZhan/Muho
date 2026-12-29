@@ -18,7 +18,12 @@ import {
   writeAtomicFile,
 } from '@muho/core';
 import { HcConnectClient } from '@muho/hc-client';
-import type { ClientTokenInfo, ServerIdentity, ServerProfile } from '@muho/shared';
+import {
+  type ClientTokenInfo,
+  HARNESS_CLI_ENUM_TEXT,
+  type ServerIdentity,
+  type ServerProfile,
+} from '@muho/shared';
 import {
   CLI_EXIT_CODES,
   formatCliError,
@@ -3903,7 +3908,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           emitError(
             io,
             'invalid_args',
-            'Usage: muho models add <id> --client codex|claude|agy|pi --model <name> [--effort low|medium|high] [--desc <text>]',
+            `Usage: muho models add <id> --client ${HARNESS_CLI_ENUM_TEXT} --model <name> [--effort low|medium|high] [--desc <text>]`,
           );
           return CLI_EXIT_CODES.INVALID_ARGS;
         }

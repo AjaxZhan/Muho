@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import {
   accessSync,
   chmodSync,
@@ -2402,7 +2402,7 @@ export class MuhoDaemon {
       const neverStartedHookedNode =
         nodeCfg.ownership !== 'adopted' &&
         adapter.capabilities.supportsHooks &&
-        adapter.capabilities.emitsOsc7501 &&
+        (adapter.capabilities.emitsOsc7501 || adapter.capabilities.supportsDeterministicSessionId) &&
         nodeRow.lastTurn === 0 &&
         nodeRow.hcStatus !== 'working';
       if (adapter.capabilities.supportsResume && !neverStartedHookedNode) {
@@ -2889,7 +2889,8 @@ export class MuhoDaemon {
             !nodeRow.sessionId &&
             nodeCfg.ownership !== 'adopted' &&
             adapter.capabilities.supportsHooks &&
-            adapter.capabilities.emitsOsc7501 &&
+            (adapter.capabilities.emitsOsc7501 ||
+              adapter.capabilities.supportsDeterministicSessionId) &&
             nodeRow.lastTurn === 0 &&
             nodeRow.hcStatus !== 'working';
           if (neverStartedHookedNode) {
@@ -2912,6 +2913,18 @@ export class MuhoDaemon {
             .catch(() => null);
 
           if (discovered?.sessionId && discovered.logPath) {
+            // Re-check live node row after async discovery so a concurrent SessionStart hook
+            // is never clobbered by stale fallback discovery.
+            const latestRow = this.store.getNodeRow(missionId, nodeId);
+            if (
+              !latestRow ||
+              latestRow.hcAddress !== nodeRow.hcAddress ||
+              (latestRow.sessionId &&
+                latestRow.sessionId !== nodeRow.sessionId &&
+                latestRow.sessionId !== discovered.sessionId)
+            ) {
+              return;
+            }
             const existingOwner = this.store.findSessionOwner(discovered.sessionId, {
               machine: nodeRow.hcMachine,
               excludeMissionId: missionId,
@@ -2931,17 +2944,21 @@ export class MuhoDaemon {
 
               const hasUnboundSameWorkspacePeer = sameWorkspacePeers.some((n) => !n.sessionId);
               const isUnbound =
-                (!nodeRow.sessionId && !hasUnboundSameWorkspacePeer) ||
-                (Boolean(nodeRow.sessionId) &&
-                  !nodeRow.rolloutPath &&
-                  discovered.sessionId === nodeRow.sessionId);
+                (!latestRow.sessionId && !hasUnboundSameWorkspacePeer) ||
+                (Boolean(latestRow.sessionId) &&
+                  !latestRow.rolloutPath &&
+                  discovered.sessionId === latestRow.sessionId);
               const isSameSessionNewRollout =
-                discovered.sessionId === nodeRow.sessionId &&
-                discovered.logPath !== nodeRow.rolloutPath;
+                discovered.sessionId === latestRow.sessionId &&
+                discovered.logPath !== latestRow.rolloutPath;
+              // OMP reports `/new` & `/resume` deterministically via its `session_switch` hook,
+              // so fallback discovery must not overwrite an already-bound OMP session with a
+              // newer unrelated external session in the same workspace.
               const isSoleNodeSessionShift =
                 sameWorkspacePeers.length === 0 &&
-                (discovered.sessionId !== nodeRow.sessionId ||
-                  discovered.logPath !== nodeRow.rolloutPath);
+                (client !== 'omp' || !latestRow.sessionId) &&
+                (discovered.sessionId !== latestRow.sessionId ||
+                  discovered.logPath !== latestRow.rolloutPath);
 
               if (isUnbound || isSameSessionNewRollout || isSoleNodeSessionShift) {
                 this.mirror.bindSession({
@@ -2951,7 +2968,7 @@ export class MuhoDaemon {
                   sessionId: discovered.sessionId,
                   remotePath: discovered.logPath,
                 });
-                if (discovered.sessionId !== nodeRow.sessionId) {
+                if (discovered.sessionId !== latestRow.sessionId) {
                   this.broadcastMissionEvent(missionId, {
                     type: 'session.bound',
                     nodeId,
@@ -3109,6 +3126,7 @@ export class MuhoDaemon {
       role: ctx.node.agent?.role,
     });
 
+    const client = ctx.node.agent?.client ?? 'terminal';
     const launchCtx = {
       missionId: ctx.missionId,
       node: ctx.node,
@@ -3119,9 +3137,11 @@ export class MuhoDaemon {
       developerInstructions: devInstructions,
       skillSync: this.skillSync,
       muhoSkillContent: this.store.readGlobalSkillMd(),
+      ...(ctx.action === 'spawn' && client === 'omp'
+        ? { freshSessionId: randomUUID().toLowerCase() }
+        : {}),
     };
 
-    const client = ctx.node.agent?.client ?? 'terminal';
     const adapter = getHarnessAdapter(client);
     let assets: import('../harnesses/index.ts').PreparedAssets;
     if (ctx.node.hc.machine !== 'local') {
@@ -3176,6 +3196,9 @@ export class MuhoDaemon {
     const envWithTheme: Record<string, string> = {
       ...built.env,
       COLORFGBG: isLightBg ? '0;15' : '15;0',
+      ...(ctx.node.hc.machine === 'local' && client === 'omp'
+        ? { MUHO_PROTECTED_HOME: this.muhoHome }
+        : {}),
     };
 
     const wrappedArgv =
@@ -3429,6 +3452,9 @@ export class MuhoDaemon {
       developerInstructions: devInstructions,
       operatorMode: true,
       muhoHome: this.muhoHome,
+      ...(!effectiveSessionId && client === 'omp'
+        ? { freshSessionId: randomUUID().toLowerCase() }
+        : {}),
     };
     const built =
       effectiveSessionId && client !== 'terminal' && adapter.capabilities.supportsResume
@@ -8154,14 +8180,21 @@ export class MuhoDaemon {
           );
           const prevConfigJson = existing.configJson ?? null;
           const nextConfigJson = updatedCfg?.agent ? JSON.stringify(updatedCfg.agent) : null;
+          const workspaceChanged = Boolean(
+            updatedCfg && nodeWorkspaceChanged(existing, updatedCfg),
+          );
+          const ompWorkspaceReset = updatedCfg?.agent?.client === 'omp' && workspaceChanged;
+          if (ompWorkspaceReset) {
+            this.store.patchNodeRuntime(id, nid, { sessionId: null, rolloutPath: null });
+          }
           const runtimeChanged =
-            clientChanged ||
-            prevConfigJson !== nextConfigJson ||
-            Boolean(updatedCfg && nodeWorkspaceChanged(existing, updatedCfg));
+            clientChanged || prevConfigJson !== nextConfigJson || workspaceChanged;
           let restarted = false;
 
           if (updatedCfg && body.restart) {
-            await this.restartOrResumeNode(id, nid, { forceFresh: clientChanged });
+            await this.restartOrResumeNode(id, nid, {
+              forceFresh: clientChanged || ompWorkspaceReset,
+            });
             restarted = true;
           } else if (updatedCfg && existing.hcAddress) {
             if (updatedCfg.hc.machine !== existing.hcMachine) {
@@ -11313,7 +11346,26 @@ export class MuhoDaemon {
     app.post('/api/agent/hook/:hookKind', async (c) => {
       const { missionId, nodeId } = getIdentity(c);
       const hookKind = c.req.param('hookKind');
-      const body = (await c.req.json().catch(() => ({}))) as Record<string, unknown>;
+      const rawBody = await c.req.text().catch(() => '');
+      let body: Record<string, unknown> = {};
+      if (rawBody.trim().length > 0) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(rawBody);
+        } catch {
+          return c.json(
+            { error: { kind: 'invalid_params', message: 'Malformed JSON hook payload' } },
+            400,
+          );
+        }
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          return c.json(
+            { error: { kind: 'invalid_params', message: 'Hook payload must be a JSON object' } },
+            400,
+          );
+        }
+        body = parsed as Record<string, unknown>;
+      }
       const nodeRow = this.store.getNodeRow(missionId, nodeId);
       const isAgyPayload =
         nodeRow?.client === 'agy' ||

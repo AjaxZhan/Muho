@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import { Database } from 'bun:sqlite';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type HcClient, MockHcClient } from '@muho/hc-client';
@@ -13,6 +13,7 @@ import {
 } from '@muho/shared';
 import {
   AgyAdapter,
+  buildThinClientScript,
   ClaudeAdapter,
   CodexAdapter,
   discoverOmpSession,
@@ -36,6 +37,8 @@ import {
   parsePiModelsOutput,
   PiAdapter,
   renderOmpMuhoHookScript,
+  SessionArchiveService,
+  SessionMirrorService,
   unwrapShellWrappedArgv,
   wrapArgvWithShellProfile,
 } from '../src/index.ts';
@@ -113,6 +116,19 @@ describe('Seven-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi, om
     expect(resolveHarnessClientAlias('/usr/local/bin/omp')).toBe('omp');
     expect(resolveHarnessClientAlias('oh-my-pi')).toBe('omp');
     expect(resolveHarnessClientAlias('kimi-code.exe')).toBe('kimi');
+
+    // Cross-package SSOT check: apps/web harness list stays aligned with @muho/shared HARNESS_CLIENT_IDS
+    const webText = readFileSync(
+      join(import.meta.dir, '../../../apps/web/src/config/harnesses.ts'),
+      'utf8',
+    );
+    const listMatch = /HARNESS_CLIENTS:\s*readonly HarnessClient\[\]\s*=\s*\[([^\]]+)\]/m.exec(
+      webText,
+    );
+    const webIds = (listMatch?.[1] ?? '')
+      .match(/'([a-z0-9_-]+)'/g)
+      ?.map((s) => s.slice(1, -1));
+    expect(webIds).toEqual([...HARNESS_CLIENT_IDS]);
   });
 
   test('Launch and Resume CLI argv match verified syntax for all 6 harnesses', () => {
@@ -1295,18 +1311,36 @@ describe('Seven-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi, om
     expect(writeLaunch.argv).toContain('write');
     expect(writeLaunch.argv).not.toContain('--yolo');
 
-    // Restrictive approval_policy: 'ask' omits --yolo and --approval-mode
-    const askCtx = makeLaunchCtx('omp', { extraConfig: { approval_policy: 'ask' } });
-    const askLaunch = adapter.buildLaunchArgv(askCtx, assets);
-    expect(askLaunch.argv).not.toContain('--yolo');
-    expect(askLaunch.argv).not.toContain('--approval-mode');
+    // Restrictive approval_policy: 'ask' / 'on-request' / 'manual' explicitly maps to --approval-mode always-ask
+    // because OMP 19.8+ defaults to yolo when no approval flag is passed (P0-2).
+    for (const policy of ['ask', 'on-request', 'manual', 'always-ask']) {
+      const askCtx = makeLaunchCtx('omp', { extraConfig: { approval_policy: policy } });
+      const askLaunch = adapter.buildLaunchArgv(askCtx, assets);
+      expect(askLaunch.argv).not.toContain('--yolo');
+      expect(askLaunch.argv).toContain('--approval-mode');
+      expect(askLaunch.argv).toContain('always-ask');
+    }
+
+    // Unknown explicit approval_policy fails closed instead of silently degrading to yolo
+    const badPolicyCtx = makeLaunchCtx('omp', { extraConfig: { approval_policy: 'alway-ask' } });
+    expect(() => adapter.buildLaunchArgv(badPolicyCtx, assets)).toThrow(/Unsupported OMP approval_policy/);
+
+    // Fresh launch with pre-minted freshSessionId passes --session-id <uuid> (bypasses user autoResume)
+    const freshCtx = makeLaunchCtx('omp', { freshSessionId: '01a2bfbd-ddc8-7165-94fe-fb8999e9a6a7' });
+    const freshLaunch = adapter.buildLaunchArgv(freshCtx, assets);
+    expect(freshLaunch.argv.slice(0, 3)).toEqual([
+      'omp',
+      '--session-id',
+      '01a2bfbd-ddc8-7165-94fe-fb8999e9a6a7',
+    ]);
 
     // Operator mode omits --hook so SuperAgent/Operator isn't blocked by managed node hooks
     const opCtx = makeLaunchCtx('omp', { operatorMode: true });
     const opLaunch = adapter.buildLaunchArgv(opCtx, assets);
     expect(opLaunch.argv).not.toContain('--hook');
 
-    // Normalize OMP JSONL with title slot, model_usage, checkpoint, toolCall intermediate, and final answer
+    // Normalize OMP JSONL: filters developer/custom roles, flags aborted/error assistant as intermediate,
+    // and extracts bashExecution command+output (P1-5).
     const ompJsonl = [
       JSON.stringify({ type: 'title', v: 1, title: 'Fix auth bug', updatedAt: '2026-01-01T00:00:00Z', pad: '   ' }),
       JSON.stringify({ type: 'session', version: 3, id: 'omp-uuid-1', cwd: '/work/repo', timestamp: '2026-01-01T00:00:00Z' }),
@@ -1316,6 +1350,11 @@ describe('Seven-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi, om
         type: 'message',
         timestamp: '2026-01-01T00:00:01Z',
         message: { role: 'user', content: [{ type: 'text', text: 'Check tests' }] },
+      }),
+      JSON.stringify({
+        type: 'message',
+        timestamp: '2026-01-01T00:00:01Z',
+        message: { role: 'developer', content: [{ type: 'text', text: 'Leftover background process reminder' }] },
       }),
       JSON.stringify({
         type: 'message',
@@ -1333,7 +1372,16 @@ describe('Seven-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi, om
       JSON.stringify({
         type: 'message',
         timestamp: '2026-01-01T00:00:03Z',
-        message: { role: 'bashExecution', content: 'all 10 tests passed' },
+        message: { role: 'bashExecution', command: 'bun test', output: 'all 10 tests passed' },
+      }),
+      JSON.stringify({
+        type: 'message',
+        timestamp: '2026-01-01T00:00:03Z',
+        message: {
+          role: 'assistant',
+          stopReason: 'aborted',
+          content: [{ type: 'text', text: 'Partial interrupted reply' }],
+        },
       }),
       JSON.stringify({
         type: 'message',
@@ -1343,15 +1391,17 @@ describe('Seven-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi, om
     ].join('\n');
 
     const turns = adapter.normalizeSessionTurns(ompJsonl, 0);
-    expect(turns).toHaveLength(4);
+    expect(turns).toHaveLength(5);
     expect(turns[0]).toMatchObject({ role: 'user', text: 'Check tests' });
     expect(turns[1]).toMatchObject({ role: 'assistant', text: 'Let me run bun test.', intermediate: true });
-    expect(turns[2]).toMatchObject({ role: 'tool', text: 'all 10 tests passed' });
-    expect(turns[3]).toMatchObject({ role: 'assistant', text: 'All tests pass.' });
-    expect(turns[3]?.intermediate).toBeUndefined();
+    expect(turns[2]).toMatchObject({ role: 'tool', text: '$ bun test\nall 10 tests passed' });
+    expect(turns[3]).toMatchObject({ role: 'assistant', text: 'Partial interrupted reply', intermediate: true });
+    expect(turns[4]).toMatchObject({ role: 'assistant', text: 'All tests pass.' });
+    expect(turns[4]?.intermediate).toBeUndefined();
+    expect(turns.some((t) => t.text.includes('Leftover background process'))).toBe(false);
   });
 
-  test('parseOmpModelsJson parses `omp models --json` including per-model thinking efforts', () => {
+  test('parseOmpModelsJson parses `omp models --json` including per-model thinking efforts and non-reasoning models', () => {
     const raw = JSON.stringify({
       models: [
         {
@@ -1359,6 +1409,7 @@ describe('Seven-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi, om
           id: 'claude-sonnet-4-5',
           selector: 'anthropic/claude-sonnet-4-5',
           name: 'Claude Sonnet 4.5',
+          reasoning: true,
           thinking: ['minimal', 'low', 'medium', 'high'],
         },
         {
@@ -1366,12 +1417,21 @@ describe('Seven-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi, om
           id: 'gpt-5-codex',
           selector: 'openai/gpt-5-codex',
           name: 'openai/gpt-5-codex',
+          reasoning: true,
+          thinking: null,
+        },
+        {
+          provider: 'local',
+          id: 'fast-non-reasoning',
+          selector: 'local/fast-non-reasoning',
+          name: 'Fast Non-Reasoning',
+          reasoning: false,
           thinking: null,
         },
       ],
     });
     const parsed = parseOmpModelsJson(raw);
-    expect(parsed).toHaveLength(2);
+    expect(parsed).toHaveLength(3);
     expect(parsed[0]).toEqual({
       id: 'anthropic/claude-sonnet-4-5',
       label: 'Claude Sonnet 4.5',
@@ -1379,7 +1439,13 @@ describe('Seven-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi, om
     });
     expect(parsed[1]?.id).toBe('openai/gpt-5-codex');
     expect(parsed[1]?.label).toBeUndefined();
+    expect(parsed[1]?.supportedEfforts).toContain('persistent');
     expect(parsed[1]?.supportedEfforts).toContain('auto');
+    expect(parsed[2]).toEqual({
+      id: 'local/fast-non-reasoning',
+      label: 'Fast Non-Reasoning',
+      supportedEfforts: [],
+    });
   });
 
   test('renderOmpMuhoHookScript gates on MUHO_NODE_TOKEN, reports session_start, and blocks forbidden tool calls', async () => {
@@ -1589,5 +1655,339 @@ exit 0
     expect(adoptRes.status).toBe(201);
     const adoptJson = (await adoptRes.json()) as { adopted: Array<{ id: string; client: string }> };
     expect(adoptJson.adopted[0]?.client).toBe('omp');
+  });
+
+  test('P0-1 regression: thin-client `_hook` preserves valid JSON under /bin/sh and daemon rejects malformed hook JSON', async () => {
+    const dir = makeTmpDir('muho-thin-hook-');
+    const thinPath = join(dir, 'muho');
+    const fakeBin = join(dir, 'fake-bin');
+    mkdirSync(fakeBin, { recursive: true });
+    const capturedPath = join(dir, 'captured-body.txt');
+    writeFileSync(thinPath, buildThinClientScript(), { mode: 0o755 });
+    writeFileSync(
+      join(fakeBin, 'curl'),
+      `#!/bin/sh
+body=""
+while [ $# -gt 0 ]; do
+  if [ "$1" = "-d" ]; then
+    body="$2"
+    shift 2
+    continue
+  fi
+  shift
+done
+printf '%s' "$body" > ${JSON.stringify(capturedPath)}
+printf '{}\\n200'
+`,
+      { mode: 0o755 },
+    );
+
+    const runThin = async (kind: string, stdinText: string) => {
+      const proc = Bun.spawn(['/bin/sh', thinPath, '_hook', kind], {
+        stdin: new Response(stdinText),
+        stdout: 'pipe',
+        stderr: 'pipe',
+        env: {
+          PATH: `${fakeBin}:/usr/bin:/bin`,
+          MUHO_NODE_TOKEN: 'tok-thin-1',
+          MUHO_HUB_URL: 'http://127.0.0.1:9999',
+        },
+      });
+      const code = await proc.exited;
+      const captured = await Bun.file(capturedPath).text();
+      return { code, captured };
+    };
+
+    const payload = JSON.stringify({
+      session_id: '01a2bfbd-ddc8-7165-94fe-fb8999e9a6a7',
+      transcript_path: '/work/中文目录/a "b".jsonl',
+      tool_input: { command: 'hc send t1 "hello\nworld"' },
+    });
+    const nonEmpty = await runThin('pre-tool-use', payload);
+    expect(nonEmpty.code).toBe(0);
+    expect(JSON.parse(nonEmpty.captured)).toEqual(JSON.parse(payload));
+
+    const empty = await runThin('session-start', '');
+    expect(empty.code).toBe(0);
+    expect(JSON.parse(empty.captured)).toEqual({});
+
+    // Server rejects malformed non-empty hook JSON with HTTP 400 instead of silently allowing
+    const muhoHome = makeTmpDir('muho-hook-400-');
+    const ws = makeTmpDir('muho-hook-400-ws-');
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({
+      muhoHome,
+      hc,
+      enableBackgroundLoops: false,
+      localHomeDir: makeTmpDir('muho-hook-400-home-'),
+    });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'm-hook', name: 'Hook Test', background: '' },
+        nodes: [
+          {
+            id: 'w1',
+            description: '',
+            parent: null,
+            hc: { machine: 'local', space: 'm-hook', tag: 'w1', address: null },
+            workspace: { path: ws, isolation: 'none' },
+            agent: { client: 'omp', session_id: null, role: 'dev' },
+          },
+        ],
+      }),
+    );
+    const nodeTok = daemon.auth.issueNodeToken('m-hook', 'w1');
+    const badRes = await fetch(`${info.url}/api/agent/hook/pre-tool-use`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${nodeTok}`, 'Content-Type': 'application/json' },
+      body: '{"tool_input":{"command":"hc send t1 hi"}}}',
+    });
+    expect(badRes.status).toBe(400);
+  });
+
+  test('P1-1, P1-3, P1-4, P1-6, P1-7 & P2-1 regressions: hook file guards, strict cwd discovery, mirror switches, workspace reset, and stale archive path', async () => {
+    // 1. Hook guards custom MUHO_PROTECTED_HOME, path selectors, servers.yaml, edit/write, and fails closed on exit 7
+    const dir = makeTmpDir('muho-omp-p1-');
+    const customMuhoHome = join(dir, 'custom-muho');
+    mkdirSync(customMuhoHome, { recursive: true });
+    writeFileSync(join(customMuhoHome, 'daemon.json'), '{}');
+    writeFileSync(join(customMuhoHome, 'servers.yaml'), 'servers: []');
+    const hookFile = join(dir, 'omp-muho-hook.js');
+    writeFileSync(hookFile, renderOmpMuhoHookScript(), 'utf8');
+    const brokenBinDir = join(dir, 'broken-bin');
+    mkdirSync(brokenBinDir, { recursive: true });
+    writeFileSync(join(brokenBinDir, 'muho'), '#!/bin/sh\nexit 7\n', { mode: 0o755 });
+
+    const mod = (await import(`${hookFile}?p1=${Date.now()}`)) as {
+      default: (pi: { on: (event: string, fn: (...args: unknown[]) => unknown) => void }) => void;
+    };
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    mod.default({ on: (ev, fn) => handlers.set(ev, fn) });
+
+    const prevToken = process.env.MUHO_NODE_TOKEN;
+    const prevBin = process.env.MUHO_BIN_DIR;
+    const prevProt = process.env.MUHO_PROTECTED_HOME;
+    try {
+      process.env.MUHO_NODE_TOKEN = 'tok-p1';
+      process.env.MUHO_BIN_DIR = brokenBinDir;
+      process.env.MUHO_PROTECTED_HOME = customMuhoHome;
+
+      // Path selector + custom MUHO_PROTECTED_HOME
+      const blockSelector = handlers.get('tool_call')?.(
+        { toolName: 'read', input: { path: `${join(customMuhoHome, 'daemon.json')}:1-10` } },
+        { cwd: dir },
+      ) as { block?: boolean } | undefined;
+      expect(blockSelector?.block).toBe(true);
+
+      // Multi-file read + servers.yaml + edit
+      const blockServers = handlers.get('tool_call')?.(
+        { toolName: 'edit', input: { paths: [join(customMuhoHome, 'servers.yaml')] } },
+        { cwd: dir },
+      ) as { block?: boolean } | undefined;
+      expect(blockServers?.block).toBe(true);
+
+      // Normal workspace file named daemon.json is allowed
+      const allowNormal = handlers.get('tool_call')?.(
+        { toolName: 'read', input: { path: join(dir, 'repo', 'daemon.json') } },
+        { cwd: dir },
+      );
+      expect(allowNormal).toBeUndefined();
+
+      // Exit 7 (daemon unreachable): sensitive `hc send` fails closed, benign `git status` allowed
+      const blockFallback = handlers.get('tool_call')?.(
+        { toolName: 'bash', input: { command: 'hc send t1 hi' } },
+        { cwd: dir },
+      ) as { block?: boolean } | undefined;
+      expect(blockFallback?.block).toBe(true);
+      expect(
+        handlers.get('tool_call')?.(
+          { toolName: 'bash', input: { command: 'git status' } },
+          { cwd: dir },
+        ),
+      ).toBeUndefined();
+    } finally {
+      if (prevToken === undefined) delete process.env.MUHO_NODE_TOKEN;
+      else process.env.MUHO_NODE_TOKEN = prevToken;
+      if (prevBin === undefined) delete process.env.MUHO_BIN_DIR;
+      else process.env.MUHO_BIN_DIR = prevBin;
+      if (prevProt === undefined) delete process.env.MUHO_PROTECTED_HOME;
+      else process.env.MUHO_PROTECTED_HOME = prevProt;
+    }
+
+    // 2. P1-3: discoverOmpSession resolves directory collisions via header `cwd`, skips corrupt newest file, handles `[bracket]` paths
+    const fakeHome = makeTmpDir('muho-omp-p13-');
+    const wsA = join(fakeHome, 'proj', 'a-b');
+    const wsB = join(fakeHome, 'proj-a', 'b');
+    const wsBracket = join(fakeHome, 'repo[1]');
+    mkdirSync(wsA, { recursive: true });
+    mkdirSync(wsB, { recursive: true });
+    mkdirSync(wsBracket, { recursive: true });
+    const sharedBucket = join(fakeHome, '.omp', 'agent', 'sessions', '-proj-a-b');
+    mkdirSync(sharedBucket, { recursive: true });
+    writeFileSync(
+      join(sharedBucket, '1_older_wsA.jsonl'),
+      `${JSON.stringify({ type: 'session', version: 3, id: 'sid-ws-a', cwd: wsA })}\n`,
+    );
+    await Bun.sleep(15);
+    writeFileSync(
+      join(sharedBucket, '2_newer_wsB.jsonl'),
+      `${JSON.stringify({ type: 'session', version: 3, id: 'sid-ws-b', cwd: wsB })}\n`,
+    );
+    await Bun.sleep(15);
+    // Corrupt newest file must NOT fabricate filename as fake ID
+    writeFileSync(join(sharedBucket, '3_corrupt_newest.jsonl'), '{broken json\n');
+
+    const bracketBucket = join(fakeHome, '.omp', 'agent', 'sessions', '-repo[1]');
+    mkdirSync(bracketBucket, { recursive: true });
+    writeFileSync(
+      join(bracketBucket, 's.jsonl'),
+      `${JSON.stringify({ type: 'session', version: 3, id: 'sid-bracket', cwd: wsBracket })}\n`,
+    );
+
+    const hcRealPy = {
+      async machineExec(opts: { argv: string[] }) {
+        const proc = Bun.spawn(opts.argv, {
+          stdout: 'pipe',
+          stderr: 'pipe',
+          env: { ...process.env, HOME: fakeHome, PI_CODING_AGENT_SESSION_DIR: '', PI_CODING_AGENT_DIR: '', XDG_DATA_HOME: '' },
+        });
+        const [stdout, stderr, code] = await Promise.all([
+          new Response(proc.stdout).text(),
+          new Response(proc.stderr).text(),
+          proc.exited,
+        ]);
+        return {
+          code,
+          stdout: Buffer.from(stdout, 'utf8').toString('base64'),
+          stderr: Buffer.from(stderr, 'utf8').toString('base64'),
+        };
+      },
+    } as unknown as HcClient;
+
+    const foundA = await discoverOmpSession({ hc: hcRealPy, machine: 'local', effectiveWorkspacePath: wsA });
+    expect(foundA?.sessionId).toBe('sid-ws-a');
+    const foundBracket = await discoverOmpSession({ hc: hcRealPy, machine: 'local', effectiveWorkspacePath: wsBracket });
+    expect(foundBracket?.sessionId).toBe('sid-bracket');
+
+    // 3. P1-6 & P2-1: SessionMirrorService A->B->A does not duplicate A, in-flight switch doesn't clobber B, and readSessionTurns by raw sessionId uses OMP parser
+    const muhoHome = makeTmpDir('muho-mirror-p16-');
+    const ws1 = makeTmpDir('muho-mirror-ws1-');
+    const ws2 = makeTmpDir('muho-mirror-ws2-');
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({
+      muhoHome,
+      hc,
+      enableBackgroundLoops: false,
+      localHomeDir: makeTmpDir('muho-mirror-lhome-'),
+    });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const headers = { Authorization: `Bearer ${info.token}`, 'Content-Type': 'application/json' };
+    daemon.store.createMission(
+      MissionFileSchema.parse({
+        version: 1,
+        mission: { id: 'm-omp', name: 'OMP', background: '' },
+        nodes: [
+          {
+            id: 'n1',
+            description: '',
+            parent: null,
+            hc: { machine: 'local', space: 'm-omp', tag: 'n1', address: null },
+            workspace: { path: ws1, isolation: 'none' },
+            agent: { client: 'omp', session_id: null, role: 'dev' },
+          },
+        ],
+      }),
+    );
+
+    const fileA = join(dir, 'sess-A.jsonl');
+    const fileB = join(dir, 'sess-B.jsonl');
+    const linesA = [
+      JSON.stringify({ type: 'title', v: 1, title: 'A', pad: ' ' }),
+      JSON.stringify({ type: 'session', version: 3, id: 'sess-A', cwd: ws1 }),
+      JSON.stringify({ type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'hi A' }] } }),
+      JSON.stringify({ type: 'message', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'reply A' }] } }),
+    ].join('\n') + '\n';
+    const linesB = [
+      JSON.stringify({ type: 'session', version: 3, id: 'sess-B', cwd: ws1 }),
+      JSON.stringify({ type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'hi B' }] } }),
+    ].join('\n') + '\n';
+    await hc.fileWrite({ path: fileA, data: linesA });
+    await hc.fileWrite({ path: fileB, data: linesB });
+
+    const mirror = new SessionMirrorService({ store: daemon.store, hc });
+    mirror.bindSession({ missionId: 'm-omp', nodeId: 'n1', machine: 'local', sessionId: 'sess-A', remotePath: fileA });
+    await mirror.syncNodeSession('m-omp', 'n1');
+    mirror.bindSession({ missionId: 'm-omp', nodeId: 'n1', machine: 'local', sessionId: 'sess-B', remotePath: fileB });
+    await mirror.syncNodeSession('m-omp', 'n1');
+    mirror.bindSession({ missionId: 'm-omp', nodeId: 'n1', machine: 'local', sessionId: 'sess-A', remotePath: fileA });
+    await mirror.syncNodeSession('m-omp', 'n1');
+
+    // A -> B -> A must NOT duplicate lines of sess-A
+    const byRawSessionId = mirror.readSessionTurns('m-omp', 'sess-A', 20);
+    expect(byRawSessionId.turns).toHaveLength(2);
+    expect(byRawSessionId.turns[0]).toMatchObject({ role: 'user', text: 'hi A' });
+    expect(byRawSessionId.turns[1]).toMatchObject({ role: 'assistant', text: 'reply A' });
+
+    // In-flight syncNodeSession interrupted by bindSession(B) while fileRead is pending must NOT clobber B's offset
+    let releaseRead!: () => void;
+    let markReadStarted!: () => void;
+    const readGate = new Promise<void>((r) => {
+      releaseRead = r;
+    });
+    const readStarted = new Promise<void>((r) => {
+      markReadStarted = r;
+    });
+    const slowHc = {
+      async fileRead(params: { on?: string; path: string; offset?: number; limit?: number }) {
+        markReadStarted();
+        await readGate;
+        return hc.fileRead(params);
+      },
+    } as unknown as HcClient;
+    const raceMirror = new SessionMirrorService({ store: daemon.store, hc: slowHc });
+    raceMirror.bindSession({ missionId: 'm-omp', nodeId: 'n1', machine: 'local', sessionId: 'sess-A-race', remotePath: fileA });
+    const inFlight = raceMirror.syncNodeSession('m-omp', 'n1');
+    await readStarted;
+    raceMirror.bindSession({ missionId: 'm-omp', nodeId: 'n1', machine: 'local', sessionId: 'sess-B-race', remotePath: fileB });
+    releaseRead();
+    expect(await inFlight).toBeNull();
+    // Next sync on sess-B-race must start at offset 1 (not clobbered by sess-A-race)
+    const afterRace = await new SessionMirrorService({ store: daemon.store, hc }).syncNodeSession('m-omp', 'n1');
+    expect(afterRace?.sessionId).toBe('sess-B-race');
+    expect(afterRace?.appendedLines).toBe(2);
+
+    // P1-4: Editing OMP node workspace from ws1 -> ws2 clears stale sessionId so OMP doesn't chdir back to ws1
+    const patchRes = await fetch(`${info.url}/api/ui/missions/m-omp/nodes/n1`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({ workspace: { path: ws2 }, restart: true }),
+    });
+    expect(patchRes.status).toBe(200);
+    expect(daemon.store.getNodeRow('m-omp', 'n1')?.sessionId).toBeNull();
+    const spawnedAfterMove = (await hc.terminalList({ all: true })).find(
+      (t) => t.labels['muho.node'] === 'n1',
+    );
+    const innerMovedArgv = unwrapShellWrappedArgv(spawnedAfterMove!.argv);
+    expect(innerMovedArgv).toContain('--session-id');
+    expect(innerMovedArgv).not.toContain('--session');
+
+    // P1-7: Archive restore falls back to session_id when local rollout_path no longer exists
+    const archives = new SessionArchiveService({ store: daemon.store, hc, mirror, delivery: daemon.delivery });
+    daemon.store.patchNodeRuntime('m-omp', 'n1', {
+      sessionId: 'omp-arch-uuid',
+      rolloutPath: join(dir, 'deleted-rollout.jsonl'),
+    });
+    const archived = await archives.archiveNode({
+      missionId: 'm-omp',
+      nodeId: 'n1',
+      title: 'Archived OMP',
+    });
+    const plan = archives.planRestore(archived.archive_id, { nodeId: 'n1_restored' });
+    expect(plan.restoreMode).toBe('native');
+    expect(plan.resumeSessionArg).toBe('omp-arch-uuid');
   });
 });

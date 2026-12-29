@@ -38,6 +38,8 @@ export interface NodeLaunchContext {
   skillSync?: SkillSyncService;
   /** Optional override for built-in muho SKILL.md content when falling back to single-file sync. */
   muhoSkillContent?: string;
+  /** Pre-minted lowercase UUID for fresh launches (e.g. OMP `--session-id` to bypass user `autoResume`). */
+  freshSessionId?: string;
 }
 
 export interface PreparedAssets {
@@ -1212,12 +1214,14 @@ export class KimiAdapter implements HarnessAdapter {
 }
 
 const OMP_APPROVAL_MODES = new Set(['always-ask', 'always-ask-cached', 'write', 'yolo']);
+const OMP_RESTRICTIVE_ASK_ALIASES = new Set(['ask', 'on-request', 'manual', 'always-ask']);
 
 /**
  * Oh My Pi (`omp`, `@oh-my-pi/pi-coding-agent`) CLI adapter:
- * - Launch: `omp [--model <m>] [--thinking <lvl>] --yolo [--append-system-prompt <txt>] [--skill <path>] [--add-dir <sockDir>] [--hook <hookPath>]`
- * - Defaults to `--yolo` unless a restrictive `approval_policy` is explicitly configured
- *   (supports `--approval-mode always-ask|always-ask-cached|write|yolo`)
+ * - Launch: `omp --allow-home [--model <m>] [--thinking <lvl>] --yolo [--session-id <uuid>] [--append-system-prompt <txt>] [--skill <path>] [--add-dir <sockDir>] [--hook <hookPath>]`
+ * - Defaults to `--yolo` when `approval_policy` is unset. Because OMP 19.8+ defaults to `yolo`
+ *   when no approval flag is passed, restrictive policies (`ask`/`on-request`/`manual`/`always-ask`)
+ *   explicitly map to `--approval-mode always-ask` and unknown values fail closed.
  * - Resume: `omp --session <session_id_or_path> ...`
  * - Zero-invasion Hooks: passes `--hook ~/.muho/runtime/omp-muho-hook.js` for managed nodes
  *   (never edits `~/.omp/agent/config.yml`; deterministically binds session_id & guards PreToolUse)
@@ -1261,11 +1265,17 @@ export class OmpAdapter implements HarnessAdapter {
     if (cfg?.effort) flags.push('--thinking', cfg.effort);
 
     const approvalPolicy =
-      typeof cfg?.approval_policy === 'string' ? cfg.approval_policy : undefined;
+      typeof cfg?.approval_policy === 'string' ? cfg.approval_policy.trim() : undefined;
     if (!approvalPolicy || approvalPolicy === 'yolo' || approvalPolicy === 'auto-approve') {
       flags.push('--yolo');
+    } else if (OMP_RESTRICTIVE_ASK_ALIASES.has(approvalPolicy)) {
+      flags.push('--approval-mode', 'always-ask');
     } else if (OMP_APPROVAL_MODES.has(approvalPolicy)) {
       flags.push('--approval-mode', approvalPolicy);
+    } else {
+      throw new Error(
+        `Unsupported OMP approval_policy "${approvalPolicy}". Expected one of: yolo, always-ask, always-ask-cached, write, ask, on-request, manual.`,
+      );
     }
 
     if (ctx.developerInstructions.trim()) {
@@ -1283,8 +1293,9 @@ export class OmpAdapter implements HarnessAdapter {
   }
 
   buildLaunchArgv(ctx: NodeLaunchContext, assets: PreparedAssets) {
+    const freshFlags = ctx.freshSessionId ? ['--session-id', ctx.freshSessionId] : [];
     return {
-      argv: ['omp', ...this.buildBaseFlags(ctx, assets)],
+      argv: ['omp', ...freshFlags, ...this.buildBaseFlags(ctx, assets)],
       env: buildMuhoEnv(ctx, assets),
     };
   }
@@ -1304,6 +1315,7 @@ export class OmpAdapter implements HarnessAdapter {
       hc,
       machine: ctx.node.hc.machine,
       effectiveWorkspacePath: ctx.effectiveWorkspacePath,
+      expectedSessionId: ctx.node.agent?.session_id ?? undefined,
     });
   }
 
@@ -1332,6 +1344,7 @@ export class OmpAdapter implements HarnessAdapter {
       'checkpoint',
       'ttsr_injection',
     ]);
+    const INTERMEDIATE_STOP_REASONS = new Set(['toolUse', 'aborted', 'error', 'length']);
 
     for (const line of lines) {
       try {
@@ -1344,25 +1357,43 @@ export class OmpAdapter implements HarnessAdapter {
         if (t === 'message' && obj.message && typeof obj.message === 'object') {
           sawOmpFormat = true;
           const msg = obj.message as Record<string, unknown>;
-          const rawRole = typeof msg.role === 'string' ? msg.role : 'assistant';
-          const role: NormalizedTurn['role'] =
-            rawRole === 'user'
-              ? 'user'
-              : rawRole === 'toolResult' || rawRole === 'tool' || rawRole === 'bashExecution'
-                ? 'tool'
-                : 'assistant';
-          const text = extractTextContent(msg.content);
-          if (text) {
-            structured.push({
-              index: structured.length + 1,
-              role,
-              text,
-              ...(msg.stopReason === 'toolUse' || hasToolParts(msg.content)
-                ? { intermediate: true }
-                : {}),
-              timestamp: typeof obj.timestamp === 'string' ? obj.timestamp : undefined,
-            });
+          const rawRole = typeof msg.role === 'string' ? msg.role : '';
+          const ts = typeof obj.timestamp === 'string' ? obj.timestamp : undefined;
+
+          if (rawRole === 'user') {
+            const text = extractTextContent(msg.content);
+            if (text) {
+              structured.push({ index: structured.length + 1, role: 'user', text, timestamp: ts });
+            }
+          } else if (rawRole === 'assistant') {
+            const text = extractTextContent(msg.content);
+            const stopReason = typeof msg.stopReason === 'string' ? msg.stopReason : '';
+            if (text) {
+              structured.push({
+                index: structured.length + 1,
+                role: 'assistant',
+                text,
+                ...(INTERMEDIATE_STOP_REASONS.has(stopReason) || hasToolParts(msg.content)
+                  ? { intermediate: true }
+                  : {}),
+                timestamp: ts,
+              });
+            }
+          } else if (rawRole === 'toolResult' || rawRole === 'tool') {
+            const text = extractTextContent(msg.content);
+            if (text) {
+              structured.push({ index: structured.length + 1, role: 'tool', text, timestamp: ts });
+            }
+          } else if (rawRole === 'bashExecution') {
+            const cmd = typeof msg.command === 'string' ? msg.command.trim() : '';
+            const out = typeof msg.output === 'string' ? msg.output.trim() : '';
+            const fallback = extractTextContent(msg.content);
+            const text = [cmd ? `$ ${cmd}` : '', out || fallback].filter(Boolean).join('\n').trim();
+            if (text) {
+              structured.push({ index: structured.length + 1, role: 'tool', text, timestamp: ts });
+            }
           }
+          // Skip internal/non-conversational roles (`developer`, `system`, `custom`, unknown)
         }
       } catch {
         // handled by fallback if needed

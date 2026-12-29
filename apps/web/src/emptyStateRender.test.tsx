@@ -2163,6 +2163,7 @@ test('requirement review renders old and unknown review states without an availa
 test('OMP harness metadata, alias resolution, NodeAppIcon, and console view render cleanly', () => {
   expect(HARNESS_CLIENTS).toContain('omp');
   expect(HARNESS_UI_META.omp.shortLabel).toBe('OMP');
+  expect(HARNESS_UI_META.omp.fallbackEfforts).toContain('persistent');
   expect(HARNESS_UI_META.omp.resumeHint).toContain('omp --session');
   expect(resolveWebHarnessAlias('/opt/homebrew/bin/omp')).toBe('omp');
   expect(resolveWebHarnessAlias('oh-my-pi')).toBe('omp');

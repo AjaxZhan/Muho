@@ -7,6 +7,7 @@ import { and, desc, eq, inArray, isNull, or } from 'drizzle-orm';
 import type { MuhoDb } from '../db/index.ts';
 import * as schema from '../db/schema.ts';
 import { wrapArgvWithShellProfile } from '../harnesses/index.ts';
+import { windowsHarnessArgv } from '../system/windows.ts';
 import type { MissionStore } from '../storage/mission-store.ts';
 import { writeAtomicFile } from '../storage/mission-store.ts';
 import type { ModelCatalogService } from '../storage/model-catalog.ts';
@@ -341,7 +342,10 @@ export async function defaultGlossaryExplainRunner(
       }
     }
 
-    const wrappedArgv = wrapArgvWithShellProfile(argv);
+    const wrappedArgv =
+      process.platform === 'win32'
+        ? windowsHarnessArgv(argv, process.env.PATH ?? '')
+        : wrapArgvWithShellProfile(argv);
     const proc = Bun.spawn(wrappedArgv, {
       cwd: workDir,
       env: { ...process.env },
