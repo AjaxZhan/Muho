@@ -147,6 +147,8 @@ import {
   daemonApi,
   HarnessUpdateCheckResult,
   HcUpdateCheckResult,
+  mapDaemonSnapshotToMission,
+  type MissionSync,
   mapHcStatusToNodeStatus,
   DaemonHealthResult,
   mergeSuperAgentEntries,
@@ -411,6 +413,22 @@ export function mergePolledMissions(
     return resolved;
   });
   return listChanged ? nextMissions : prev;
+}
+
+interface MissionEvent {
+  type?: string;
+  nodeId?: string;
+  hcAddress?: string | null;
+  hcStatus?: string | null;
+  hcStatusDetail?: { state?: string; kind?: string | null; msg?: string } | null;
+  turn?: number;
+  completionId?: string | null;
+  seenCompletionId?: string | null;
+  statusVersion?: number;
+  daemonInstanceId?: string | null;
+  state?: string;
+  agentLost?: boolean;
+  agentLostReason?: 'shell_fallback' | 'terminal_finished' | 'terminal_missing' | null;
 }
 
 export function applyWsNodeStatusToMissions(
@@ -712,6 +730,8 @@ export const App: React.FC<AppProps> = ({
   daemonConnectedRef.current = daemonConnected;
   const pendingRefreshes = useRef(new Map<string, symbol>());
   const missionListVersion = useRef(0);
+  const missionSync = useRef<MissionSync | undefined>(undefined);
+  const requestMissionSync = useRef<(id?: string) => void>(() => {});
   const archiveRequests = useRef(new Map<string, symbol>());
   const nodeOrderSaves = useRef(new Map<string, Promise<string[]>>());
   const nodeParentSaves = useRef(new Map<string, Promise<void>>());
@@ -1040,8 +1060,12 @@ export const App: React.FC<AppProps> = ({
         if (!health.ok) throw new Error('Daemon unhealthy');
         const wasReconnecting = daemonStateRef.current === 'reconnecting';
         setRuntimeServerDisplayName(health.serverIdentity?.display_name ?? null);
-        const liveMissions = await daemonApi.listMissions(
-          daemonConnectedRef.current || everConnectedRef.current ? missionsRef.current : []
+        const initial = await daemonApi.syncMissions();
+        missionListVersion.current++;
+        missionSync.current = initial;
+        const previous = daemonConnectedRef.current || everConnectedRef.current ? missionsRef.current : [];
+        const liveMissions = initial.snapshots.map((snap) =>
+          mapDaemonSnapshotToMission(snap, previous.find((m) => m.id === snap.mission.id)),
         );
         everConnectedRef.current = true;
         daemonStateRef.current = 'connected';
@@ -1679,19 +1703,41 @@ export const App: React.FC<AppProps> = ({
     ignoredComponentUpdate,
   ]);
 
-  // Keep non-active Missions' node statuses & inbox counts live in LeftRail (both expanded & collapsed)
+  // The active Mission has its own socket. Batch other Missions' invalidations
+  // and periodically repair missed events, including after sleep or reconnect.
   useEffect(() => {
     if (!daemonConnected) return;
     let cancelled = false;
     let inFlight = false;
+    let dirty = false;
+    let pending: number | undefined;
+    const schedule = (id?: string) => {
+      if (cancelled || id === activeMissionId || document.hidden) return;
+      dirty = true;
+      if (pending === undefined && !inFlight) pending = window.setTimeout(poll, 750);
+    };
     const poll = async () => {
+      window.clearTimeout(pending);
+      pending = undefined;
       if (cancelled || inFlight || document.visibilityState === 'hidden') return;
       inFlight = true;
+      dirty = false;
       try {
         const savingOrder = new Set(nodeOrderSaves.current.keys());
         const version = missionListVersion.current;
-        const latest = await daemonApi.listMissions(missionsRef.current);
+        const base = missionSync.current;
+        const result = await daemonApi.syncMissions(base);
         if (cancelled || version !== missionListVersion.current) return;
+        missionSync.current = result;
+        if (result.cursor && result.cursor === base?.cursor &&
+            result.snapshots.length === missionsRef.current.length &&
+            result.snapshots.every((snap, i) => snap.mission.id === missionsRef.current[i]?.id)) return;
+        const existing = new Map(missionsRef.current.map((m) => [m.id, m]));
+        const latest = result.snapshots.map((snap, index) => {
+          const current = existing.get(snap.mission.id);
+          if (current && snap === base?.snapshots[index]) return current;
+          return mapDaemonSnapshotToMission(snap, current);
+        });
         for (const id of nodeOrderSaves.current.keys()) savingOrder.add(id);
         const serverId = daemonHealth?.serverIdentity?.server_id ?? null;
         setMissions((prev) =>
@@ -1706,14 +1752,20 @@ export const App: React.FC<AppProps> = ({
         // Ignore transient polling failures
       } finally {
         inFlight = false;
+        if (dirty) schedule();
       }
     };
-    const timer = window.setInterval(() => void poll(), 5000);
+    requestMissionSync.current = schedule;
+    const onVisible = () => { if (!document.hidden) schedule(); };
+    document.addEventListener('visibilitychange', onVisible);
+    const timer = window.setInterval(poll, missionSync.current?.cursor ? 30_000 : 5000);
     return () => {
       cancelled = true;
+      window.clearTimeout(pending);
+      document.removeEventListener('visibilitychange', onVisible);
       window.clearInterval(timer);
     };
-  }, [daemonConnected, activeMissionId]);
+  }, [daemonConnected, activeMissionId, daemonHealth?.serverIdentity?.server_id]);
 
   // Poll git behind-remote status across Mission workspaces for sidebar indicators
   const missionNodeFingerprint = JSON.stringify(missions.map((mission) => [
@@ -1773,6 +1825,29 @@ export const App: React.FC<AppProps> = ({
     }
   }, [daemonConnected, gitSyncRefreshingMissionId, pushToast]);
 
+  const activeIdRef = useRef(activeMission?.id);
+  activeIdRef.current = activeMission?.id;
+  const receiveNodeStatus = useCallback((missionId: string, nodeId: string, event: MissionEvent) => {
+    const reconcileState: ReconcileState = event.state === 'live' ? 'synced' : 'stopped';
+    const payload: WsNodeStatusPayload = {
+      hcAddress: event.hcAddress,
+      status: mapHcStatusToNodeStatus(event.hcStatus ?? null, reconcileState),
+      reconcileState,
+      statusReason: event.hcStatusDetail?.msg,
+      agentLost: event.agentLost,
+      agentLostReason: event.agentLostReason,
+      turn: event.turn,
+      completionId: event.completionId,
+      seenCompletionId: event.seenCompletionId,
+      statusVersion: event.statusVersion,
+      daemonInstanceId: event.daemonInstanceId,
+    };
+    const serverId = daemonHealth?.serverIdentity?.server_id ?? null;
+    setMissions((prev) => applyWsNodeStatusToMissions(
+      prev, missionId, nodeId, payload, optimisticSeenRef.current, serverId,
+    ));
+  }, [daemonHealth?.serverIdentity?.server_id]);
+
   // Subscribe to real-time `/ws/missions/:id/events` when connected to live Daemon (debounced + backoff)
   useEffect(() => {
     if (!daemonConnected || !activeMission?.id) return;
@@ -1806,21 +1881,7 @@ export const App: React.FC<AppProps> = ({
       };
       ws.onmessage = (ev) => {
         try {
-          const parsed = JSON.parse(String(ev.data)) as {
-            type?: string;
-            nodeId?: string;
-            hcAddress?: string | null;
-            hcStatus?: string | null;
-            hcStatusDetail?: { state?: string; kind?: string | null; msg?: string } | null;
-            turn?: number;
-            completionId?: string | null;
-            seenCompletionId?: string | null;
-            statusVersion?: number;
-            daemonInstanceId?: string | null;
-            state?: string;
-            agentLost?: boolean;
-            agentLostReason?: 'shell_fallback' | 'terminal_finished' | 'terminal_missing' | null;
-          };
+          const parsed = JSON.parse(String(ev.data)) as MissionEvent;
           if (parsed.type === 'connected') {
             if (parsed.daemonInstanceId && daemonInstanceIdRef.current !== parsed.daemonInstanceId) {
               const changed = daemonInstanceIdRef.current !== null;
@@ -1851,33 +1912,7 @@ export const App: React.FC<AppProps> = ({
             return;
           }
           if (parsed.type === 'node.status' && parsed.nodeId) {
-            const targetId = parsed.nodeId;
-            const nextReconcile: ReconcileState = parsed.state === 'live' ? 'synced' : 'stopped';
-            const nextStatus = mapHcStatusToNodeStatus(parsed.hcStatus ?? null, nextReconcile);
-            const nextReason = parsed.hcStatusDetail?.msg;
-            const serverId = daemonHealth?.serverIdentity?.server_id ?? null;
-            setMissions((prev) =>
-              applyWsNodeStatusToMissions(
-                prev,
-                activeMission.id,
-                targetId,
-                {
-                  hcAddress: parsed.hcAddress,
-                  status: nextStatus,
-                  reconcileState: nextReconcile,
-                  statusReason: nextReason,
-                  agentLost: parsed.agentLost,
-                  agentLostReason: parsed.agentLostReason,
-                  turn: parsed.turn,
-                  completionId: parsed.completionId,
-                  seenCompletionId: parsed.seenCompletionId,
-                  statusVersion: parsed.statusVersion,
-                  daemonInstanceId: parsed.daemonInstanceId,
-                },
-                optimisticSeenRef.current,
-                serverId,
-              ),
-            );
+            receiveNodeStatus(activeMission.id, parsed.nodeId, parsed);
             return;
           }
         } catch {
@@ -1932,7 +1967,7 @@ export const App: React.FC<AppProps> = ({
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [daemonConnected, activeMission?.id, refreshActiveMissionFromDaemon, pushToast]);
+  }, [daemonConnected, activeMission?.id, refreshActiveMissionFromDaemon, pushToast, receiveNodeStatus]);
 
   // Persistent `/ws/system/events` bridge for native Tauri Desktop notifications (click-to-jump to Mission/Node)
   const [desktopBridge, setDesktopBridge] = useState<DesktopBridgeInfo | null>(() =>
@@ -2043,6 +2078,7 @@ export const App: React.FC<AppProps> = ({
       ws.onopen = () => {
         if (closed) return;
         setSystemSocket(ws);
+        requestMissionSync.current();
         const wasRetrying = retryCount > 0;
         retryCount = 0;
         if (wasRetrying) {
@@ -2051,14 +2087,9 @@ export const App: React.FC<AppProps> = ({
       };
       ws.onmessage = (ev) => {
         try {
-          const parsed = JSON.parse(String(ev.data)) as {
-            type?: string;
+          const parsed = JSON.parse(String(ev.data)) as MissionEvent & {
             status?: unknown;
             missionId?: string;
-            nodeId?: string;
-            completionId?: string;
-            seenCompletionId?: string;
-            daemonInstanceId?: string | null;
             notification?: {
               id?: string;
               type?: string;
@@ -2079,6 +2110,16 @@ export const App: React.FC<AppProps> = ({
                 focusedWorkingNodesRef.current.clear();
               }
             }
+            return;
+          }
+          if (parsed.type === 'mission.node_status' && parsed.missionId && parsed.nodeId) {
+            if (parsed.missionId !== activeIdRef.current) {
+              receiveNodeStatus(parsed.missionId, parsed.nodeId, parsed);
+            }
+            return;
+          }
+          if (parsed.type === 'mission.changed') {
+            requestMissionSync.current(parsed.missionId);
             return;
           }
           if (
@@ -2214,7 +2255,7 @@ export const App: React.FC<AppProps> = ({
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [daemonConnected, bridgeResolved, desktopNativeNotifReady, pushToast, syncMissionArchive]);
+  }, [daemonConnected, bridgeResolved, desktopNativeNotifReady, pushToast, syncMissionArchive, receiveNodeStatus]);
 
   const mirrorNode =
     mirrorNodeId && activeMission

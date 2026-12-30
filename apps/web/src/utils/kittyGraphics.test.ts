@@ -318,6 +318,31 @@ describe('Kitty Graphics Protocol utilities', () => {
     ]);
   });
 
+  test('coalesces concurrent file loads and drops a stale decode after image ID reuse', async () => {
+    await withFakeBrowserEnv(async ({ revokedUrls }) => {
+      let resolveLoad!: (blob: Blob) => void;
+      const pending = new Promise<Blob>((resolve) => { resolveLoad = resolve; });
+      let requests = 0;
+      const controller = new KittyGraphicsController({
+        term: createMockTerminal().term,
+        sendResponse: () => {},
+        loadFile: () => { requests++; return pending; },
+        getCellMetrics: () => ({ width: 8, height: 16 }),
+        getDefaultBg: () => '#fff',
+      });
+      const path = btoa('/tmp/preview.png');
+      controller.handleCommand(`a=t,t=f,i=1,q=2;${path}`);
+      controller.handleCommand(`a=t,t=f,i=2,q=2;${path}`);
+      controller.handleCommand('a=t,t=d,f=100,i=1,q=2;iVBORw0KGgo=');
+      expect(requests).toBe(1);
+      resolveLoad(new Blob(['old']));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(revokedUrls).toHaveLength(0);
+      controller.dispose();
+      expect(revokedUrls).toHaveLength(2);
+    });
+  });
+
   test('KittyGraphicsController short-circuits layout and rAF when 0 images exist', () => {
     withFakeBrowserEnv(({ flushRaf, getScheduledRafCount }) => {
       const mock = createMockTerminal();

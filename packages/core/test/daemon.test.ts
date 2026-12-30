@@ -212,6 +212,15 @@ describe('@muho/core MuhoDaemon HTTP/WS & Security', () => {
         termWs.send(JSON.stringify({ type: 'takeover' }));
       });
       expect(termMsgs.some((m) => m.type === 'mode' && m.observe === false)).toBe(true);
+      termWs.binaryType = 'arraybuffer';
+      const redraw = new TextEncoder().encode('\x1b_Gi=1,f=100;' + 'abcd'.repeat(4096) + '\x1b\\');
+      const echoed = await new Promise<Uint8Array>((resolve) => {
+        termWs.onmessage = (event) => {
+          if (event.data instanceof ArrayBuffer) resolve(new Uint8Array(event.data));
+        };
+        termWs.send(redraw);
+      });
+      expect(echoed).toEqual(redraw);
       termWs.close();
     } finally {
       await env.cleanup();

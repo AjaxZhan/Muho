@@ -1510,6 +1510,13 @@ export class MuhoDaemon {
   }
 
   broadcastMissionEvent(missionId: string, payload: Record<string, unknown>): void {
+    // Other Missions have no dedicated socket. Never duplicate cards, messages or PTY
+    // data on the system channel. Clients coalesce invalidations before pulling deltas.
+    if (payload.type === 'node.status') {
+      this.broadcastSystemEvent({ ...payload, type: 'mission.node_status', missionId });
+    } else if (payload.type !== 'node.seen') {
+      this.broadcastSystemEvent({ type: 'mission.changed', missionId });
+    }
     const sockets = this.missionEventSockets.get(missionId);
     if (!sockets || sockets.size === 0) return;
     const text = JSON.stringify({ ts: Date.now(), missionId, ...payload });
@@ -2022,7 +2029,8 @@ export class MuhoDaemon {
       Vary: 'Accept-Encoding',
       ...(extraHeaders ?? {}),
     };
-    if (json.length >= 2048 && /\bgzip\b/i.test(acceptEncoding ?? '')) {
+    const gzip = acceptEncoding?.split(',').find((part) => /^\s*gzip\s*(?:;|$)/i.test(part));
+    if (json.length >= 2048 && gzip && !/;\s*q\s*=\s*0(?:\.0*)?\s*$/i.test(gzip)) {
       const gz = Bun.gzipSync(Buffer.from(json, 'utf8'));
       headers['Content-Encoding'] = 'gzip';
       return new Response(new Uint8Array(gz), { status: 200, headers });
@@ -6002,8 +6010,29 @@ export class MuhoDaemon {
           .map((r) =>
             this.buildMissionSnapshot(r.id, liveTerms ?? [], { liveQueried: liveTerms !== null }),
           )
-          .filter(Boolean);
-        return c.json({ missions: snapshots });
+          .filter((snapshot) => snapshot !== null);
+        const base = c.req.query('sync');
+        if (base === undefined) {
+          return this.jsonResponseWithCompression(c.req.header('accept-encoding'), { missions: snapshots });
+        }
+        // A stateless cursor per list position. Include identity in every digest so
+        // reordering, deletion and Server restarts always replace the entire slot.
+        const cursors = base.split(',');
+        const changes = snapshots.map((snapshot, index) => {
+          const previous = cursors[index]?.split('.');
+          const patch: Record<string, unknown> = {};
+          const identity = [this.daemonInstanceId, snapshot.mission.id];
+          const hashes = Object.entries(snapshot).map(([key, value], field) => {
+            const hash = Bun.hash(JSON.stringify([identity, key, value])).toString(36);
+            if (previous?.[field] !== hash) patch[key] = value;
+            return hash;
+          });
+          const cursor = hashes.join('.');
+          return cursor === cursors[index] ? null : { cursor, patch };
+        });
+        return this.jsonResponseWithCompression(c.req.header('accept-encoding'), { changes }, {
+          'Cache-Control': 'private, no-store',
+        });
       });
 
       app.get(`${prefix}/archived-missions`, (c) => {
@@ -6109,7 +6138,7 @@ export class MuhoDaemon {
           );
         }
         const machines = await this.hc.machineList().catch(() => []);
-        return c.json({ ...snap, machines });
+        return this.jsonResponseWithCompression(c.req.header('accept-encoding'), { ...snap, machines });
       });
 
       app.patch(`${prefix}/missions/:id`, async (c) => {
@@ -14064,6 +14093,7 @@ export class MuhoDaemon {
         return this.app.fetch(req);
       },
       websocket: {
+        perMessageDeflate: true,
         backpressureLimit: MAX_WS_BACKPRESSURE_BYTES,
         maxPayloadLength: MAX_WS_PAYLOAD_BYTES,
         open: (ws) => {
@@ -14471,7 +14501,8 @@ export class MuhoDaemon {
             ws.close(1008, 'backpressure_exceeded');
             return;
           }
-          ws.send(chunk);
+          // Negotiate compression for redraws and inline graphics, leave keystrokes alone.
+          ws.send(chunk, chunk.byteLength >= 1024);
         } catch {
           stream.close();
         }

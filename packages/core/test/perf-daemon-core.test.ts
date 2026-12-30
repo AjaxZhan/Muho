@@ -42,6 +42,38 @@ function createDaemon(hc: MockHcClient): { daemon: MuhoDaemon; muhoHome: string 
   return { daemon, muhoHome };
 }
 
+it('syncs changed Mission sections and compresses large snapshots independently of PTY traffic', async () => {
+  const hc = new MockHcClient();
+  const { daemon } = createDaemon(hc);
+  const info = await daemon.start(0);
+  const get = (path: string, encoding = 'identity') => fetch(info.url + '/api/ui/missions' + path, {
+    headers: { Authorization: 'Bearer ' + info.token, 'Accept-Encoding': encoding },
+  });
+  expect(await (await get('?sync=')).json()).toEqual({ changes: [] });
+  daemon.store.createMission(MissionFileSchema.parse({
+    mission: { id: 'large', name: 'Large', background: 'Mission context '.repeat(4096) },
+    nodes: [],
+  }));
+  const term = await liveAgent(daemon, hc, 'large', 'worker', 'normal', 'idle');
+  const full = await (await get('')).json() as { missions: unknown[] };
+  expect((await get('', 'gzip')).headers.get('content-encoding')).toBe('gzip');
+  expect((await get('/large', 'gzip;q=0')).headers.has('content-encoding')).toBe(false);
+  const initial = await (await get('?sync=', 'gzip')).json() as {
+    changes: { cursor: string; patch: unknown }[];
+  };
+  const first = initial.changes[0]!;
+  expect(first.patch).toEqual(full.missions[0]);
+  const path = '?sync=' + first.cursor;
+  expect(await (await get(path)).json()).toEqual({ changes: [null] });
+  hc.setTerminalStatus(term.address, { state: 'working', app: 'codex' });
+  const delta = await (await get(path)).json() as {
+    changes: { patch: { nodes: Array<{ hc_status: string }> } }[];
+  };
+  const patch = delta.changes[0]!.patch;
+  expect(patch.nodes[0]?.hc_status).toBe('working');
+  expect(Object.keys(patch)).toEqual(['nodes']);
+});
+
 describe('P0-1: scheduler fast-path skips full board evaluation on node idle/done when disabled', () => {
   it('skips getStatus and per-card requirement queries on node_done when disabled, cancels stale wakeups, and dispatches normally when enabled', async () => {
     const hc = new MockHcClient({ machines: [{ name: 'local', state: 'connected' }] });

@@ -1569,6 +1569,11 @@ export interface OpenVikingStatus extends Omit<OpenVikingSettings, 'apiKey'> {
 
 const memoryPath = '/api/ui/superagent/openviking';
 
+export interface MissionSync {
+  cursor: string;
+  snapshots: RawDaemonSnapshot[];
+}
+
 export const daemonApi = {
   getOpenViking() {
     return daemonFetch<OpenVikingStatus>(memoryPath);
@@ -2351,6 +2356,31 @@ export const daemonApi = {
     const existingMap = new Map(existing.map((m) => [m.id, m]));
     const data = await daemonFetch<{ missions?: RawDaemonSnapshot[] }>('/api/ui/missions');
     return (data.missions ?? []).map((s) => mapDaemonSnapshotToMission(s, existingMap.get(s.mission.id)));
+  },
+
+  async syncMissions(previous?: MissionSync): Promise<MissionSync> {
+    // Bound the URL even on installations with hundreds of Missions. Omitted
+    // positions are returned in full, never interpreted as deleted Missions.
+    const base = previous?.cursor.slice(0, 6000) ?? '';
+    const result = await daemonFetch<{
+      missions?: RawDaemonSnapshot[];
+      changes?: Array<{ cursor: string; patch: Partial<RawDaemonSnapshot> } | null>;
+    }>(`/api/ui/missions?sync=${base}`);
+    // Older Servers ignore the query and send a complete list.
+    if (Array.isArray(result.missions)) return { cursor: '', snapshots: result.missions };
+    if (!Array.isArray(result.changes)) throw new Error('Invalid Mission sync response');
+    const tokens = base.split(',');
+    const snapshots = result.changes.map((change, index) => {
+      const old = previous?.snapshots[index];
+      if (!change && old) return old;
+      const next = { ...old, ...change?.patch };
+      if (!change || !next.mission?.id || !Array.isArray(next.nodes)) {
+        throw new Error('Incomplete Mission sync response');
+      }
+      tokens[index] = change.cursor;
+      return next as RawDaemonSnapshot;
+    });
+    return { cursor: tokens.slice(0, snapshots.length).join(','), snapshots };
   },
 
   async getMission(missionId: string, existing?: Mission): Promise<{ mission: Mission; machines: DaemonMachineInfo[] }> {

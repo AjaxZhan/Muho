@@ -22,6 +22,31 @@ import { extractMentionsFromText } from '../components/superagent/MentionCompose
 import { buildLocalhostForwardUrl, parseLoopbackHttpUrl } from '../utils/desktopBridge';
 import { Mission } from '../types/muho';
 
+test('Mission sync keeps omitted sections, removes archived positions and accepts legacy lists', async () => {
+  const request = spyOn(globalThis, 'fetch');
+  try {
+    const first = { mission: { id: 'm' }, nodes: [], messages: [{ id: 'message' }] };
+    const second = { mission: { id: 'n' }, nodes: [] };
+    request
+      .mockResolvedValueOnce(Response.json({ changes: [{ cursor: 'a', patch: first }, { cursor: 'b', patch: second }] }))
+      .mockResolvedValueOnce(Response.json({ changes: [null, { cursor: 'c', patch: { nodes: [{ id: 'new' }] } }] }))
+      .mockResolvedValueOnce(Response.json({ changes: [{ cursor: 'd', patch: { nodes: [{ id: 'worker' }] } }] }))
+      .mockResolvedValueOnce(Response.json({ missions: [] }));
+    const base = await daemonApi.syncMissions();
+    const changed = await daemonApi.syncMissions(base);
+    expect(changed.snapshots[0]).toBe(base.snapshots[0]);
+    expect(changed.snapshots[1]?.nodes[0]?.id).toBe('new');
+    const remaining = await daemonApi.syncMissions(changed);
+    expect(request.mock.calls[2]?.[0]).toBe('/api/ui/missions?sync=a,c');
+    expect(remaining.snapshots).toHaveLength(1);
+    expect(remaining.snapshots[0]?.nodes[0]?.id).toBe('worker');
+    expect(remaining.snapshots[0]?.messages).toBe(base.snapshots[0]?.messages);
+    expect((await daemonApi.syncMissions(remaining)).snapshots).toEqual([]);
+  } finally {
+    request.mockRestore();
+  }
+});
+
 test('file previews bypass the browser cache and revalidate only with the supplied ETag', async () => {
   const request = spyOn(globalThis, 'fetch');
   try {

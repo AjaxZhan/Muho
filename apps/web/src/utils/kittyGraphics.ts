@@ -63,7 +63,7 @@ const MAX_KITTY_APC_BYTES = 32 * 1024 * 1024;
  */
 export class KittyApcStreamSplitter {
   private state: SplitterState = SplitterState.Normal;
-  private apcChunks: number[] = [];
+  private apcBody = '';
 
   push(chunk: Uint8Array): KittyStreamSegment[] {
     if (chunk.length === 0) return [];
@@ -120,7 +120,7 @@ export class KittyApcStreamSplitter {
         case SplitterState.ApcIntro: {
           if (byte === 0x47) {
             flushData();
-            this.apcChunks = [];
+            this.apcBody = '';
             this.state = SplitterState.KittyBody;
           } else if (byte === 0x1b) {
             dataBytes.push(0x1b, 0x5f);
@@ -135,32 +135,32 @@ export class KittyApcStreamSplitter {
           if (byte === 0x1b) {
             this.state = SplitterState.KittyEsc;
           } else if (byte === 0x07) {
-            segments.push({
-              type: 'kitty',
-              content: ASCII_DECODER.decode(Uint8Array.from(this.apcChunks)),
-            });
-            this.apcChunks = [];
+            segments.push({ type: 'kitty', content: this.apcBody });
+            this.apcBody = '';
             this.state = SplitterState.Normal;
-          } else if (this.apcChunks.length < MAX_KITTY_APC_BYTES) {
-            this.apcChunks.push(byte);
+          } else {
+            // Decode contiguous base64 directly from the WS frame. A number[]
+            // per image can occupy several times the size of the original frame.
+            let end = index + 1;
+            while (end < chunk.length && chunk[end] !== 0x1b && chunk[end] !== 0x07) end++;
+            const room = MAX_KITTY_APC_BYTES - this.apcBody.length;
+            if (room > 0) this.apcBody += ASCII_DECODER.decode(chunk.subarray(index, Math.min(end, index + room)));
+            index = end - 1;
           }
           break;
         }
         case SplitterState.KittyEsc: {
           if (byte === 0x5c) {
-            segments.push({
-              type: 'kitty',
-              content: ASCII_DECODER.decode(Uint8Array.from(this.apcChunks)),
-            });
-            this.apcChunks = [];
+            segments.push({ type: 'kitty', content: this.apcBody });
+            this.apcBody = '';
             this.state = SplitterState.Normal;
           } else if (byte === 0x1b) {
-            if (this.apcChunks.length < MAX_KITTY_APC_BYTES) {
-              this.apcChunks.push(0x1b);
+            if (this.apcBody.length < MAX_KITTY_APC_BYTES) {
+              this.apcBody += '\x1b';
             }
           } else {
-            if (this.apcChunks.length + 1 < MAX_KITTY_APC_BYTES) {
-              this.apcChunks.push(0x1b, byte);
+            if (this.apcBody.length + 1 < MAX_KITTY_APC_BYTES) {
+              this.apcBody += '\x1b' + ASCII_DECODER.decode(chunk.subarray(index, index + 1));
             }
             this.state = SplitterState.KittyBody;
           }
@@ -191,7 +191,7 @@ export class KittyApcStreamSplitter {
 
   reset(): void {
     this.state = SplitterState.Normal;
-    this.apcChunks = [];
+    this.apcBody = '';
   }
 }
 
@@ -640,6 +640,7 @@ export class KittyGraphicsController {
   private readonly getDefaultBg: () => string;
 
   private readonly images = new Map<number, StoredKittyImage>();
+  private readonly fileLoads = new Map<string, Promise<Blob | null>>();
   private readonly directPlacements = new Map<string, DirectPlacement>();
   private readonly virtualPlacements = new Map<number, VirtualPlacement>();
   private readonly domNodes = new Map<string, HTMLElement>();
@@ -819,6 +820,8 @@ export class KittyGraphicsController {
   }
 
   private async decodeAndStoreImage(imageId: number, cmd: KittyCommand): Promise<void> {
+    const entry = this.images.get(imageId);
+    if (!entry) return;
     const medium = cmd.medium ?? 'd';
     let blob: Blob | null = null;
 
@@ -827,7 +830,14 @@ export class KittyGraphicsController {
       if (!pathBytes || pathBytes.length === 0) return;
       const filePath = UTF8_DECODER.decode(pathBytes).trim();
       if (!filePath) return;
-      blob = await this.loadFile(filePath).catch(() => null);
+      let pending = this.fileLoads.get(filePath);
+      if (!pending) {
+        pending = this.loadFile(filePath).catch(() => null).finally(() => {
+          if (this.fileLoads.get(filePath) === pending) this.fileLoads.delete(filePath);
+        });
+        this.fileLoads.set(filePath, pending);
+      }
+      blob = await pending;
     } else if (medium === 'd') {
       const rawBytes = decodeBase64Bytes(cmd.payload);
       if (!rawBytes || rawBytes.length === 0) return;
@@ -843,15 +853,13 @@ export class KittyGraphicsController {
       }
     }
 
-    if (this.disposed || !blob) return;
-    const entry = this.images.get(imageId);
-    if (!entry) return;
+    if (this.disposed || !blob || this.images.get(imageId) !== entry) return;
 
     const objectUrl = URL.createObjectURL(blob);
     let naturalWidth = cmd.sourceWidth ?? 0;
     let naturalHeight = cmd.sourceHeight ?? 0;
 
-    if (typeof createImageBitmap === 'function') {
+    if ((!naturalWidth || !naturalHeight) && typeof createImageBitmap === 'function') {
       try {
         const bitmap = await createImageBitmap(blob);
         naturalWidth = bitmap.width;
@@ -862,21 +870,17 @@ export class KittyGraphicsController {
       }
     }
 
-    if (this.disposed || !this.images.has(imageId)) {
+    if (this.disposed || this.images.get(imageId) !== entry) {
       URL.revokeObjectURL(objectUrl);
       return;
     }
 
-    const latest = this.images.get(imageId)!;
-    if (latest.url) {
-      URL.revokeObjectURL(latest.url);
-    }
-    latest.url = objectUrl;
-    latest.naturalWidth = naturalWidth;
-    latest.naturalHeight = naturalHeight;
-    latest.byteSize = blob.size;
-    latest.lastUsed = ++this.usageTick;
-    latest.loading = false;
+    entry.url = objectUrl;
+    entry.naturalWidth = naturalWidth;
+    entry.naturalHeight = naturalHeight;
+    entry.byteSize = blob.size;
+    entry.lastUsed = ++this.usageTick;
+    entry.loading = false;
 
     this.evictOldImagesIfNeeded();
     this.scheduleRender();
@@ -1324,6 +1328,7 @@ export class KittyGraphicsController {
       this.rafId = 0;
     }
     this.pendingTransfer = null;
+    this.fileLoads.clear();
     for (const placement of this.directPlacements.values()) {
       placement.marker?.dispose();
     }

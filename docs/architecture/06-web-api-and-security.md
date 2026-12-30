@@ -29,6 +29,12 @@ Desktop 冷启动使用系统语言。Web 界面挂载或切换语言时，通�
 
 Desktop 能力 `proxy_traffic` 对应只读 IPC `get_proxy_traffic()`。命令按已验证的窗口绑定选择 Server，返回该 LoopbackProxy 的累计字节数 `{sent, received}`。统计上游 HTTP 和 WebSocket 在 SSH 或 TLS 封装前的字节，包含协议头。各 Server 独立计数，独立的原生通知和端口转发连接在统计范围外。前端按两次读数差和实际间隔计算本机上行、下行速率，旧版 Desktop 仅显示延迟。
 
+### 远程工作台增量同步
+
+`GET /api/ui/missions` 省略查询参数时仍返回完整的 `{missions}`。工作台首次请求携带 `?sync=`，后续以逗号连接上次各位置的 cursor。返回 `{changes}`，数组顺序和长度代表全部可见 Mission。每项为 `{cursor, patch}` 或表示沿用原快照的 null。patch 按顶层字段替换，包含空数组时清空对应字段。每个字段的指纹包含 Server 实例、Mission ID 和字段名。位置变更或重启后返回相应完整项。旧 Server 返回完整列表时沿用原刷新方式。
+
+`/ws/system/events` 推送 `mission.node_status` 和 `mission.changed`，工作台直接合并其他 Mission 的状态，合并处理其他变更通知。当前 Mission 沿用专属事件通道。可见页面每 30 秒进行增量校准，重连或回到前台也会校准。列表与详情的大型 JSON 响应按请求协商 gzip。终端仍用独立的二进制 WebSocket，支持协商 permessage-deflate，对至少 1 KiB 的 PTY 输出启用压缩。
+
 ### 1.3 Desktop 端口转发的启动偏好（ADR-0014 后续扩展）
 
 Desktop 提供 `port_forward_auto_start` 能力。`start_port_forward` 接收可选的 `autoStart`，新建时默认关闭。重复转发复用已有监听，传入 `true` 可开启自动转发。`set_port_forward_auto_start({id, enabled})` 修改已有转发并返回当前条目。两者均校验窗口来源及 Server 归属。`list_port_forwards` 和 `muho:port-forwards-changed` 的条目包含 `autoStart`，旧版缺省时按关闭显示。
