@@ -11,6 +11,7 @@ import {
 import { and, asc, desc, eq, gte, inArray, or, sql } from 'drizzle-orm';
 import * as schema from '../db/schema.ts';
 import { confirmAgyArtifactPrompt } from '../harnesses/agy-artifact.ts';
+import { startupInputBlocked } from '../harnesses/workspace-trust.ts';
 import { sessionDeliveryBlocked } from '../harnesses/session-binding.ts';
 import { getHarnessAdapter } from '../harnesses/index.ts';
 import { isAgentTerminalFallenBackToShell, isTerminalForegroundShell } from '../reconciler.ts';
@@ -872,20 +873,13 @@ export class DeliveryEngine {
       }
 
       const liveState = liveTerm.status?.state ?? null;
-      if (
-        !noticeOnly &&
-        liveTerm.turn === 0 &&
-        nodeRow.ownership !== 'adopted' &&
-        (liveState === null || liveState === 'blocked') &&
-        this.onAutoConfirmTrust
-      ) {
-        const trustConfirmed = await this.onAutoConfirmTrust(missionId, toNode, liveTerm).catch(
-          () => false,
-        );
-        if (trustConfirmed) {
-          this.scheduleBootRetry(missionId, toNode, Math.min(this.bootRetryMs, 600));
-          return { delivered: 0, status: 'deferred' };
+      if (liveTerm.turn === 0 && nodeRow.client &&
+          await startupInputBlocked(this.hc, liveTerm, nodeRow.client)) {
+        if (!noticeOnly && liveState !== 'working' && nodeRow.ownership === 'managed') {
+          await this.onAutoConfirmTrust?.(missionId, toNode, liveTerm).catch(() => false);
         }
+        this.scheduleBootRetry(missionId, toNode, this.bootRetryMs);
+        return { delivered: 0, status: 'deferred' };
       }
       const parsedClient = nodeRow.client ? HarnessClientSchema.safeParse(nodeRow.client) : null;
       const emitsOsc7501 = parsedClient?.success
@@ -936,8 +930,16 @@ export class DeliveryEngine {
         sendState = rechecked?.status?.state ?? null;
         if (
           rechecked?.state !== 'live' ||
+          rechecked.address !== liveTerm.address ||
+          rechecked.turn !== liveTerm.turn ||
+          rechecked.created_ms !== liveTerm.created_ms ||
+          rechecked.foreground?.pid !== liveTerm.foreground?.pid ||
           (sendState !== 'done' && sendState !== 'idle' && sendState !== 'error')
         ) {
+          return { delivered: 0, status: 'deferred' };
+        }
+        if (nodeRow.client && await startupInputBlocked(this.hc, rechecked, nodeRow.client)) {
+          this.scheduleBootRetry(missionId, toNode, this.bootRetryMs);
           return { delivered: 0, status: 'deferred' };
         }
       }
@@ -946,6 +948,7 @@ export class DeliveryEngine {
       const currentTarget = this.store.getNodeRow(missionId, toNode);
       if (
         this.stopped || this.isChangingSession?.(missionId, toNode) || currentTarget?.hcAddress !== liveTerm.address ||
+        currentTarget.deliveryHold || currentTarget.sessionLaunchId !== nodeRow.sessionLaunchId ||
         currentTarget.bindingVersion !== nodeRow.bindingVersion ||
         sessionDeliveryBlocked(currentTarget.sessionBindingState)
       ) {

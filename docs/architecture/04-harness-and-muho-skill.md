@@ -46,6 +46,14 @@ export interface HarnessAdapter {
    - **`SessionStart` Hook** 读取 stdin JSON 的 `session_id` + `transcript_path` 通过薄客户端回传 Daemon，由主会话判定逻辑核验后绑定。按已确认 ID 查询 `~/.codex/state_5.sqlite` `threads` 表（**绝不用无 `cwd` 的 `session_index.jsonl`**）。
 5. **会话行级镜像（`line_offset`）**：由于 `hc file.read` 仅支持 1-based 行偏移，控制面在 `turn` 递增或 30s 心跳时循环调 `hc file.read(on, remote_path, offset: line_offset, limit: 500)` 追加至 `.muho/missions/<id>/sessions/<session_id>.jsonl` 并脱敏。
 
+### 受管启动与工作区信任
+
+- 新开和恢复 Codex 时，`-c` 的单个参数为 `projects={"/absolute/workspace"={trust_level="trusted"}}`。路径编码在 TOML 值里，点与等号均为普通字符。只传实际工作目录。用户配置已拒绝该目录或其上级、读取失败或无法解析时，保留原生流程。屏幕上的 Folder access 和 Open restricted 由用户处理。
+- AGY 的 `--settings` 会替换 `trustedWorkspaces` 数组。启动时合并原有目录和当前工作目录，保留磁盘上的用户配置。隧道 socket 目录只用作 `--add-dir`。
+- 受管节点、Operator 与 Router 仅在启动后 120 秒内、首回合前处理已知菜单。每次移动焦点和确认都重新核对当前终端、进程、启动代次、完整模板与路径。未知菜单、权限警告及身份不明时留给用户。停止、替换或归档会撤销探针。
+- Claude 和 Kimi 的工作树菜单可能持久信任主仓库。仅当节点明确配置该仓库为 Git worktree 的源目录，且 Git 登记的主仓库和工作树都匹配时，才可确认仓库范围。Claude 若显示 Opened from 还须匹配工作树。Pi 只选 `Trust (this session only)`。
+- 普通投递与 Router 在首条消息发送前核对启动屏幕。Kimi 的信任菜单消失且出现空输入框和上下文用量后才可投递。
+
 ## 3. 防绕过三道防线与双层协议分离（SuperAgent Router vs 静默 Worker，ADR-0011）
 1. **双层认知层（严防过度通信与主会话退化）**：
    - **受管 Worker 节点协议（极简 `.muho/AGENTS.md` < 18 行 + `.muho/skills/muho/SKILL.md`）**：确立 **Artifact & Kanban First（产物与看板优先、沉默是金）**——常规推进直接落盘产物并更新 `shared/kanban/`，回合结束直接静默待命；仅在模糊决策需人类拍板（调 `muho ask-human`）、被显式要求回复（`reply != "none"`）或无看板跟踪的子任务最终交付单条摘要时才发信；严格按 `<muho_msg>` 的 `relation` 区分权威指令与子节点汇报，`reply="none"` 严禁礼貌性回复。
@@ -66,9 +74,9 @@ export interface HarnessAdapter {
 
 | Harness (`client`) | 默认免审批方式 | 启动语法 (`buildLaunchArgv`) | 原生 Resume 语法 (`buildResumeArgv`) | 规则注入方式 | Skill 同步路径 | Hooks 与会话兜底发现 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`codex`** (`0.175+`) | `--yolo` | `codex --no-daemon [--cd <workspace>] --dangerously-bypass-hook-trust --yolo [-c model=...] [-c model_reasoning_effort=...] [-c developer_instructions=...] [--add-dir <sockDir>]` | `codex <flags...> resume <id>` | `-c developer_instructions=...` | `~/.agents/skills/muho/SKILL.md` | `~/.codex/hooks.json`；兜底 `~/.codex/state_5.sqlite` `threads` |
+| **`codex`** (`0.175+`) | `--yolo` | `codex --no-daemon [--cd <workspace>] [-c projects=<table>] --dangerously-bypass-hook-trust --yolo [-c model=...] [-c model_reasoning_effort=...] [-c developer_instructions=...] [--add-dir <sockDir>]` | `codex <flags...> resume <id>` | `-c developer_instructions=...` | `~/.agents/skills/muho/SKILL.md` | `~/.codex/hooks.json`；兜底 `~/.codex/state_5.sqlite` `threads` |
 | **`claude`** (`2.1+`) | `--dangerously-skip-permissions` | `claude [--model <m>] [--effort <lvl>] --dangerously-skip-permissions [--append-system-prompt <txt>] [--add-dir <sockDir>]` | `claude --resume <id> <flags...>` | `--append-system-prompt` | `~/.agents/skills/muho/SKILL.md` + `~/.claude/skills/muho/SKILL.md` | `~/.claude/settings.json`（`hooks` 字段）；兜底 `~/.claude/projects/<encoded-cwd>/*.jsonl` |
-| **`agy`** (`1.5+`) | `--dangerously-skip-permissions` | `agy [--model <m>] [--effort <lvl>] --dangerously-skip-permissions [--add-dir <sockDir>]`（模型名已带 `-low/-medium/-high/-xhigh` 后缀时不重复传 `--effort`） | `agy --conversation <id> <flags...>` | `SessionStart` Hook 返回 protojson `injectSteps` | `~/.agents/skills/muho/SKILL.md` + `~/.gemini/config/skills/muho/SKILL.md` | `~/.gemini/config/hooks.json`（`"muho"` 键，camelCase protojson）；比对 `rootConversationId`，旧版按 ID 核验转录首轮及原生库父子关系 |
+| **`agy`** (`1.5+`) | `--dangerously-skip-permissions` | `agy [--settings <json>] [--model <m>] [--effort <lvl>] --dangerously-skip-permissions [--add-dir <sockDir>]`（模型名已带 `-low/-medium/-high/-xhigh` 后缀时不重复传 `--effort`） | `agy --conversation <id> <flags...>` | `SessionStart` Hook 返回 protojson `injectSteps` | `~/.agents/skills/muho/SKILL.md` + `~/.gemini/config/skills/muho/SKILL.md` | `~/.gemini/config/hooks.json`（`"muho"` 键，camelCase protojson）；比对 `rootConversationId`，旧版按 ID 核验转录首轮及原生库父子关系 |
 | **`pi`** (`pi-coding-agent`) | 原生默认免审批（无独立 flag） | `pi [--model <m>] [--thinking <lvl>] [--append-system-prompt <txt>] [--skill <path>]` | `pi --session <id_or_path> <flags...>` | `--append-system-prompt` | `~/.agents/skills/muho/SKILL.md` + `~/.pi/agent/skills/muho/SKILL.md` | 受管启动及恢复均传入 `--extension`，按 ID 补查 `~/.pi/agent/sessions/--<encoded-cwd>--/*.jsonl` |
 | **`opencode`** | `OPENCODE_PERMISSION='{"*":"allow"}'` | `opencode [--model <provider/model>] [--variant <lvl>] [--agent <name>]`（附带 `OPENCODE_PERMISSION`） | `opencode --session <id> <flags...>` | `OPENCODE_CONFIG_CONTENT={"instructions":[<file>]}` | `~/.agents/skills/muho/SKILL.md` + `~/.config/opencode/skills/muho/SKILL.md` | 通过 `OPENCODE_TUI_CONFIG` 加载 TUI 插件，核验 `~/.local/share/opencode/opencode.db` / `opencode session list --format json` |
 | **`kimi`** (`2.9+`) | `--auto`（Never Ask；`--yolo` 为 Ask When Needed） | `kimi [--model <alias>] --auto [--add-dir <sockDir>]`（推理强度经环境变量 `KIMI_MODEL_THINKING_EFFORT=<lvl>` 传入，不传 `--effort` 与 `--skills-dir`） | `kimi --session <id> <flags...>`（不与 `--agent-file` 混用） | `SessionStart` Hook 返回 `hookSpecificOutput.additionalContext` | `~/.agents/skills/muho/SKILL.md` + `~/.kimi-code/skills/muho/SKILL.md` | `~/.kimi-code/config.toml` `[[hooks]]` 区块（`kimi doctor` 校验通过）；兜底 `kimi session list --cwd <dir> --json` + `agents/main/wire.jsonl` |

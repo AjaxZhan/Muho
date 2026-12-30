@@ -20,6 +20,7 @@ import { and, asc, desc, eq, gt, inArray, sql } from 'drizzle-orm';
 import type { DeliveryEngine, SendMessageInput } from '../comm/delivery.ts';
 import { confirmWindowsCodexSend } from '../comm/windows-codex.ts';
 import * as schema from '../db/schema.ts';
+import { startupInputBlocked } from '../harnesses/workspace-trust.ts';
 import { confirmAgyArtifactPrompt, projectAgyArtifactStatus } from '../harnesses/agy-artifact.ts';
 import { getHarnessAdapter } from '../harnesses/index.ts';
 import { isAgentTerminalFallenBackToShell, isTerminalForegroundShell } from '../reconciler.ts';
@@ -157,6 +158,7 @@ export class SuperAgentService {
   private readonly store: MissionStore;
   private readonly modelCatalog: ModelCatalogService;
   private readonly hc: HcClient;
+  private readonly onAutoConfirmTrust?: (term: HcTerminal) => Promise<boolean>;
   private readonly callbackBatchMs: number;
   private readonly transcriptPollMs: number;
   private readonly onBroadcast?: (event: Record<string, unknown>) => void;
@@ -233,6 +235,7 @@ export class SuperAgentService {
     store: MissionStore;
     modelCatalog: ModelCatalogService;
     hc: HcClient;
+    onAutoConfirmTrust?: (term: HcTerminal) => Promise<boolean>;
     callbackBatchMs?: number;
     transcriptPollMs?: number;
     onBroadcast?: (event: Record<string, unknown>) => void;
@@ -251,6 +254,7 @@ export class SuperAgentService {
     this.store = options.store;
     this.modelCatalog = options.modelCatalog;
     this.hc = options.hc;
+    this.onAutoConfirmTrust = options.onAutoConfirmTrust;
     this.callbackBatchMs = options.callbackBatchMs ?? 1200;
     this.transcriptPollMs = options.transcriptPollMs ?? 900;
     this.onBroadcast = options.onBroadcast;
@@ -1109,6 +1113,10 @@ export class SuperAgentService {
     const state = term.status?.state ?? null;
     const client = HarnessClientSchema.safeParse(row.client);
     const emitsOsc = client.success && getHarnessAdapter(client.data).capabilities.emitsOsc7501;
+    if (state !== 'working' && await startupInputBlocked(this.hc, term, row.client)) {
+      if (!stale() && !this.paused) await this.onAutoConfirmTrust?.(term);
+      return;
+    }
     if (state === null && (emitsOsc || Date.now() - (term.created_ms ?? 0) < 3000)) return;
     const artifactReady = row.client === 'agy' && (await confirmAgyArtifactPrompt(this.hc, term));
     if (state === 'working' || (state === 'blocked' && !artifactReady)) return;
@@ -1167,6 +1175,14 @@ export class SuperAgentService {
         undefined, 8192 - Buffer.byteLength(history),
       );
       if (stale() || this.paused || this.ensureOperatorRow().hcAddress !== row.hcAddress) return;
+      if (term.turn === 0) {
+        const latest = await this.hc.terminalGet(term.address).catch(() => null);
+        if (!latest || latest.state !== 'live' || latest.turn !== term.turn ||
+            latest.created_ms !== term.created_ms || latest.foreground?.pid !== term.foreground?.pid ||
+            (latest.status?.state ?? null) !== state || isTerminalForegroundShell(latest) ||
+            await startupInputBlocked(this.hc, latest, row.client)) return;
+        if (stale() || this.paused || this.ensureOperatorRow().hcAddress !== term.address) return;
+      }
     }
     const text = [`[muho_batch id=${batchId}]`, history, memory, body].filter(Boolean).join('\n');
     if (row.client === 'agy') this.pendingAgyBatch = { batchId, createdAt: first.createdAt };

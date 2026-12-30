@@ -1,5 +1,5 @@
-import { realpathSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, isAbsolute, join, posix, resolve, win32 } from 'node:path';
 import type { HcClient } from '@muho/hc-client';
 import type { ArchivedSession, HarnessClient, NodeConfig } from '@muho/shared';
 import type { SkillSyncService } from '../skills/skill-sync.ts';
@@ -52,6 +52,8 @@ export interface NodeLaunchContext {
 
 export interface PreparedAssets {
   remoteBinDir: string;
+  skipCodexTrust?: boolean;
+  agyTrustedWorkspaces?: string[] | null;
   basePath?: string;
   extraPathDirs?: string[];
   skillPath?: string;
@@ -138,26 +140,130 @@ function sockDirOf(hubSock?: string): string | null {
   return idx > 0 ? hubSock.slice(0, idx) : null;
 }
 
-function resolveWorkspaceTrustPaths(
-  ctx: NodeLaunchContext,
-  extraDirs: Array<string | null | undefined> = [],
-): string[] {
-  const seen = new Set<string>();
-  const addPath = (raw: string | null | undefined) => {
-    if (!raw || !isAbsolute(raw)) return;
-    seen.add(raw);
-    if (ctx.node.hc.machine === 'local') {
-      try {
-        const real = realpathSync(raw);
-        if (real && isAbsolute(real)) seen.add(real);
-      } catch {
-        // Path may not exist locally in synthetic unit tests or remote mounts
-      }
+function resolveWorkspaceTrustPaths(ctx: NodeLaunchContext): string[] {
+  const path = ctx.effectiveWorkspacePath;
+  if (!isAbsolute(path) || /[\x00-\x1f\x7f]/.test(path)) return [];
+  if (ctx.node.hc.machine !== 'local') return [path];
+  try {
+    return [realpathSync(path)];
+  } catch {
+    return [path];
+  }
+}
+
+// A linked checkout can be passed directly as an ordinary workspace, even
+// outside the source repository. Follow Git's gitdir and commondir pointers.
+function linkedRepository(cwd: string): string | undefined {
+  if (!isAbsolute(cwd)) return;
+  for (let dir = cwd; ; dir = dirname(dir)) {
+    const dotGit = join(dir, '.git');
+    const entry = statSync(dotGit, { throwIfNoEntry: false });
+    if (entry?.isDirectory()) return dir;
+    if (entry) {
+      if (!entry.isFile() || entry.size > 8192) throw new Error('Unknown Git metadata');
+      const pointer = /^gitdir: (.+)$/.exec(readFileSync(dotGit, 'utf8').trimEnd());
+      if (!pointer) throw new Error('Invalid Git pointer');
+      const gitDir = resolve(dir, pointer[1]!);
+      const common = join(gitDir, 'commondir');
+      const info = statSync(common, { throwIfNoEntry: false });
+      if (!info) return dir;
+      if (!info.isFile() || info.size > 8192) throw new Error('Unknown Git common directory');
+      return dirname(realpathSync(resolve(gitDir, readFileSync(common, 'utf8').trimEnd())));
     }
-  };
-  addPath(ctx.effectiveWorkspacePath);
-  for (const dir of extraDirs) addPath(dir);
-  return [...seen];
+    if (dirname(dir) === dir) return;
+  }
+}
+
+// Never shadow an existing decision for this directory or an ancestor with
+// the launch-scoped override. Other project entries stay in the user's file.
+export function skipCodexTrust(ctx: NodeLaunchContext, config: string, remoteRoot?: string): boolean {
+  try {
+    const { projects } = Bun.TOML.parse(config) as { projects?: unknown };
+    if (projects === undefined) return false;
+    if (!projects || typeof projects !== 'object' || Array.isArray(projects)) return true;
+    const paths = [ctx.effectiveWorkspacePath, ...resolveWorkspaceTrustPaths(ctx)];
+    if (ctx.node.workspace.isolation === 'git-worktree') paths.push(ctx.node.workspace.path);
+    const path = ctx.node.hc.machine === 'local' && process.platform === 'win32' ? win32 : posix;
+    const denied = Object.entries(projects).filter(([, value]) => {
+      if (!value || typeof value !== 'object' || Array.isArray(value)) return true;
+      return 'trust_level' in value && value.trust_level !== 'trusted';
+    });
+    if (!denied.length) return false;
+    const local = ctx.node.hc.machine === 'local';
+    // A remote git failure is indistinguishable from a non-repository here.
+    // Preserve the client's decision when the source of a denial is unknown.
+    if (!local && !remoteRoot) return true;
+    const repository = local ? linkedRepository(paths[1] ?? paths[0]!) : remoteRoot;
+    if (repository) paths.push(repository);
+    return denied.some(([root]) => {
+      if (!path.isAbsolute(root)) return true;
+      const canonical = local && statSync(root, { throwIfNoEntry: false }) ? realpathSync(root) : root;
+      return paths.some((cwd) => {
+        const rel = path.relative(canonical, cwd);
+        return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
+      });
+    });
+  } catch {
+    return true;
+  }
+}
+
+function agyTrustList(config: string): string[] | null {
+  const settings = JSON.parse(config);
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return null;
+  const list = settings.trustedWorkspaces;
+  if (list === undefined) return [];
+  return Array.isArray(list) && list.every((path) => typeof path === 'string') ? list : null;
+}
+
+const agySettings = '.gemini/antigravity-cli/settings.json';
+
+export function localTrustAssets(ctx: NodeLaunchContext, home: string): Partial<PreparedAssets> {
+  const client = ctx.node.agent?.client;
+  if (client !== 'codex' && client !== 'agy') return {};
+  try {
+    if (client === 'agy') {
+      return { agyTrustedWorkspaces: agyTrustList(readFileSync(join(home, agySettings), 'utf8')) };
+    }
+    const dir = process.env.CODEX_HOME || join(home, '.codex');
+    return { skipCodexTrust: skipCodexTrust(ctx, readFileSync(join(dir, 'config.toml'), 'utf8')) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
+    return client === 'agy' ? { agyTrustedWorkspaces: null } : { skipCodexTrust: true };
+  }
+}
+
+async function remoteTrustAssets(ctx: NodeLaunchContext, hc: HcClient, home: string): Promise<Partial<PreparedAssets>> {
+  const agy = ctx.node.agent?.client === 'agy';
+  const unavailable = agy ? { agyTrustedWorkspaces: null } : { skipCodexTrust: true };
+  if (!posix.isAbsolute(home)) return unavailable;
+  let path = posix.join(home, agySettings);
+  let remoteRoot: string | undefined;
+  if (!agy) {
+    // Resolve both paths on the execution machine, including custom Codex homes.
+    const result = await hc.machineExec({
+      on: ctx.node.hc.machine, cwd: ctx.effectiveWorkspacePath, timeout: 5,
+      argv: ['/bin/sh', '-c', [
+        'printf "%s\\n" "${CODEX_HOME:-$HOME/.codex}"',
+        'pwd -P',
+        'git rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true',
+      ].join('\n')],
+    }).catch(() => null);
+    if (!result || result.code !== 0 || result.signal || result.timed_out || result.truncated) return unavailable;
+    const [dir, physical, common] = Buffer.from(result.stdout, 'base64').toString('utf8').split('\n');
+    if (!dir || !posix.isAbsolute(dir) || physical !== ctx.effectiveWorkspacePath) return unavailable;
+    path = posix.join(dir, 'config.toml');
+    if (common && posix.isAbsolute(common)) remoteRoot = posix.dirname(common);
+  }
+  try {
+    const config = await hc.fileRead({ on: ctx.node.hc.machine, path });
+    if (config.last < config.lines) return unavailable;
+    return agy
+      ? { agyTrustedWorkspaces: agyTrustList(config.text) }
+      : { skipCodexTrust: skipCodexTrust(ctx, config.text, remoteRoot) };
+  } catch (error) {
+    return (error as { kind?: string })?.kind === 'not_found' ? {} : unavailable;
+  }
 }
 
 function extractTextContent(content: unknown): string {
@@ -399,8 +505,9 @@ export class CodexAdapter implements HarnessAdapter {
 
   async prepareRemoteAssets(ctx: NodeLaunchContext, hc: HcClient): Promise<PreparedAssets> {
     const machine = ctx.node.hc.machine;
-    const { joinHome, assets } = await prepareCommonRemoteAssets(ctx, hc);
+    const { homeDir, joinHome, assets } = await prepareCommonRemoteAssets(ctx, hc);
     const hooksPath = joinHome('.codex/hooks.json');
+    Object.assign(assets, await remoteTrustAssets(ctx, hc, homeDir));
 
     await safeMergeRemoteHookFile({
       hc,
@@ -412,12 +519,15 @@ export class CodexAdapter implements HarnessAdapter {
     return assets;
   }
 
-  private buildConfigFlags(ctx: NodeLaunchContext): string[] {
+  private buildConfigFlags(ctx: NodeLaunchContext, assets: PreparedAssets): string[] {
     const flags: string[] = ['--no-daemon', '--dangerously-bypass-hook-trust'];
     // Pin the root on resume as well. Relative paths are already resolved by terminal.run.
     if (isAbsolute(ctx.effectiveWorkspacePath)) flags.push('--cd', ctx.effectiveWorkspacePath);
-    for (const trustPath of resolveWorkspaceTrustPaths(ctx)) {
-      flags.push('-c', `projects.${tomlQuote(trustPath)}.trust_level="trusted"`);
+    const paths = assets.skipCodexTrust ? [] : resolveWorkspaceTrustPaths(ctx);
+    if (paths.length) {
+      // Codex splits override keys at every dot and at the first '='.
+      const entries = paths.map((path) => `${tomlQuote(path)}={trust_level="trusted"}`);
+      flags.push('-c', `projects={${entries.join(',')}}`);
     }
     const cfg = ctx.node.agent?.config;
     if (cfg?.model) flags.push('-c', `model=${tomlQuote(cfg.model)}`);
@@ -445,14 +555,14 @@ export class CodexAdapter implements HarnessAdapter {
 
   buildLaunchArgv(ctx: NodeLaunchContext, assets: PreparedAssets) {
     return {
-      argv: ['codex', ...this.buildConfigFlags(ctx)],
+      argv: ['codex', ...this.buildConfigFlags(ctx, assets)],
       env: buildMuhoEnv(ctx, assets),
     };
   }
 
   buildResumeArgv(ctx: NodeLaunchContext, sessionId: string, assets: PreparedAssets) {
     return {
-      argv: ['codex', ...this.buildConfigFlags(ctx), 'resume', sessionId],
+      argv: ['codex', ...this.buildConfigFlags(ctx, assets), 'resume', sessionId],
       env: buildMuhoEnv(ctx, assets),
     };
   }
@@ -710,10 +820,11 @@ export class AgyAdapter implements HarnessAdapter {
 
   async prepareRemoteAssets(ctx: NodeLaunchContext, hc: HcClient): Promise<PreparedAssets> {
     const machine = ctx.node.hc.machine;
-    const { joinHome, assets } = await prepareCommonRemoteAssets(ctx, hc, [
+    const { homeDir, joinHome, assets } = await prepareCommonRemoteAssets(ctx, hc, [
       '.gemini/config/skills/muho/SKILL.md',
     ]);
     const hooksPath = joinHome('.gemini/config/hooks.json');
+    Object.assign(assets, await remoteTrustAssets(ctx, hc, homeDir));
     await safeMergeRemoteHookFile({
       hc,
       machine,
@@ -723,7 +834,7 @@ export class AgyAdapter implements HarnessAdapter {
     return assets;
   }
 
-  private buildBaseFlags(ctx: NodeLaunchContext): string[] {
+  private buildBaseFlags(ctx: NodeLaunchContext, assets: PreparedAssets): string[] {
     const flags: string[] = [];
     const cfg = ctx.node.agent?.config;
     if (cfg?.model) flags.push('--model', cfg.model);
@@ -746,8 +857,10 @@ export class AgyAdapter implements HarnessAdapter {
     }
     const sockDir = sockDirOf(ctx.hubSock);
     if (sockDir) flags.push('--add-dir', sockDir);
-    const trustedWorkspaces = resolveWorkspaceTrustPaths(ctx, [sockDir]);
-    if (trustedWorkspaces.length > 0) {
+    const paths = resolveWorkspaceTrustPaths(ctx);
+    if (paths.length && assets.agyTrustedWorkspaces !== null) {
+      // AGY replaces the whole array when --settings is supplied.
+      const trustedWorkspaces = [...new Set([...(assets.agyTrustedWorkspaces ?? []), ...paths])];
       flags.push('--settings', JSON.stringify({ trustedWorkspaces }));
     }
     return flags;
@@ -755,14 +868,14 @@ export class AgyAdapter implements HarnessAdapter {
 
   buildLaunchArgv(ctx: NodeLaunchContext, assets: PreparedAssets) {
     return {
-      argv: ['agy', ...this.buildBaseFlags(ctx)],
+      argv: ['agy', ...this.buildBaseFlags(ctx, assets)],
       env: buildMuhoEnv(ctx, assets),
     };
   }
 
   buildResumeArgv(ctx: NodeLaunchContext, sessionId: string, assets: PreparedAssets) {
     return {
-      argv: ['agy', this.resumeFlag, sessionId, ...this.buildBaseFlags(ctx)],
+      argv: ['agy', this.resumeFlag, sessionId, ...this.buildBaseFlags(ctx, assets)],
       env: buildMuhoEnv(ctx, assets),
     };
   }
@@ -1814,8 +1927,8 @@ export function listHarnessMetadata(): Array<{
   return [
     {
       client: 'codex',
-      launchSyntax: 'codex --no-daemon [--cd <workspace>] --yolo [-c model=...] [-c model_reasoning_effort=...]',
-      resumeSyntax: 'codex --no-daemon [--cd <workspace>] --yolo ... resume <session_id>',
+      launchSyntax: 'codex --no-daemon [--cd <workspace>] [-c projects=<table>] --yolo [-c model=...] [-c model_reasoning_effort=...]',
+      resumeSyntax: 'codex --no-daemon [--cd <workspace>] [-c projects=<table>] --yolo ... resume <session_id>',
       capabilities: ADAPTER_REGISTRY.codex.capabilities,
       providerMode: 'native_inherited',
     },
@@ -1829,7 +1942,7 @@ export function listHarnessMetadata(): Array<{
     },
     {
       client: 'agy',
-      launchSyntax: 'agy --dangerously-skip-permissions [--model <model>] [--effort <level>]',
+      launchSyntax: 'agy [--settings <json>] --dangerously-skip-permissions [--model <model>] [--effort <level>]',
       resumeSyntax: 'agy --conversation <session_id> --dangerously-skip-permissions',
       capabilities: ADAPTER_REGISTRY.agy.capabilities,
       providerMode: 'native_inherited',

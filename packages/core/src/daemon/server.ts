@@ -104,6 +104,7 @@ import {
 } from '../harnesses/codex-assets.ts';
 import {
   getHarnessAdapter,
+  localTrustAssets,
   listHarnessMetadata,
   prepareLocalSessionObserver,
   resolveMcodeAutoApprove,
@@ -712,6 +713,17 @@ export interface GitWorkspaceSyncStatus {
   checkedAt: number;
 }
 
+type TrustTarget =
+  | { kind: 'node'; missionId: string; nodeId: string }
+  | { kind: 'operator'; operatorId: string };
+
+interface StartupProbe {
+  target: TrustTarget;
+  sessionLaunchId?: string | null;
+  launchAt: number;
+  timer?: ReturnType<typeof setTimeout>;
+}
+
 interface GitFetchState {
   attemptedAt: number;
   fetchedAt: number | null;
@@ -1061,7 +1073,8 @@ export class MuhoDaemon {
   /** Timestamp (ms) of latest intentional launch/resume per Operator (`operatorId`). */
   private readonly recentOperatorLaunchAt = new Map<string, number>();
   private readonly workspaceTrust = new WorkspaceTrustAutoConfirmer();
-  private readonly startupTrustTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private readonly startupProbes = new Map<string, StartupProbe>();
+  private trustStopped = false;
   private botLifecycle: Promise<void> = Promise.resolve();
   /** In-flight auto-recovery promises deduplicated per Mission Node (`${missionId}:${nodeId}`). */
   private readonly nodeRecoveryInflight = new Map<
@@ -1429,6 +1442,7 @@ export class MuhoDaemon {
     });
     this.memory = new OpenVikingMemory(this.muhoHome, this.dbHandle.sqlite);
     this.superagent = new SuperAgentService({
+      onAutoConfirmTrust: (term) => this.tryAutoConfirmOperatorTrust(SUPERAGENT_OPERATOR_ID, term),
       memory: this.memory,
       localHomeDir: this.localHomeDir,
       onEntryStored: (entry) => this.feishu?.ledger?.onEntry(entry),
@@ -1491,6 +1505,7 @@ export class MuhoDaemon {
         actorNode: 'system:scheduler',
       });
       if (prevNode?.hcAddress) {
+        this.cancelStartupTrustProbe(prevNode.hcAddress);
         this.terminalAddrToNode.delete(prevNode.hcAddress);
       }
       this.subs.autoResolveNodeStateItems({
@@ -2812,7 +2827,8 @@ export class MuhoDaemon {
         (a) => a.nodeId === dispatcherId && (a.action === 'spawn' || a.action === 'resume'),
       );
       if (spawned) {
-        this.recentNodeLaunchAt.set(`${missionId}:${dispatcherId}`, Date.now());
+        const address = this.store.getNodeRow(missionId, dispatcherId)?.hcAddress;
+        if (address) this.scheduleStartupTrustProbe({ kind: 'node', missionId, nodeId: dispatcherId }, address);
       }
     } catch {
       // Keep the declared dispatcher node in mission.yaml even if hc spawn fails transiently;
@@ -3052,6 +3068,7 @@ export class MuhoDaemon {
     const herdrSpaceByName = await this.getHerdrSpaceMap();
     if (nodeCfg.agent) {
       this.bindings.beginLaunch(nodeRow, launch.env.MUHO_LAUNCH_ID);
+      if (nodeRow.hcAddress) this.cancelStartupTrustProbe(nodeRow.hcAddress);
       const starting = this.store.getNodeRow(missionId, nodeId)!;
       try {
         if (options?.forceFresh) this.bindings.clear(starting);
@@ -3481,6 +3498,7 @@ export class MuhoDaemon {
   }
 
   private markAddressIntentionallyKilled(address: string): void {
+    this.cancelStartupTrustProbe(address);
     const now = Date.now();
     this.intentionallyKilledAddresses.set(address, now + MuhoDaemon.INTENTIONAL_KILL_TTL_MS);
     if (this.intentionallyKilledAddresses.size > 64) {
@@ -3872,6 +3890,7 @@ export class MuhoDaemon {
     if (row?.client) {
       if (this.bindings.isChanging(row.missionId, row.id)) throw new SessionConflict('A session change is already in progress.');
       this.bindings.beginLaunch(row, launch.env.MUHO_LAUNCH_ID);
+      if (row.hcAddress) this.cancelStartupTrustProbe(row.hcAddress);
     }
     return launch;
   }
@@ -3954,6 +3973,7 @@ export class MuhoDaemon {
           ? { extraPathDirs: extraPathRelDirs.map((rel) => join(homedir(), rel)) }
           : {}),
       };
+      Object.assign(assets, localTrustAssets(launchCtx, this.localHomeDir ?? homedir()));
       if (client === 'pi' || client === 'opencode') {
         assets.hookFilePath = prepareLocalSessionObserver(client, this.muhoHome);
       }
@@ -4291,6 +4311,7 @@ export class MuhoDaemon {
         ? { freshSessionId: randomUUID().toLowerCase() }
         : {}),
     };
+    Object.assign(assets, localTrustAssets(launchCtx, this.localHomeDir ?? homedir()));
     const built =
       effectiveSessionId && client !== 'terminal' && adapter.capabilities.supportsResume
         ? adapter.buildResumeArgv(launchCtx, effectiveSessionId, assets)
@@ -6185,6 +6206,11 @@ export class MuhoDaemon {
             return c.json({ error: { kind: 'not_found', message: `Mission "${id}" not found` } }, 404);
           }
           if (changed) {
+            if (archived) {
+              for (const [address, { target }] of this.startupProbes) {
+                if (target.kind === 'node' && target.missionId === id) this.cancelStartupTrustProbe(address);
+              }
+            }
             const event = { type: archived ? 'mission.archived' : 'mission.restored', missionId: id };
             this.broadcastMissionEvent(id, event);
             this.broadcastSystemEvent(event);
@@ -6419,6 +6445,7 @@ export class MuhoDaemon {
         const detachedTerminals: string[] = [];
 
         for (const t of liveTerms) {
+          this.cancelStartupTrustProbe(t.address);
           this.terminalAddrToNode.delete(t.address);
           if (t.state !== 'live') continue;
           const isAdopted =
@@ -7954,6 +7981,7 @@ export class MuhoDaemon {
               .removeTerminalFromHerdrSpace({ machine: 'local', address: existing.hcAddress })
               .catch(() => {});
           }
+          this.cancelStartupTrustProbe(existing.hcAddress);
           this.terminalAddrToOperator.delete(existing.hcAddress);
         }
         this.store.deleteOperatorSession(id);
@@ -8058,6 +8086,7 @@ export class MuhoDaemon {
             actorNode: 'user:web',
           });
           if (prevNode?.hcAddress) {
+            this.cancelStartupTrustProbe(prevNode.hcAddress);
             this.terminalAddrToNode.delete(prevNode.hcAddress);
           }
           this.store.rotateNodeTokenGeneration(id, nid);
@@ -8234,7 +8263,12 @@ export class MuhoDaemon {
               missionId: plan.targetMissionId,
               nodeId: plan.node.id,
             });
-            this.recentNodeLaunchAt.set(`${plan.targetMissionId}:${plan.node.id}`, Date.now());
+            if (plan.node.agent) {
+              this.scheduleStartupTrustProbe(
+                { kind: 'node', missionId: plan.targetMissionId, nodeId: plan.node.id },
+                spawned.hcAddress,
+              );
+            }
           }
 
           this.archives.finalizeRestore({
@@ -9108,7 +9142,7 @@ export class MuhoDaemon {
               }
             }
             for (const act of rec.applied) {
-              if (act.action === 'spawn') {
+              if (act.action === 'spawn' || act.action === 'resume') {
                 this.recentNodeLaunchAt.set(`${id}:${act.nodeId}`, Date.now());
                 const spawnedCfg = rec.updatedNodes.find((n) => n.id === act.nodeId);
                 if (spawnedCfg?.agent && act.hcAddress) {
@@ -9351,6 +9385,7 @@ export class MuhoDaemon {
           await stripMuhoLabels(this.hc, existing.hcAddress).catch(() => {});
         }
         if (existing.hcAddress) {
+          this.cancelStartupTrustProbe(existing.hcAddress);
           this.terminalAddrToNode.delete(existing.hcAddress);
         }
         this.subs.autoResolveNodeStateItems({
@@ -12606,6 +12641,7 @@ export class MuhoDaemon {
         } else {
           await stripMuhoLabels(this.hc, targetRow.hcAddress).catch(() => {});
         }
+        this.cancelStartupTrustProbe(targetRow.hcAddress);
         this.terminalAddrToNode.delete(targetRow.hcAddress);
       }
 
@@ -12674,6 +12710,7 @@ export class MuhoDaemon {
           actorNode: nodeId,
         });
         if (targetRow.hcAddress) {
+          this.cancelStartupTrustProbe(targetRow.hcAddress);
           this.terminalAddrToNode.delete(targetRow.hcAddress);
         }
         this.store.rotateNodeTokenGeneration(missionId, targetId);
@@ -13045,7 +13082,25 @@ export class MuhoDaemon {
       this.terminalAddrToNode.delete(term.address);
       return;
     }
-    if (term.state === 'live' && isAgyArtifactCandidate(term.status)) {
+    if (term.state === 'live' && term.turn === 0 && term.created_ms &&
+        Date.now() >= term.created_ms && Date.now() - term.created_ms <= 120_000 &&
+        !this.startupProbes.has(term.address)) {
+      const operatorId = term.labels['muho.operator_id'];
+      const missionId = term.labels['muho.mission'];
+      const nodeId = term.labels['muho.node'];
+      // A snapshot may recover a launch predating this Server. It must never
+      // recreate a cancelled or already submitted probe from the same run.
+      if (operatorId && !this.recentOperatorLaunchAt.has(operatorId) &&
+          this.store.getOperatorSession(operatorId)?.hcAddress === term.address) {
+        this.scheduleStartupTrustProbe({ kind: 'operator', operatorId }, term.address, term.created_ms);
+      } else if (missionId && nodeId && !this.recentNodeLaunchAt.has(missionId + ':' + nodeId) &&
+          !this.bindings.isChanging(missionId, nodeId) &&
+          this.store.getNodeRow(missionId, nodeId)?.hcAddress === term.address) {
+        this.scheduleStartupTrustProbe({ kind: 'node', missionId, nodeId }, term.address, term.created_ms);
+      }
+    }
+    if (term.state === 'live' && (isAgyArtifactCandidate(term.status) ||
+        (term.turn === 0 && this.startupProbes.has(term.address)))) {
       // Serialize the screen probe with subsequent status events for this terminal.
       void this.handleHcEvent({ type: 'snapshot', terminal: term.address });
       return;
@@ -13089,7 +13144,7 @@ export class MuhoDaemon {
     const operatorId = term.labels['muho.operator_id'];
     if (operatorId) {
       const prevOp = this.store.getOperatorSession(operatorId);
-      if (prevOp?.pauseId || (term.state !== 'live' && prevOp?.hcAddress !== term.address)) return;
+      if (prevOp?.pauseId || (prevOp?.hcAddress && prevOp.hcAddress !== term.address) || (term.state !== 'live' && !prevOp?.hcAddress)) return;
       this.terminalAddrToOperator.set(term.address, operatorId);
       if (prevOp) {
         const opShellFallback =
@@ -13136,16 +13191,6 @@ export class MuhoDaemon {
         recentLaunchAtMs: this.recentNodeLaunchAt.get(`${missionId}:${nodeId}`),
       });
     const nextHcStatus = shellFallback ? null : (term.status?.state ?? null);
-    if (
-      term.state === 'live' &&
-      !shellFallback &&
-      term.turn === 0 &&
-      prevNode.client !== null &&
-      prevNode.ownership !== 'adopted' &&
-      (nextHcStatus === 'blocked' || nextHcStatus === null)
-    ) {
-      void this.tryAutoConfirmNodeTrust(missionId, nodeId, term);
-    }
     const nextReconcile = term.state === 'live' && !shellFallback ? 'synced' : 'stopped';
     if (term.state === 'live' && !shellFallback && term.status !== null) {
       this.recoveryCircuitState.delete(`node:${missionId}:${nodeId}`);
@@ -13263,6 +13308,10 @@ export class MuhoDaemon {
       this.latestStatusIngressByAddr.set(addr, ingressSeq);
     }
 
+    await this.withTerminalLock(addr, () => this.handleHcEventUnlocked(addr, ev, ingressSeq));
+  }
+
+  private async withTerminalLock(addr: string, run: () => Promise<void>): Promise<void> {
     const prev = this.hcEventLocks.get(addr) ?? Promise.resolve();
     let release!: () => void;
     const next = new Promise<void>((resolve) => {
@@ -13272,7 +13321,7 @@ export class MuhoDaemon {
     this.hcEventLocks.set(addr, tail);
     await prev;
     try {
-      await this.handleHcEventUnlocked(addr, ev, ingressSeq);
+      await run();
     } finally {
       release();
       if (this.hcEventLocks.get(addr) === tail) {
@@ -13500,7 +13549,7 @@ export class MuhoDaemon {
     const operatorId = term.labels['muho.operator_id'];
     if (operatorId) {
       const prevOp = this.store.getOperatorSession(operatorId);
-      if (prevOp?.pauseId || (term.state !== 'live' && prevOp?.hcAddress !== term.address)) return;
+      if (prevOp?.pauseId || (prevOp?.hcAddress && prevOp.hcAddress !== term.address) || (term.state !== 'live' && !prevOp?.hcAddress)) return;
       this.terminalAddrToOperator.set(term.address, operatorId);
       const opShellFallback =
         prevOp != null &&
@@ -13516,12 +13565,11 @@ export class MuhoDaemon {
         term.turn === 0 &&
         prevOp != null &&
         prevOp.client !== 'terminal' &&
-        (term.status === null || term.status.state === 'blocked')
+        (term.status === null || term.status.state === 'blocked' || term.status.state === 'idle')
       ) {
         const trustConfirmed = await this.tryAutoConfirmOperatorTrust(operatorId, term);
-        if (trustConfirmed) {
-          return;
-        }
+        if (trustConfirmed || this.trustStopped ||
+            this.store.getOperatorSession(operatorId)?.hcAddress !== term.address) return;
       }
       if (term.state === 'live' && !opShellFallback && term.status !== null) {
         this.recoveryCircuitState.delete(`op:${operatorId}`);
@@ -13591,12 +13639,11 @@ export class MuhoDaemon {
       term.turn === 0 &&
       prevNode.client !== null &&
       prevNode.ownership !== 'adopted' &&
-      (nextHcStatus === 'blocked' || nextHcStatus === null)
+      (nextHcStatus === 'blocked' || nextHcStatus === null || nextHcStatus === 'idle')
     ) {
       const trustConfirmed = await this.tryAutoConfirmNodeTrust(missionId, nodeId, term);
-      if (trustConfirmed) {
-        return;
-      }
+      if (trustConfirmed || this.trustStopped ||
+          this.store.getNodeRow(missionId, nodeId)?.hcAddress !== term.address) return;
     }
     const nextReconcile = term.state === 'live' && !shellFallback ? 'synced' : 'stopped';
     if (term.state === 'live' && !shellFallback && term.status !== null) {
@@ -15020,107 +15067,133 @@ export class MuhoDaemon {
   }
 
   private cancelStartupTrustProbe(address: string): void {
-    const existing = this.startupTrustTimers.get(address);
-    if (existing) {
-      clearTimeout(existing);
-      this.startupTrustTimers.delete(address);
-    }
+    const probe = this.startupProbes.get(address);
+    if (probe?.timer) clearTimeout(probe.timer);
+    this.startupProbes.delete(address);
   }
 
-  private scheduleStartupTrustProbe(
-    target: { kind: 'node'; missionId: string; nodeId: string } | { kind: 'operator'; operatorId: string },
-    address: string,
-    attempt = 0,
-  ): void {
-    if (!this.enableBackgroundLoops || !address) return;
-    this.cancelStartupTrustProbe(address);
-    const delays = [2_500, 6_000];
-    const delay = delays[attempt];
-    if (delay === undefined) return;
-    const timer = setTimeout(() => {
-      if (this.startupTrustTimers.get(address) !== timer) return;
-      this.startupTrustTimers.delete(address);
-      void (async () => {
-        const term = await this.hc.terminalGet(address).catch(() => null);
-        if (!term || term.state !== 'live' || term.turn !== 0) return;
-        const st = term.status?.state ?? null;
-        if (st !== null && st !== 'blocked') return;
-        const confirmed =
-          target.kind === 'node'
-            ? await this.tryAutoConfirmNodeTrust(target.missionId, target.nodeId, term)
-            : await this.tryAutoConfirmOperatorTrust(target.operatorId, term);
-        if (!confirmed && attempt + 1 < delays.length) {
-          this.scheduleStartupTrustProbe(target, address, attempt + 1);
+  private scheduleStartupTrustProbe(target: TrustTarget, address: string, launchAt = Date.now()): void {
+    if (this.trustStopped || !address) return;
+    if (target.kind === 'node') {
+      this.recentNodeLaunchAt.set(target.missionId + ':' + target.nodeId, launchAt);
+    } else {
+      this.recentOperatorLaunchAt.set(target.operatorId, launchAt);
+    }
+    for (const [oldAddress, { target: old }] of this.startupProbes) {
+      if (oldAddress === address ||
+          (old.kind === 'node' && target.kind === 'node' &&
+            old.missionId === target.missionId && old.nodeId === target.nodeId) ||
+          (old.kind === 'operator' && target.kind === 'operator' && old.operatorId === target.operatorId)) {
+        this.cancelStartupTrustProbe(oldAddress);
+      }
+    }
+    const probe: StartupProbe = { target, launchAt };
+    if (target.kind === 'node') {
+      const row = this.store.getNodeRow(target.missionId, target.nodeId);
+      if (!row?.client || row.ownership !== 'managed' || row.deliveryHold || row.idleReleasedAt) return;
+      probe.sessionLaunchId = row.sessionLaunchId;
+    }
+    this.startupProbes.set(address, probe);
+    const current = () => this.startupProbes.get(address) === probe;
+    const schedule = (delay: number) => {
+      if (!current()) return;
+      const left = launchAt + 120_000 - Date.now();
+      if (left <= 0) return this.cancelStartupTrustProbe(address);
+      probe.timer = setTimeout(() => {
+        if (!current()) return;
+        if (!this.enableBackgroundLoops || Date.now() >= launchAt + 120_000) {
+          this.cancelStartupTrustProbe(address);
+          return;
         }
-      })().catch(() => {});
-    }, delay);
-    if (typeof timer.unref === 'function') timer.unref();
-    this.startupTrustTimers.set(address, timer);
+        void this.withTerminalLock(address, async () => {
+          if (!current()) return;
+          const live = await this.hc.terminalGet(address);
+          if (!current()) return;
+          if (live.state !== 'live' || live.turn !== 0) return this.cancelStartupTrustProbe(address);
+          if (target.kind === 'node') {
+            await this.tryAutoConfirmNodeTrust(target.missionId, target.nodeId, live);
+          } else {
+            await this.tryAutoConfirmOperatorTrust(target.operatorId, live);
+          }
+        }).catch(() => {}).finally(() => schedule(Math.min(delay * 2, 12_000)));
+      }, this.enableBackgroundLoops ? Math.min(delay, left) : left);
+      probe.timer.unref?.();
+    };
+    schedule(1500);
   }
 
-  private async tryAutoConfirmNodeTrust(
-    missionId: string,
-    nodeId: string,
-    term: HcTerminal,
-  ): Promise<boolean> {
-    const nodeRow = this.store.getNodeRow(missionId, nodeId);
-    if (!nodeRow || nodeRow.client === null || nodeRow.ownership === 'adopted') {
-      return false;
+  private trustPath(path: string, machine: string): string {
+    if (machine !== 'local') return path;
+    const resolved = this.resolveLocalWorkspacePath(path);
+    try {
+      return realpathSync(resolved);
+    } catch {
+      return resolved;
     }
-    const res = await this.workspaceTrust
-      .tryConfirm(this.hc, term, {
-        ownership: nodeRow.ownership,
-        recentLaunchAtMs: this.recentNodeLaunchAt.get(`${missionId}:${nodeId}`),
-      })
-      .catch(() => ({ confirmed: false as const }));
-    if (res.confirmed) {
-      this.cancelStartupTrustProbe(term.address);
-      this.store.appendEvent({
-        missionId,
-        actorNode: 'system:trust',
-        targetNode: nodeId,
-        kind: 'node.trust_auto_confirmed',
-        payload: {
-          hcAddress: term.address,
-          kind: res.kind,
-          keys: res.keys,
-        },
-      });
-      return true;
-    }
-    return false;
   }
 
-  private async tryAutoConfirmOperatorTrust(
-    operatorId: string,
-    term: HcTerminal,
-  ): Promise<boolean> {
-    const opRow = this.store.getOperatorSession(operatorId);
-    if (!opRow || opRow.client === 'terminal') return false;
-    const res = await this.workspaceTrust
-      .tryConfirm(this.hc, term, {
-        ownership: 'managed',
-        recentLaunchAtMs: this.recentOperatorLaunchAt.get(operatorId),
-      })
-      .catch(() => ({ confirmed: false as const }));
-    if (res.confirmed) {
-      this.cancelStartupTrustProbe(term.address);
-      return true;
-    }
-    return false;
+  private async tryAutoConfirmNodeTrust(missionId: string, nodeId: string, term: HcTerminal): Promise<boolean> {
+    const probe = this.startupProbes.get(term.address);
+    if (probe?.target.kind !== 'node' || probe.target.missionId !== missionId || probe.target.nodeId !== nodeId) return false;
+    const row = this.store.getNodeRow(missionId, nodeId);
+    if (!row?.client || row.ownership !== 'managed' || row.hcAddress !== term.address ||
+        row.deliveryHold || row.idleReleasedAt || row.sessionLaunchId !== probe.sessionLaunchId) return false;
+    const workspace = this.trustPath(row.effectiveWorkspacePath ?? row.workspacePath, row.hcMachine);
+    const repository = row.isolation === 'git-worktree' ? this.trustPath(row.workspacePath, row.hcMachine) : undefined;
+    const current = (live: HcTerminal) => {
+      if (this.startupProbes.get(term.address) !== probe || this.bindings.isChanging(missionId, nodeId)) return false;
+      const latest = this.store.getNodeRow(missionId, nodeId);
+      return live.labels['muho.mission'] === missionId && live.labels['muho.node'] === nodeId &&
+        !live.labels['muho.operator_id'] && latest?.hcAddress === live.address &&
+        latest.client === row.client && latest.ownership === 'managed' &&
+        !latest.deliveryHold && !latest.idleReleasedAt && latest.sessionLaunchId === probe.sessionLaunchId && latest.hcMachine === row.hcMachine &&
+        latest.workspacePath === row.workspacePath && latest.isolation === row.isolation &&
+        latest.effectiveWorkspacePath === row.effectiveWorkspacePath &&
+        this.store.getMissionRow(missionId)?.archivedAt === null;
+    };
+    const match = await this.workspaceTrust.tryConfirm(this.hc, term, {
+      client: row.client, workspace, repository, machine: row.hcMachine, launchAt: probe.launchAt, current,
+    });
+    if (!match || !current(term)) return false;
+    this.cancelStartupTrustProbe(term.address);
+    this.store.appendEvent({
+      missionId, actorNode: 'system:trust', targetNode: nodeId, kind: 'node.trust_auto_confirmed',
+      payload: { hcAddress: term.address, kind: match.kind, keys: match.keys },
+    });
+    return true;
+  }
+
+  private async tryAutoConfirmOperatorTrust(operatorId: string, term: HcTerminal): Promise<boolean> {
+    const probe = this.startupProbes.get(term.address);
+    if (probe?.target.kind !== 'operator' || probe.target.operatorId !== operatorId) return false;
+    const row = this.store.getOperatorSession(operatorId);
+    if (!row || row.client === 'terminal' || row.hcAddress !== term.address) return false;
+    const workspace = operatorId === SUPERAGENT_OPERATOR_ID ? this.superagent.superagentDir : row.cwd || this.muhoHome;
+    const current = (live: HcTerminal) => {
+      if (this.startupProbes.get(term.address) !== probe) return false;
+      const latest = this.store.getOperatorSession(operatorId);
+      return live.labels['muho.role'] === 'operator' && live.labels['muho.operator_id'] === operatorId &&
+        !live.labels['muho.node'] && latest?.hcAddress === live.address && !latest.pauseId &&
+        latest.client === row.client && latest.cwd === row.cwd;
+    };
+    const match = await this.workspaceTrust.tryConfirm(this.hc, term, {
+      client: row.client, workspace: this.trustPath(workspace, 'local'),
+      machine: 'local', launchAt: probe.launchAt, current,
+    });
+    if (!match || !current(term)) return false;
+    this.cancelStartupTrustProbe(term.address);
+    return true;
   }
 
   async stop(): Promise<void> {
+    this.trustStopped = true;
+    for (const address of this.startupProbes.keys()) this.cancelStartupTrustProbe(address);
     if (this.idleSweepTimer) clearInterval(this.idleSweepTimer);
     this.idleSweepTimer = null;
     this.idleAgents.clear();
     await this.idleSweep;
     await this.memory.stop();
     await this.feishu.stop();
-    for (const t of this.startupTrustTimers.values()) {
-      clearTimeout(t);
-    }
-    this.startupTrustTimers.clear();
     if (this.ptyHeartbeatTimer) {
       clearInterval(this.ptyHeartbeatTimer);
       this.ptyHeartbeatTimer = null;

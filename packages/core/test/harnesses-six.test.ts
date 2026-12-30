@@ -227,7 +227,7 @@ describe('Eight-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi, om
       '--add-dir',
       '/tmp/muho-m-six',
       '--settings',
-      JSON.stringify({ trustedWorkspaces: ['/work/repo', '/tmp/muho-m-six'] }),
+      JSON.stringify({ trustedWorkspaces: ['/work/repo'] }),
     ]);
     const agyResume = new AgyAdapter().buildResumeArgv(agyCtx, 'conv-123', assets);
     expect(agyResume.argv.slice(0, 3)).toEqual(['agy', '--conversation', 'conv-123']);
@@ -525,6 +525,32 @@ describe('Eight-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi, om
       path: '/home/dev/.claude/settings.json',
     });
     expect(JSON.parse(claudeSettings.text).hooks.PreToolUse[0].matcher).toBe('Bash');
+  });
+
+  test('remote Codex preserves a source repository denial when Git is absent or the worktree is external', async () => {
+    const hc = new MockHcClient({ machines: [{ name: 'gpu1', state: 'connected' }] });
+    const ctx = makeLaunchCtx('codex', { effectiveWorkspacePath: '/outside.wt' });
+    const adapter = new CodexAdapter();
+    const config = { on: 'gpu1', path: '/custom/config.toml' };
+    await hc.fileWrite({ ...config, data: '[projects."/work/repo"]\ntrust_level="untrusted"' });
+    for (const common of ['', '/work/repo/.git', '/another/.git']) {
+      hc.machineExec = async ({ argv }) => {
+        const script = argv?.[2] ?? '';
+        let output = '';
+        if (script.includes('git rev-parse')) output = '/custom\n/outside.wt\n' + common;
+        else if (script.includes('$HOME')) output = '/home/dev\n/usr/bin';
+        return {
+          code: 0, signal: null, stdout: Buffer.from(output).toString('base64'),
+          stderr: '', truncated: false, timed_out: false, ms: 1,
+        };
+      };
+      const assets = await adapter.prepareRemoteAssets(ctx, hc);
+      for (const { argv } of [
+        adapter.buildLaunchArgv(ctx, assets), adapter.buildResumeArgv(ctx, 'id', assets),
+      ]) {
+        expect(argv.some((arg) => arg.startsWith('projects='))).toBe(common === '/another/.git');
+      }
+    }
   });
 
   test('normalizeSessionTurns parses native JSONL formats for all 6 harnesses', () => {
