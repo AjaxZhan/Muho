@@ -485,6 +485,26 @@ describe('OPT-2 (backend): session refresh & mirror sync coalescing with change-
     expect(tail40.turns[39]?.text).toBe('r1-msg-119');
     expect(tail200.turns[0]?.text).toBe('r1-msg-0');
 
+    // A stale lookup must lose even when the ID is unchanged or the path cycles back.
+    for (const paths of [[rollout2], [rollout2, rollout1, rollout2]]) {
+      gate.release = null;
+      daemon.mirror.unbindSession(missionId, 'codex-1');
+      daemon.store.patchNodeRuntime(missionId, 'codex-1', { rolloutPath: null });
+      const started = new Promise<void>((resolve) => { gate.started = resolve; });
+      const refresh = internal.refreshAndSyncNodeSession(missionId, 'codex-1');
+      await started;
+      for (const remotePath of paths) {
+        daemon.mirror.bindSession({
+          missionId, nodeId: 'codex-1', machine: 'local', sessionId: 'sess-1', remotePath,
+        });
+      }
+      releaseGate();
+      await refresh;
+      expect(daemon.store.getNodeRow(missionId, 'codex-1')?.rolloutPath).toBe(rollout2);
+      expect(daemon.mirror.readSessionTurns(missionId, 'codex-1', 2).turns.map((t) => t.text))
+        .toEqual(['r2-hello', 'r2-world']);
+    }
+
     // 3. State changes while a refresh is in flight -> multiple subsequent callers share ONE trailing rerun
     discoverCalls = 0;
     fileReadCalls = 0;
