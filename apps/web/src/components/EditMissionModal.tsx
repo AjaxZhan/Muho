@@ -23,7 +23,7 @@ import {
   normalizeMissionTemplate,
 } from '../types/muho';
 import { daemonApi, type DaemonMachineInfo } from '../api/daemonClient';
-import { normalizePaper, paperConfig, PaperBindingFields } from './overleaf/PaperBindingFields';
+import { normalizePaper, paperConfig, PaperBindingFields, usePaperVerification } from './overleaf/PaperBindingFields';
 import { ModelEffortFields } from './ModelEffortPicker';
 
 export interface EditMissionPayload {
@@ -63,6 +63,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
   );
   const [status, setStatus] = useState<'active' | 'paused'>(mission.status ?? 'active');
   const [paper, setPaper] = useState(() => mission.template === 'research' ? paperConfig(mission.overleaf) : null);
+  const verification = usePaperVerification(mission.overleaf);
   const [saveError, setSaveError] = useState('');
   const [background, setBackground] = useState(mission.background);
   const [knowledge, setKnowledge] = useState<KnowledgeLink[]>(mission.knowledge ?? []);
@@ -121,12 +122,14 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
     setSaveError('');
     setSaving(true);
     try {
-      const next = template === 'research' && paper ? normalizePaper(paper, mission.id) : null;
+      const canBind = template === 'research' && status === 'active';
+      const next = canBind && paper ? normalizePaper(paper, mission.id) : null;
       const changed = JSON.stringify(next) !== JSON.stringify(paperConfig(mission.overleaf));
+      if (next) await verification.beforeSubmit(next);
       await onSave({
         name: name.trim(),
         template,
-        ...(template === 'research' && status === 'active' && (changed || (next && mission.overleaf?.state !== 'ready'))
+        ...(canBind && (changed || (next && mission.overleaf?.state !== 'ready'))
           ? { overleaf: next } : {}),
         status,
         background,
@@ -226,7 +229,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="flex flex-col max-h-[75vh]">
-          <div className="flex-1 overflow-y-auto p-5 space-y-4">
+          <div className="flex-1 overflow-y-auto p-5 space-y-4" inert={saving}>
             {tab === 'basic' ? (
               <>
                 <fieldset className="muho-template-compact">
@@ -274,7 +277,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                   })}
                 </fieldset>
                 {template === 'research' ? (
-                  <PaperBindingFields id={mission.id} binding={mission.overleaf} config={paper} change={setPaper}
+                  <PaperBindingFields id={mission.id} binding={mission.overleaf} config={paper} change={setPaper} verify={verification.verify}
                     live={liveMode} machines={machines} disabled={saving || status==='paused'}/>
                 ) : mission.overleaf?.state === 'ready' && (
                   <p className="paper-paused">{tr('切回通用将暂停同步，保留草稿和历史')}</p>

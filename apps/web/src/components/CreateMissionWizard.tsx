@@ -14,7 +14,7 @@ import {
 } from 'lucide-react';
 import { KnowledgeLink, Mission, MissionTemplate, type OverleafConfig } from '../types/muho';
 import { type DaemonMachineInfo } from '../api/daemonClient';
-import { normalizePaper, PaperBindingFields } from './overleaf/PaperBindingFields';
+import { normalizePaper, PaperBindingFields, usePaperVerification } from './overleaf/PaperBindingFields';
 import { isValidMissionId, suggestMissionId } from '../utils/missionId';
 import { nowTimeStr } from '../utils/missionYaml';
 
@@ -39,6 +39,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
   machines,
 }) => {
   const [paper, setPaper] = useState<OverleafConfig | null>(null);
+  const verification = usePaperVerification();
   const [template, setTemplate] = useState<MissionTemplate>('general');
   const [missionName, setMissionName] = useState('');
   const [customId, setCustomId] = useState('');
@@ -140,6 +141,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
     setSubmitting(true);
     try {
       const config = template === 'research' && paper ? normalizePaper(paper, resolvedId) : undefined;
+      if (config) await verification.beforeSubmit(config);
       await onCreate(newMission, config);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -232,7 +234,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="muho-launch-form" noValidate>
-          <div className="muho-launch-body">
+          <div className="muho-launch-body" inert={submitting}>
             <fieldset className="muho-launch-templates">
               <legend>{tr('Mission 模板')}</legend>
               {templates.map((item) => {
@@ -284,7 +286,7 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
             </label>
 
             {template === 'research' && (
-              <PaperBindingFields id={effectiveId} config={paper} change={setPaper}
+              <PaperBindingFields id={effectiveId} config={paper} change={setPaper} verify={verification.verify}
                 live={liveMode} machines={machines} disabled={submitting}/>
             )}
             <button

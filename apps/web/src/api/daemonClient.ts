@@ -2440,7 +2440,7 @@ export const daemonApi = {
     };
   },
 
-  async verifyPaper(projectUrl: string, machine: string, login: boolean, signal: AbortSignal, directory:string) {
+  async verifyPaper(projectUrl: string, machine: string, login: boolean, signal: AbortSignal, directory?: string) {
     return daemonFetch<{ name: string; different?:string[] }>(`/api/ui/overleaf/${login ? 'login' : 'verify'}`, {
       method: 'POST', signal, body: JSON.stringify({ projectUrl, machine, directory }),
     });

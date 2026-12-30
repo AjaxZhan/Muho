@@ -19,10 +19,11 @@ export function normalizePaper(config: OverleafConfig, id: string): OverleafConf
   } catch {
     throw new Error(tr('请填写 Overleaf 项目链接'));
   }
+  const cloud = parsed.hostname === 'overleaf.com' || parsed.hostname.endsWith('.overleaf.com');
   if (parsed.username || parsed.password || parsed.search || parsed.hash ||
-      !/^\/project\/[0-9a-f]{24}\/?$/i.test(parsed.pathname) ||
+      !/^\/project\/[0-9a-fA-F]{24}\/?$/.test(parsed.pathname) ||
       (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && ['127.0.0.1','localhost','[::1]'].includes(parsed.hostname))) ||
-      (parsed.hostname.endsWith('.overleaf.com') && parsed.origin !== 'https://www.overleaf.com')) {
+      (cloud && parsed.origin !== 'https://www.overleaf.com')) {
     throw new Error(tr('请使用项目编辑页地址'));
   }
   return {
@@ -33,17 +34,49 @@ export function normalizePaper(config: OverleafConfig, id: string): OverleafConf
   };
 }
 
+// Only the execution machine knows which self-hosted instance is configured.
+// Reuse an explicit project check in this form. Binding still validates access on the server.
+export function usePaperVerification(binding?: OverleafBinding | null) {
+  const checked = useRef<OverleafConfig | null>(binding?.state === 'ready' ? binding : null);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => pending.current?.abort(), []);
+
+  async function verify(config: OverleafConfig, login: boolean, signal: AbortSignal, directory?: string) {
+    checked.current = null;
+    const result = await daemonApi.verifyPaper(config.projectUrl, config.machine, login, signal, directory);
+    signal.throwIfAborted();
+    if (!result?.name) throw new Error(tr('项目验证失败'));
+    checked.current = config;
+    return result;
+  }
+
+  async function beforeSubmit(config: OverleafConfig) {
+    if (new URL(config.projectUrl).origin === 'https://www.overleaf.com') return;
+    if (checked.current?.projectUrl === config.projectUrl && checked.current.machine === config.machine) return;
+    const controller = new AbortController();
+    pending.current = controller;
+    try {
+      await verify(config, false, controller.signal);
+    } finally {
+      pending.current = null;
+    }
+  }
+
+  return { verify, beforeSubmit };
+}
+
 interface Props {
   id: string;
   binding?: OverleafBinding | null;
   machines?: DaemonMachineInfo[];
   config: OverleafConfig | null;
   change: (config: OverleafConfig | null) => void;
+  verify: ReturnType<typeof usePaperVerification>['verify'];
   disabled: boolean;
   live: boolean;
 }
 
-export function PaperBindingFields({ id, binding, machines = [], config, change, disabled, live }: Props) {
+export function PaperBindingFields({ id, binding, machines = [], config, change, verify, disabled, live }: Props) {
   const [advanced, setAdvanced] = useState(false);
   const [status, setStatus] = useState('');
   const [error, setError] = useState('');
@@ -72,8 +105,8 @@ export function PaperBindingFields({ id, binding, machines = [], config, change,
     setStatus('');
     setError('');
     try {
-      const { projectUrl, directory } = normalizePaper(config, id);
-      const result = await daemonApi.verifyPaper(projectUrl, target, login, controller.signal, directory);
+      const project = normalizePaper(config, id);
+      const result = await verify(project, login, controller.signal, project.directory);
       const count=result.different?.length ?? 0;
       if (!controller.signal.aborted) setStatus(count ? result.name+' · '+tr('保留 {0} 份本地修改',count) : result.name);
     } catch (err) {
