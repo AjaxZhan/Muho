@@ -358,17 +358,6 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
 
     lastEmittedRef.current = value;
 
-    const saveKeymap = keymap.of([
-      {
-        key: 'Mod-s',
-        preventDefault: true,
-        run: () => {
-          onSaveRef.current?.();
-          return true;
-        },
-      },
-    ]);
-
     const updateListener = EditorView.updateListener.of((update) => {
       if (update.docChanged) {
         const nextDoc = update.state.doc.toString();
@@ -409,7 +398,6 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         comps.wrap.of(softWrap ? EditorView.lineWrapping : []),
         comps.editable.of(buildEditableExtensions(editable)),
         comps.indent.of(indentUnit.of(detectedIndent)),
-        saveKeymap,
         keymap.of([
           indentWithTab,
           ...defaultKeymap,
@@ -418,6 +406,19 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         ]),
         updateListener,
         EditorView.domEventHandlers({
+          keydown: (event) => {
+            if (!onSaveRef.current || event.isComposing) return false;
+            const mod = event.metaKey || event.ctrlKey;
+            if (mod && !event.altKey && !event.shiftKey && event.key.toLowerCase() === 's') {
+              event.preventDefault();
+              event.stopPropagation();
+              if (!event.repeat) {
+                onSaveRef.current();
+              }
+              return true;
+            }
+            return false;
+          },
           compositionstart: () => {
             onComposingChangeRef.current?.(true);
             return false;

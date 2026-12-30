@@ -20,23 +20,32 @@ import {
   clampPdfZoom,
   clampSplitRatio,
   cleanLatexTitle,
+  clearPaperDraftBuffers,
   cssToPdfPoint,
   detectRootTexDoc,
+  formatShortRevision,
+  getPaperDraftBuffers,
   loadPaperWorkspaceState,
   normalizeRelPath,
+  paperDraftScopeKey,
   parseLatexIncludes,
   parseLatexOutline,
   pdfPointToCss,
+  reconcilePaperBufferWithDisk,
   shouldHideBuildArtifact,
+  shouldSkipWorkspaceShortcut,
+  syncPaperDraftBuffers,
 } from './latexUtils';
 import { PaperSidebar } from './PaperSidebar';
 import PaperWorkspace from './PaperWorkspace';
 import { PdfPreviewPane } from './PdfPreviewPane';
+import type { PaperCompileResult, PaperDraftBuffer } from './types';
 
 const originalFetch = globalThis.fetch;
 
 afterEach(() => {
   globalThis.fetch = originalFetch;
+  clearPaperDraftBuffers();
   setLanguage('zh-CN');
 });
 
@@ -410,5 +419,247 @@ describe('Overleaf compile / PDF / SyncTeX API client', () => {
     ]);
     expect(fwd).toEqual({ page: 2, x: 108.5, y: 240.25, file: 'main.tex', line: 34 });
     expect(inv).toEqual({ page: 2, x: 108.5, y: 240.25, file: 'main.tex', line: 34 });
+  });
+});
+
+describe('PaperWorkspace regression fixes (drafts, data-dirty, shortcuts, PDF retention)', () => {
+  function makeBuffer(overrides: Partial<PaperDraftBuffer> = {}): PaperDraftBuffer {
+    return {
+      path: 'main.tex',
+      content: 'original',
+      baseContent: 'original',
+      baseMtimeMs: 1000,
+      etag: '"e1"',
+      size: 8,
+      language: 'latex',
+      externalConflict: null,
+      ...overrides,
+    };
+  }
+
+  test('out-of-mount draft store preserves dirty drafts by mission/node/generation without persistent storage', () => {
+    const dirtyBuf = makeBuffer({ content: 'DRAFT-secret-paper-text' });
+    const cleanBuf = makeBuffer({ path: 'other.tex', content: 'clean', baseContent: 'clean' });
+
+    syncPaperDraftBuffers('m1', 'ol-maintainer', 'gen-1', {
+      'main.tex': dirtyBuf,
+      'other.tex': cleanBuf,
+    });
+
+    // Clean buffers are not kept; dirty buffers are restored with baseline intact
+    const restored = getPaperDraftBuffers('m1', 'ol-maintainer', 'gen-1');
+    expect(Object.keys(restored)).toEqual(['main.tex']);
+    expect(restored['main.tex']?.content).toBe('DRAFT-secret-paper-text');
+    expect(restored['main.tex']?.baseContent).toBe('original');
+    expect(restored['main.tex']?.baseMtimeMs).toBe(1000);
+
+    // Mutating returned clone must not corrupt stored state
+    if (restored['main.tex']) {
+      restored['main.tex'].content = 'mutated';
+    }
+    expect(getPaperDraftBuffers('m1', 'ol-maintainer', 'gen-1')['main.tex']?.content).toBe(
+      'DRAFT-secret-paper-text',
+    );
+
+    // Isolated by generation, node, and mission
+    expect(getPaperDraftBuffers('m1', 'ol-maintainer', 'gen-2')).toEqual({});
+    expect(getPaperDraftBuffers('m1', 'other-node', 'gen-1')).toEqual({});
+    expect(getPaperDraftBuffers('m2', 'ol-maintainer', 'gen-1')).toEqual({});
+    expect(paperDraftScopeKey('m:1', 'n:1', 'g:1')).not.toBe(
+      paperDraftScopeKey('m', '1:n:1', 'g:1'),
+    );
+
+    // Saving (making buffer clean) removes it from the in-memory store
+    syncPaperDraftBuffers('m1', 'ol-maintainer', 'gen-1', {
+      'main.tex': makeBuffer({
+        content: 'DRAFT-secret-paper-text',
+        baseContent: 'DRAFT-secret-paper-text',
+      }),
+    });
+    expect(getPaperDraftBuffers('m1', 'ol-maintainer', 'gen-1')).toEqual({});
+  });
+
+  test('sets data-dirty="true" on [data-testid=muho-paper-workspace] iff unsaved drafts exist for active scope', () => {
+    const cleanHtml = renderToStaticMarkup(
+      <PaperWorkspace
+        missionId="m-dirty"
+        nodeId="ol-maintainer"
+        generation="gen-1"
+        visible={true}
+        rootDoc="main.tex"
+      >
+        <div>term</div>
+      </PaperWorkspace>,
+    );
+    expect(cleanHtml).toContain('data-testid="muho-paper-workspace"');
+    expect(cleanHtml).not.toContain('data-dirty="true"');
+
+    syncPaperDraftBuffers('m-dirty', 'ol-maintainer', 'gen-1', {
+      'sections/intro.tex': makeBuffer({
+        path: 'sections/intro.tex',
+        content: 'unsaved edit',
+        baseContent: 'disk copy',
+      }),
+    });
+
+    const dirtyHtml = renderToStaticMarkup(
+      <PaperWorkspace
+        missionId="m-dirty"
+        nodeId="ol-maintainer"
+        generation="gen-1"
+        visible={true}
+        rootDoc="main.tex"
+      >
+        <div>term</div>
+      </PaperWorkspace>,
+    );
+    expect(dirtyHtml).toContain('data-dirty="true"');
+
+    // Different generation must not report dirty
+    const otherGenHtml = renderToStaticMarkup(
+      <PaperWorkspace
+        missionId="m-dirty"
+        nodeId="ol-maintainer"
+        generation="gen-2"
+        visible={true}
+        rootDoc="main.tex"
+      >
+        <div>term</div>
+      </PaperWorkspace>,
+    );
+    expect(otherGenHtml).not.toContain('data-dirty="true"');
+  });
+
+  test('reconcilePaperBufferWithDisk updates clean files and protects dirty drafts on external changes', () => {
+    const clean = makeBuffer({ content: 'v1', baseContent: 'v1', baseMtimeMs: 100 });
+    const cleanUpdated = reconcilePaperBufferWithDisk(clean, {
+      content: 'restored-v2',
+      mtimeMs: 200,
+      etag: '"e2"',
+      size: 11,
+    });
+    expect(cleanUpdated.changed).toBe(true);
+    expect(cleanUpdated.next.content).toBe('restored-v2');
+    expect(cleanUpdated.next.baseContent).toBe('restored-v2');
+    expect(cleanUpdated.next.externalConflict).toBeNull();
+
+    const dirty = makeBuffer({ content: 'user-draft', baseContent: 'v1', baseMtimeMs: 100 });
+    const dirtyConflict = reconcilePaperBufferWithDisk(dirty, {
+      content: 'restored-v2',
+      mtimeMs: 200,
+      etag: '"e2"',
+      size: 11,
+    });
+    expect(dirtyConflict.changed).toBe(true);
+    expect(dirtyConflict.next.content).toBe('user-draft');
+    expect(dirtyConflict.next.baseContent).toBe('v1');
+    expect(dirtyConflict.next.externalConflict?.diskContent).toBe('restored-v2');
+
+    // If disk already matches user draft content, converge cleanly without losing text
+    const converged = reconcilePaperBufferWithDisk(dirty, {
+      content: 'user-draft',
+      mtimeMs: 250,
+      etag: '"e3"',
+      size: 10,
+    });
+    expect(converged.next.content).toBe('user-draft');
+    expect(converged.next.baseContent).toBe('user-draft');
+    expect(converged.next.externalConflict).toBeNull();
+  });
+
+  test('shouldSkipWorkspaceShortcut blocks handled, composing, portal, dialog, and terminal events', () => {
+    const base = {
+      defaultPrevented: false,
+      isComposing: false,
+      insideRoot: true,
+      insideTerminal: false,
+      insideDialog: false,
+    };
+    expect(shouldSkipWorkspaceShortcut(base)).toBe(false);
+    expect(shouldSkipWorkspaceShortcut({ ...base, defaultPrevented: true })).toBe(true);
+    expect(shouldSkipWorkspaceShortcut({ ...base, isComposing: true })).toBe(true);
+    expect(shouldSkipWorkspaceShortcut({ ...base, insideRoot: false })).toBe(true);
+    expect(shouldSkipWorkspaceShortcut({ ...base, insideDialog: true })).toBe(true);
+    expect(shouldSkipWorkspaceShortcut({ ...base, insideTerminal: true })).toBe(true);
+  });
+
+  test('PdfPreviewPane surfaces retained revision and load failure banner together', () => {
+    const buildA: PaperCompileResult = {
+      revision: 'rev-11111111',
+      source: 'local',
+      rootDoc: 'main.tex',
+      diagnostics: [],
+      success: true,
+    };
+    const bytesA = new Uint8Array([0x25, 0x50, 0x44, 0x46]).buffer;
+
+    setLanguage('zh-CN');
+    const zhHtml = renderToStaticMarkup(
+      <PdfPreviewPane
+        active={true}
+        pdfBytes={bytesA}
+        pdfBuild={buildA}
+        failedPdfRevision="rev-22222222"
+        pdfLoading={false}
+        pdfError="HTTP 500"
+        compiling={false}
+        compileFailed={false}
+        isOutdated={false}
+        localCompilerMissing={false}
+        compileSource="cloud"
+        zoom={1}
+        fitMode="width"
+        currentPage={1}
+        scrollTop={0}
+        highlight={null}
+        downloadFilename="main.pdf"
+        onZoomChange={() => {}}
+        onPageChange={() => {}}
+        onScrollTopChange={() => {}}
+        onTriggerCompile={() => {}}
+        onRetryLoadPdf={() => {}}
+        onReverseSync={() => {}}
+      />,
+    );
+    expect(zhHtml).toContain('data-pdf-revision="rev-11111111"');
+    expect(zhHtml).toContain('data-pdf-source="local"');
+    expect(zhHtml).toContain('data-testid="muho-paper-pdf-error-banner"');
+    expect(zhHtml).toContain('PDF 加载失败');
+    expect(zhHtml).toContain('rev-22222222');
+    expect(zhHtml).toContain('HTTP 500');
+    expect(zhHtml).toContain('保留旧版 rev-11111111');
+
+    setLanguage('en');
+    const enHtml = renderToStaticMarkup(
+      <PdfPreviewPane
+        active={true}
+        pdfBytes={bytesA}
+        pdfBuild={{ ...buildA, source: 'cloud' }}
+        failedPdfRevision="rev-22222222"
+        pdfLoading={false}
+        pdfError="HTTP 500"
+        compiling={false}
+        compileFailed={false}
+        isOutdated={false}
+        localCompilerMissing={false}
+        compileSource="local"
+        zoom={1}
+        fitMode="width"
+        currentPage={1}
+        scrollTop={0}
+        highlight={null}
+        downloadFilename="main.pdf"
+        onZoomChange={() => {}}
+        onPageChange={() => {}}
+        onScrollTopChange={() => {}}
+        onTriggerCompile={() => {}}
+        onRetryLoadPdf={() => {}}
+        onReverseSync={() => {}}
+      />,
+    );
+    expect(enHtml).toContain('data-pdf-source="cloud"');
+    expect(enHtml).toContain('Showing rev-11111111');
+    expect(formatShortRevision('rev-11111111')).toBe('rev-11111111');
+    expect(formatShortRevision('abcdef1234567890')).toBe('abcdef123456…');
   });
 });

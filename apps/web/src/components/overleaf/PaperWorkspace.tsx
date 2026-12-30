@@ -43,11 +43,16 @@ import {
   clampSplitRatio,
   detectRootTexDoc,
   dirnameRelPath,
+  getPaperDraftBuffers,
   loadPaperWorkspaceState,
   normalizeRelPath,
+  paperDraftScopeKey,
   parseLatexIncludes,
   parseLatexOutline,
+  reconcilePaperBufferWithDisk,
   savePaperWorkspaceState,
+  shouldSkipWorkspaceShortcut,
+  syncPaperDraftBuffers,
 } from './latexUtils';
 import { PaperSidebar } from './PaperSidebar';
 import { PdfPreviewPane } from './PdfPreviewPane';
@@ -56,6 +61,8 @@ import type {
   PaperCompileSource,
   PaperDiagnostic,
   PaperDraftBuffer,
+  PaperFileLoadFailure,
+  PaperPdfAsset,
   PaperPdfHighlight,
   PaperSidebarTab,
   PaperViewMode,
@@ -69,6 +76,16 @@ interface NonTextFileNotice {
   status: 'binary' | 'too_large' | 'image';
   size: number;
   imageUrl?: string;
+}
+
+interface InFlightSaveEntry {
+  promise: Promise<boolean>;
+  savingContent: string;
+  force: boolean;
+  needsFollowUp: boolean;
+  followUpForce: boolean;
+  followUpPromise: Promise<boolean> | null;
+  resolveFollowUp: ((ok: boolean) => void) | null;
 }
 
 const MODE_ORDER: readonly PaperViewMode[] = [
@@ -140,17 +157,33 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
 
   // File tree state
   const [dirEntries, setDirEntries] = useState<Record<string, MissionFileEntry[]>>({});
+  const dirEntriesRef = useRef<Record<string, MissionFileEntry[]>>(dirEntries);
+  dirEntriesRef.current = dirEntries;
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(() => new Set());
   const [loadingDirs, setLoadingDirs] = useState<Set<string>>(() => new Set());
   const [filesError, setFilesError] = useState<string | null>(null);
 
-  // Multi-file draft buffers & active file loading state
-  const [drafts, setDrafts] = useState<Record<string, PaperDraftBuffer>>({});
+  const scopeKey = useMemo(
+    () => paperDraftScopeKey(missionId, nodeId, generation),
+    [missionId, nodeId, generation],
+  );
+  const scopeKeyRef = useRef<string>(scopeKey);
+  scopeKeyRef.current = scopeKey;
+  const scopeIdentityRef = useRef({ missionId, nodeId, generation });
+  scopeIdentityRef.current = { missionId, nodeId, generation };
+
+  // Multi-file draft buffers hydrated from out-of-mount in-memory store
+  const [drafts, setDrafts] = useState<Record<string, PaperDraftBuffer>>(() =>
+    getPaperDraftBuffers(missionId, nodeId, generation),
+  );
   const draftsRef = useRef<Record<string, PaperDraftBuffer>>(drafts);
   draftsRef.current = drafts;
 
+  const activeFileRef = useRef<string | null>(activeFile);
+  activeFileRef.current = activeFile;
+
   const [fileLoadingPath, setFileLoadingPath] = useState<string | null>(null);
-  const [fileLoadError, setFileLoadError] = useState<string | null>(null);
+  const [fileLoadFailure, setFileLoadFailure] = useState<PaperFileLoadFailure | null>(null);
   const [nonTextFile, setNonTextFile] = useState<NonTextFileNotice | null>(null);
 
   // Editor interaction state
@@ -172,64 +205,152 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
   const [draggingSplit, setDraggingSplit] = useState<boolean>(false);
 
   // Compile, PDF & SyncTeX state
+  // `latestCompileBuild` is the newest successful compile metadata;
+  // `pendingPdfAsset` holds downloaded PDF bytes awaiting PDF.js decode;
+  // `displayedPdf` is atomically switched ONLY after PDF.js decode succeeds.
   const [hasActivatedPdf, setHasActivatedPdf] = useState<boolean>(false);
-  const [lastSuccessfulBuild, setLastSuccessfulBuild] = useState<PaperCompileResult | null>(null);
+  const [latestCompileBuild, setLatestCompileBuild] = useState<PaperCompileResult | null>(null);
+  const latestCompileBuildRef = useRef<PaperCompileResult | null>(latestCompileBuild);
+  latestCompileBuildRef.current = latestCompileBuild;
+  const [pendingPdfAsset, setPendingPdfAsset] = useState<PaperPdfAsset | null>(null);
+  const [displayedPdf, setDisplayedPdf] = useState<PaperPdfAsset | null>(null);
+  const displayedPdfRef = useRef<PaperPdfAsset | null>(displayedPdf);
+  displayedPdfRef.current = displayedPdf;
   const [latestDiagnostics, setLatestDiagnostics] = useState<PaperDiagnostic[]>([]);
   const [latestLog, setLatestLog] = useState<string | undefined>(undefined);
   const [compileError, setCompileError] = useState<string | null>(null);
   const [compileFailed, setCompileFailed] = useState<boolean>(false);
   const [compiling, setCompiling] = useState<boolean>(false);
+  const [compileRestoring, setCompileRestoring] = useState<boolean>(false);
   const [localCompilerMissing, setLocalCompilerMissing] = useState<boolean>(false);
   const [pdfOutdated, setPdfOutdated] = useState<boolean>(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState<boolean>(false);
 
-  const [pdfBytes, setPdfBytes] = useState<ArrayBuffer | null>(null);
-  const [pdfRevisionLoaded, setPdfRevisionLoaded] = useState<string | null>(null);
   const [pdfLoading, setPdfLoading] = useState<boolean>(false);
-  const [pdfError, setPdfError] = useState<string | null>(null);
+  const [pdfErrorState, setPdfErrorState] = useState<{
+    revision: string;
+    message: string;
+  } | null>(null);
   const [pdfHighlight, setPdfHighlight] = useState<PaperPdfHighlight | null>(null);
   const [syncToast, setSyncToast] = useState<string | null>(null);
 
   const editorMenuRef = useRef<HTMLDivElement>(null);
   const sourceMenuRef = useRef<HTMLDivElement>(null);
   const prevVisibleRef = useRef<boolean>(visible);
+  const visibleRef = useRef<boolean>(visible);
+  visibleRef.current = visible;
+  const prevScopeRef = useRef<{ missionId: string; nodeId: string; generation: string }>({
+    missionId,
+    nodeId,
+    generation,
+  });
   const loadedCompileGenRef = useRef<string | null>(null);
+  const compileRestoreAbortRef = useRef<AbortController | null>(null);
   const compileAbortRef = useRef<AbortController | null>(null);
   const pdfAbortRef = useRef<AbortController | null>(null);
+  const compileSeqRef = useRef<number>(0);
+  const pdfFetchSeqRef = useRef<number>(0);
+  const loadingPdfRevisionRef = useRef<string | null>(null);
+  const editEpochRef = useRef<number>(0);
+  const fileReadSeqRef = useRef<Map<string, number>>(new Map());
+  const fileMutationSeqRef = useRef<Map<string, number>>(new Map());
+  const inFlightSavesRef = useRef<Map<string, InFlightSaveEntry>>(new Map());
+  const pendingPaperChangedRef = useRef<boolean>(false);
+  const mountRevalidatedKeyRef = useRef<string | null>(null);
   const savedBadgeTimerRef = useRef<number | null>(null);
   const syncToastTimerRef = useRef<number | null>(null);
 
-  // Sync persisted state whenever missionId / nodeId changes
+  const updateDrafts = useCallback(
+    (
+      updater:
+        | Record<string, PaperDraftBuffer>
+        | ((prev: Record<string, PaperDraftBuffer>) => Record<string, PaperDraftBuffer>),
+    ) => {
+      setDrafts((prev) => {
+        const next = typeof updater === 'function' ? updater(prev) : updater;
+        if (next !== prev) {
+          draftsRef.current = next;
+          const { missionId: m, nodeId: n, generation: g } = scopeIdentityRef.current;
+          syncPaperDraftBuffers(m, n, g, next);
+        }
+        return next;
+      });
+    },
+    [],
+  );
+
+  // Hydrate drafts & reset transient state ONLY when (missionId, nodeId, generation) actually changes
   useEffect(() => {
-    const next = loadPaperWorkspaceState(missionId, nodeId, propRootDoc);
-    setMode(next.mode);
-    setSplitRatio(next.splitRatio);
-    setSidebarOpen(next.sidebarOpen);
-    setSidebarTab(next.sidebarTab);
-    setActiveFile(next.activeFile);
-    setSelectedRootDoc(propRootDoc ? normalizeRelPath(propRootDoc) : next.rootDoc ?? null);
-    setCompileSource(next.compileSource);
-    setSoftWrap(next.softWrap);
-    setShowBuildArtifacts(next.showBuildArtifacts);
-    setPdfZoom(next.pdfZoom);
-    setPdfFitMode(next.pdfFitMode);
-    setPdfPage(next.pdfPage);
-    setPdfScrollTop(next.pdfScrollTop);
-    setDirEntries({});
-    setExpandedDirs(new Set());
-    setDrafts({});
-    setNonTextFile(null);
-    setFileLoadError(null);
-    setLastSuccessfulBuild(null);
+    const prev = prevScopeRef.current;
+    const nodeChanged = prev.missionId !== missionId || prev.nodeId !== nodeId;
+    const genChanged = prev.generation !== generation;
+    if (!nodeChanged && !genChanged) return;
+
+    // Persist outgoing scope's drafts before switching
+    syncPaperDraftBuffers(prev.missionId, prev.nodeId, prev.generation, draftsRef.current);
+    prevScopeRef.current = { missionId, nodeId, generation };
+
+    compileRestoreAbortRef.current?.abort();
+    compileAbortRef.current?.abort();
+    pdfAbortRef.current?.abort();
+    compileSeqRef.current += 1;
+    pdfFetchSeqRef.current += 1;
+    loadingPdfRevisionRef.current = null;
+    fileReadSeqRef.current.clear();
+    fileMutationSeqRef.current.clear();
+    inFlightSavesRef.current.clear();
+    pendingPaperChangedRef.current = false;
+    mountRevalidatedKeyRef.current = null;
+
+    const restoredDrafts = getPaperDraftBuffers(missionId, nodeId, generation);
+    draftsRef.current = restoredDrafts;
+    setDrafts(restoredDrafts);
+
+    setLatestCompileBuild(null);
+    setPendingPdfAsset(null);
+    setDisplayedPdf(null);
     setLatestDiagnostics([]);
     setLatestLog(undefined);
     setCompileError(null);
     setCompileFailed(false);
-    setPdfBytes(null);
-    setPdfRevisionLoaded(null);
-    setPdfError(null);
+    setCompiling(false);
+    setCompileRestoring(false);
+    setLocalCompilerMissing(false);
+    setPdfOutdated(false);
+    setPdfLoading(false);
+    setPdfErrorState(null);
+    setFileLoadingPath(null);
+    setFileLoadFailure(null);
+    setNonTextFile(null);
+    setSaveState('idle');
+    setSaveErrorMsg(null);
+    setShowConflictDiff(false);
     loadedCompileGenRef.current = null;
-  }, [missionId, nodeId, propRootDoc]);
+
+    if (nodeChanged) {
+      const next = loadPaperWorkspaceState(missionId, nodeId, propRootDoc);
+      setMode(next.mode);
+      setSplitRatio(next.splitRatio);
+      setSidebarOpen(next.sidebarOpen);
+      setSidebarTab(next.sidebarTab);
+      setActiveFile(next.activeFile);
+      setSelectedRootDoc(propRootDoc ? normalizeRelPath(propRootDoc) : next.rootDoc ?? null);
+      setCompileSource(next.compileSource);
+      setSoftWrap(next.softWrap);
+      setShowBuildArtifacts(next.showBuildArtifacts);
+      setPdfZoom(next.pdfZoom);
+      setPdfFitMode(next.pdfFitMode);
+      setPdfPage(next.pdfPage);
+      setPdfScrollTop(next.pdfScrollTop);
+      setDirEntries({});
+      setExpandedDirs(new Set());
+      setFilesError(null);
+      setNonTextFile(null);
+      setFileLoadFailure(null);
+    }
+    // Intentionally exclude propRootDoc so async rootDoc arrival never wipes drafts or compile cache.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [missionId, nodeId, generation]);
 
   // Update rootDoc if propRootDoc changes externally and user hasn't picked a custom one
   useEffect(() => {
@@ -238,25 +359,6 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
       setSelectedRootDoc((prev) => prev ?? clean);
     }
   }, [propRootDoc]);
-
-  // Invalidate compile/PDF cache if binding generation changes (rebind / machine switch)
-  useEffect(() => {
-    if (loadedCompileGenRef.current && loadedCompileGenRef.current !== generation) {
-      compileAbortRef.current?.abort();
-      pdfAbortRef.current?.abort();
-      setLastSuccessfulBuild(null);
-      setLatestDiagnostics([]);
-      setLatestLog(undefined);
-      setCompileError(null);
-      setCompileFailed(false);
-      setLocalCompilerMissing(false);
-      setPdfOutdated(false);
-      setPdfBytes(null);
-      setPdfRevisionLoaded(null);
-      setPdfError(null);
-      loadedCompileGenRef.current = null;
-    }
-  }, [generation]);
 
   // Persist workspace preferences
   useEffect(() => {
@@ -316,9 +418,12 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
     return () => obs.disconnect();
   }, []);
 
-  // Cleanup blob image URLs and timers on unmount
+  // Cleanup requests, timers, and flush in-memory drafts on unmount
   useEffect(() => {
     return () => {
+      const { missionId: m, nodeId: n, generation: g } = scopeIdentityRef.current;
+      syncPaperDraftBuffers(m, n, g, draftsRef.current);
+      compileRestoreAbortRef.current?.abort();
       compileAbortRef.current?.abort();
       pdfAbortRef.current?.abort();
       if (savedBadgeTimerRef.current !== null) window.clearTimeout(savedBadgeTimerRef.current);
@@ -354,6 +459,10 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
   const showPdf = mode === 'split' || mode === 'terminal-pdf' || mode === 'pdf';
   const isSplitMode = mode === 'split' || mode === 'terminal-pdf';
   const showSidebarControl = showSource || mode === 'pdf';
+  const showSourceRef = useRef<boolean>(showSource);
+  showSourceRef.current = showSource;
+  const showPdfRef = useRef<boolean>(showPdf);
+  showPdfRef.current = showPdf;
 
   // Activate PDF pane lazily only when actually visible
   useEffect(() => {
@@ -416,6 +525,64 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
     [missionId, propRootDoc, scope, selectedRootDoc],
   );
 
+  // Silently revalidate an already-loaded buffer against disk without clobbering unsaved edits
+  // or letting pre-save responses overwrite newer saves.
+  const revalidateLoadedFile = useCallback(
+    async (
+      filePath: string,
+      options?: { bustEtag?: boolean; markPdfOutdatedOnChange?: boolean },
+    ) => {
+      const cleanPath = normalizeRelPath(filePath);
+      const existing = draftsRef.current[cleanPath];
+      if (!existing) return;
+
+      const startedScope = scopeKeyRef.current;
+      const startedMutationSeq = fileMutationSeqRef.current.get(cleanPath) ?? 0;
+      try {
+        const res = await daemonApi.readMissionFileWithEtag(
+          missionId,
+          scope,
+          cleanPath,
+          options?.bustEtag ? undefined : { ifNoneMatch: existing.etag },
+        );
+        if (scopeKeyRef.current !== startedScope) return;
+        if ((fileMutationSeqRef.current.get(cleanPath) ?? 0) !== startedMutationSeq) return;
+        if (res.notModified || res.data.status !== 'ok') return;
+
+        const disk = {
+          content: res.data.content ?? '',
+          mtimeMs: res.data.mtimeMs,
+          etag: res.etag,
+          size: res.data.size,
+        };
+        let didChange = false;
+        updateDrafts((prev) => {
+          const cur = prev[cleanPath];
+          if (!cur) return prev;
+          const reconciled = reconcilePaperBufferWithDisk(cur, disk);
+          didChange = reconciled.changed;
+          if (reconciled.next === cur) return prev;
+          return {
+            ...prev,
+            [cleanPath]: reconciled.next,
+          };
+        });
+        if (didChange) {
+          editEpochRef.current += 1;
+        }
+        if (
+          (didChange || options?.markPdfOutdatedOnChange) &&
+          (latestCompileBuildRef.current || displayedPdfRef.current)
+        ) {
+          setPdfOutdated(true);
+        }
+      } catch {
+        // Silent background revalidation error ignored
+      }
+    },
+    [missionId, scope, updateDrafts],
+  );
+
   // Open a file from workspace (preserving existing unsaved drafts!)
   const openFile = useCallback(
     async (
@@ -441,14 +608,14 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
           return next;
         });
         for (const a of ancestors) {
-          if (!dirEntries[a]) {
+          if (!dirEntriesRef.current[a]) {
             void loadDirectory(a);
           }
         }
       }
 
       setActiveFile(cleanPath);
-      setFileLoadError(null);
+      setFileLoadFailure(null);
       setSaveErrorMsg(null);
       setShowConflictDiff(false);
 
@@ -462,308 +629,529 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
       const existing = draftsRef.current[cleanPath];
       if (existing && !options?.forceReloadFromDisk) {
         setNonTextFile(null);
-        // Silently revalidate in background without clobbering unsaved draft
-        void (async () => {
-          try {
-            const res = await daemonApi.readMissionFileWithEtag(missionId, scope, cleanPath, {
-              ifNoneMatch: existing.etag,
-            });
-            if (res.notModified || res.data.status !== 'ok') return;
-            const diskContent = res.data.content ?? '';
-            const curBefore = draftsRef.current[cleanPath];
-            const shouldMarkOutdated = Boolean(
-              curBefore &&
-                curBefore.content === curBefore.baseContent &&
-                (diskContent !== curBefore.baseContent ||
-                  res.data.mtimeMs !== curBefore.baseMtimeMs),
-            );
-            setDrafts((prev) => {
-              const cur = prev[cleanPath];
-              if (!cur) return prev;
-              const isDirty = cur.content !== cur.baseContent;
-              if (!isDirty) {
-                if (diskContent === cur.baseContent && res.data.mtimeMs === cur.baseMtimeMs) {
-                  return prev;
-                }
-                return {
-                  ...prev,
-                  [cleanPath]: {
-                    ...cur,
-                    content: diskContent,
-                    baseContent: diskContent,
-                    baseMtimeMs: res.data.mtimeMs,
-                    etag: res.etag,
-                    size: res.data.size,
-                    externalConflict: null,
-                  },
-                };
-              }
-              // Dirty buffer + disk changed externally -> preserve draft & show conflict banner
-              if (diskContent !== cur.baseContent) {
-                return {
-                  ...prev,
-                  [cleanPath]: {
-                    ...cur,
-                    externalConflict: {
-                      diskMtimeMs: res.data.mtimeMs,
-                      diskSize: res.data.size,
-                      diskContent,
-                    },
-                  },
-                };
-              }
-              return prev;
-            });
-            if (shouldMarkOutdated) {
-              setPdfOutdated((prev) => (lastSuccessfulBuild ? true : prev));
-            }
-          } catch {
-            // Silent background revalidation error ignored
-          }
-        })();
+        void revalidateLoadedFile(cleanPath);
         return;
       }
 
+      const startedScope = scopeKeyRef.current;
+      const reqSeq = (fileReadSeqRef.current.get(cleanPath) ?? 0) + 1;
+      fileReadSeqRef.current.set(cleanPath, reqSeq);
       setFileLoadingPath(cleanPath);
       setNonTextFile(null);
       try {
         const res = await daemonApi.readMissionFileWithEtag(missionId, scope, cleanPath);
+        if (
+          scopeKeyRef.current !== startedScope ||
+          fileReadSeqRef.current.get(cleanPath) !== reqSeq
+        ) {
+          return;
+        }
         if (res.notModified) return;
         const data = res.data;
         if (data.status === 'image') {
           const blob = await daemonApi.fetchMissionFileImageBlob(missionId, scope, cleanPath);
+          if (
+            scopeKeyRef.current !== startedScope ||
+            fileReadSeqRef.current.get(cleanPath) !== reqSeq
+          ) {
+            return;
+          }
           const imageUrl = blob ? URL.createObjectURL(blob) : undefined;
-          setNonTextFile({ path: cleanPath, status: 'image', size: data.size, imageUrl });
+          if (activeFileRef.current === cleanPath) {
+            setNonTextFile({ path: cleanPath, status: 'image', size: data.size, imageUrl });
+          } else if (imageUrl) {
+            URL.revokeObjectURL(imageUrl);
+          }
           return;
         }
         if (data.status === 'binary' || data.status === 'too_large') {
-          setNonTextFile({ path: cleanPath, status: data.status, size: data.size });
+          if (activeFileRef.current === cleanPath) {
+            setNonTextFile({ path: cleanPath, status: data.status, size: data.size });
+          }
           return;
         }
         const text = data.content ?? '';
-        setDrafts((prev) => ({
-          ...prev,
-          [cleanPath]: {
-            path: cleanPath,
-            content: text,
-            baseContent: text,
-            baseMtimeMs: data.mtimeMs,
-            etag: res.etag,
-            size: data.size,
-            language: data.language,
-            externalConflict: null,
-          },
-        }));
+        if (options?.forceReloadFromDisk) {
+          fileMutationSeqRef.current.set(
+            cleanPath,
+            (fileMutationSeqRef.current.get(cleanPath) ?? 0) + 1,
+          );
+        }
+        updateDrafts((prev) => {
+          const cur = prev[cleanPath];
+          // Never clobber an unsaved dirty draft when a non-forced read resolves late
+          if (!options?.forceReloadFromDisk && cur && cur.content !== cur.baseContent) {
+            const reconciled = reconcilePaperBufferWithDisk(cur, {
+              content: text,
+              mtimeMs: data.mtimeMs,
+              etag: res.etag,
+              size: data.size,
+            });
+            return reconciled.next === cur
+              ? prev
+              : {
+                  ...prev,
+                  [cleanPath]: reconciled.next,
+                };
+          }
+          return {
+            ...prev,
+            [cleanPath]: {
+              path: cleanPath,
+              content: text,
+              baseContent: text,
+              baseMtimeMs: data.mtimeMs,
+              etag: res.etag,
+              size: data.size,
+              language: data.language,
+              externalConflict: null,
+            },
+          };
+        });
       } catch (err) {
-        setFileLoadError(err instanceof Error ? err.message : String(err));
+        if (
+          scopeKeyRef.current !== startedScope ||
+          fileReadSeqRef.current.get(cleanPath) !== reqSeq
+        ) {
+          return;
+        }
+        setFileLoadFailure({
+          path: cleanPath,
+          message: err instanceof Error ? err.message : String(err),
+        });
       } finally {
-        setFileLoadingPath((cur) => (cur === cleanPath ? null : cur));
+        if (fileReadSeqRef.current.get(cleanPath) === reqSeq) {
+          setFileLoadingPath((cur) => (cur === cleanPath ? null : cur));
+        }
       }
     },
-    [dirEntries, lastSuccessfulBuild, loadDirectory, missionId, scope],
+    [loadDirectory, missionId, revalidateLoadedFile, scope, updateDrafts],
   );
 
   // Load root directory when workspace becomes visible in source/split/pdf mode
   useEffect(() => {
     if (!visible) return;
     if (!showSource && !showPdf) return;
-    if (!dirEntries['']) {
+    if (!dirEntries[''] && !filesError && !loadingDirs.has('')) {
       void loadDirectory('');
     }
-  }, [visible, showSource, showPdf, dirEntries, loadDirectory]);
+  }, [visible, showSource, showPdf, dirEntries, filesError, loadingDirs, loadDirectory]);
 
-  // Load activeFile once known and editor is shown
+  const hasActiveBuffer = Boolean(activeFile && drafts[activeFile]);
+
+  // Load activeFile once known and editor is shown (never loops on a failed path)
   useEffect(() => {
     if (!visible || !showSource || !activeFile) return;
-    if (!draftsRef.current[activeFile] && fileLoadingPath !== activeFile && !nonTextFile) {
+    if (
+      !hasActiveBuffer &&
+      fileLoadingPath !== activeFile &&
+      nonTextFile?.path !== activeFile &&
+      fileLoadFailure?.path !== activeFile
+    ) {
       void openFile(activeFile);
     }
-  }, [visible, showSource, activeFile, fileLoadingPath, nonTextFile, openFile]);
+  }, [
+    visible,
+    showSource,
+    activeFile,
+    hasActiveBuffer,
+    scopeKey,
+    fileLoadingPath,
+    nonTextFile,
+    fileLoadFailure,
+    openFile,
+  ]);
 
-  // Revalidate active file gently when returning from hidden tab/node (idle/hibernation/node switch)
+  // If a draft was restored from out-of-mount storage on mount/scope-switch, silently check baseline
+  useEffect(() => {
+    if (!visible || !showSource || !activeFile) return;
+    if (!draftsRef.current[activeFile]) return;
+    const key = `${scopeKey}:${activeFile}`;
+    if (mountRevalidatedKeyRef.current === key) return;
+    mountRevalidatedKeyRef.current = key;
+    void revalidateLoadedFile(activeFile);
+  }, [visible, showSource, activeFile, scopeKey, revalidateLoadedFile]);
+
+  // Revalidate gently when returning from hidden tab/node (idle/hibernation/node switch)
   useEffect(() => {
     const becameVisible = visible && !prevVisibleRef.current;
     prevVisibleRef.current = visible;
     if (!becameVisible) return;
-    if (showSource && activeFile && draftsRef.current[activeFile]) {
-      void openFile(activeFile);
+    if (pendingPaperChangedRef.current) {
+      pendingPaperChangedRef.current = false;
+      for (const path of Object.keys(draftsRef.current)) {
+        void revalidateLoadedFile(path, { bustEtag: true, markPdfOutdatedOnChange: true });
+      }
+    } else if (showSource && activeFile && draftsRef.current[activeFile]) {
+      void revalidateLoadedFile(activeFile);
     }
     if (showSource || showPdf) {
       void loadDirectory('');
     }
-  }, [visible, showSource, showPdf, activeFile, openFile, loadDirectory]);
+  }, [visible, showSource, showPdf, activeFile, revalidateLoadedFile, loadDirectory]);
 
   // Also revalidate active file on window focus (catches external Agent edits cleanly)
   useEffect(() => {
     if (!visible || !showSource || !activeFile || typeof window === 'undefined') return;
     const onFocus = () => {
       if (draftsRef.current[activeFile]) {
-        void openFile(activeFile);
+        void revalidateLoadedFile(activeFile);
       }
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [visible, showSource, activeFile, openFile]);
+  }, [visible, showSource, activeFile, revalidateLoadedFile]);
 
-  // Restore last successful compile on first visible enter for this generation
+  // Listen to `muho:paper-changed` (e.g. history restore) scoped by missionId + nodeId
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPaperChanged = (event: Event) => {
+      const detail = (event as CustomEvent<{ missionId?: unknown; nodeId?: unknown }>).detail;
+      if (!detail || detail.missionId !== missionId || detail.nodeId !== nodeId) {
+        return;
+      }
+      editEpochRef.current += 1;
+      if (latestCompileBuildRef.current || displayedPdfRef.current) {
+        setPdfOutdated(true);
+      }
+      if (!visibleRef.current) {
+        pendingPaperChangedRef.current = true;
+        return;
+      }
+      pendingPaperChangedRef.current = false;
+      for (const path of Object.keys(draftsRef.current)) {
+        void revalidateLoadedFile(path, { bustEtag: true, markPdfOutdatedOnChange: true });
+      }
+      if (dirEntriesRef.current[''] || showSourceRef.current || showPdfRef.current) {
+        void loadDirectory('');
+      }
+    };
+    window.addEventListener('muho:paper-changed', onPaperChanged);
+    return () => window.removeEventListener('muho:paper-changed', onPaperChanged);
+  }, [missionId, nodeId, revalidateLoadedFile, loadDirectory]);
+
+  // Restore last compile on first visible enter for this generation.
+  // Only marks `loadedCompileGenRef` AFTER completion so cancellation on hide retries cleanly.
   useEffect(() => {
     if (!visible) return;
     if (!showSource && !showPdf) return;
     if (loadedCompileGenRef.current === generation) return;
-    loadedCompileGenRef.current = generation;
 
+    compileRestoreAbortRef.current?.abort();
     const ctrl = new AbortController();
+    compileRestoreAbortRef.current = ctrl;
+    const startedScope = scopeKeyRef.current;
+    const restoreSeq = compileSeqRef.current;
+    setCompileRestoring(true);
+
     void (async () => {
       try {
         const result = await getLastCompile(missionId, generation, ctrl.signal);
-        if (ctrl.signal.aborted || !result) return;
+        if (
+          ctrl.signal.aborted ||
+          scopeKeyRef.current !== startedScope ||
+          compileSeqRef.current !== restoreSeq
+        ) {
+          return;
+        }
+        loadedCompileGenRef.current = generation;
+        if (!result) return;
         setLatestDiagnostics(result.diagnostics);
         setLatestLog(result.log);
         if (result.rootDoc) {
           setSelectedRootDoc((prev) => prev ?? result.rootDoc);
         }
         if (result.success && result.revision) {
-          setLastSuccessfulBuild(result);
+          setLatestCompileBuild(result);
           setCompileFailed(false);
         } else {
           setCompileFailed(true);
         }
       } catch {
-        // Non-fatal on initial restore; user can click Compile explicitly
+        // Non-fatal on initial restore; leave loadedCompileGenRef unset so re-entering visible retries
+      } finally {
+        if (compileRestoreAbortRef.current === ctrl) {
+          compileRestoreAbortRef.current = null;
+          setCompileRestoring(false);
+        }
       }
     })();
 
-    return () => ctrl.abort();
+    return () => {
+      ctrl.abort();
+      if (compileRestoreAbortRef.current === ctrl) {
+        compileRestoreAbortRef.current = null;
+        setCompileRestoring(false);
+      }
+    };
   }, [visible, showSource, showPdf, missionId, generation]);
 
-  // Fetch PDF binary lazily ONLY when PDF pane is visible and we have a revision
-  const loadPdfForRevision = useCallback(
-    async (revision: string) => {
-      if (!revision) return;
+  // Fetch PDF binary lazily ONLY when PDF pane is visible and target revision is not yet displayed
+  const loadPdfForBuild = useCallback(
+    async (build: PaperCompileResult) => {
+      if (!build.revision) return;
       pdfAbortRef.current?.abort();
       const ctrl = new AbortController();
       pdfAbortRef.current = ctrl;
+      const startedScope = scopeKeyRef.current;
+      const fetchSeq = ++pdfFetchSeqRef.current;
+      loadingPdfRevisionRef.current = build.revision;
       setPdfLoading(true);
-      setPdfError(null);
+      setPdfErrorState(null);
       try {
         const bytes = await fetchCompiledPdf(
           missionId,
-          { revision, generation },
+          { revision: build.revision, generation },
           ctrl.signal,
         );
-        if (ctrl.signal.aborted) return;
-        setPdfBytes(bytes);
-        setPdfRevisionLoaded(revision);
+        if (
+          ctrl.signal.aborted ||
+          scopeKeyRef.current !== startedScope ||
+          pdfFetchSeqRef.current !== fetchSeq
+        ) {
+          return;
+        }
+        setPendingPdfAsset({ build, bytes });
       } catch (err) {
-        if (ctrl.signal.aborted) return;
-        setPdfError(err instanceof Error ? err.message : String(err));
+        if (
+          ctrl.signal.aborted ||
+          scopeKeyRef.current !== startedScope ||
+          pdfFetchSeqRef.current !== fetchSeq
+        ) {
+          return;
+        }
+        setPendingPdfAsset(null);
+        setPdfErrorState({
+          revision: build.revision,
+          message: err instanceof Error ? err.message : String(err),
+        });
       } finally {
-        if (!ctrl.signal.aborted) setPdfLoading(false);
+        if (pdfAbortRef.current === ctrl) {
+          pdfAbortRef.current = null;
+          loadingPdfRevisionRef.current = null;
+          setPdfLoading(false);
+        }
       }
     },
     [generation, missionId],
   );
 
   useEffect(() => {
-    if (!visible || !showPdf) return;
-    const rev = lastSuccessfulBuild?.revision;
-    if (!rev || rev === pdfRevisionLoaded) return;
-    void loadPdfForRevision(rev);
-  }, [visible, showPdf, lastSuccessfulBuild?.revision, pdfRevisionLoaded, loadPdfForRevision]);
+    if (!visible || !showPdf) {
+      if (pdfAbortRef.current) {
+        pdfAbortRef.current.abort();
+        pdfAbortRef.current = null;
+        loadingPdfRevisionRef.current = null;
+        setPdfLoading(false);
+      }
+      return;
+    }
+    const target = latestCompileBuild;
+    if (!target?.revision) return;
+    if (displayedPdf?.build.revision === target.revision) return;
+    if (pendingPdfAsset?.build.revision === target.revision) return;
+    if (loadingPdfRevisionRef.current === target.revision) return;
+    if (pdfErrorState?.revision === target.revision) return;
+    void loadPdfForBuild(target);
+  }, [
+    visible,
+    showPdf,
+    latestCompileBuild,
+    displayedPdf?.build.revision,
+    pendingPdfAsset?.build.revision,
+    pdfErrorState?.revision,
+    loadPdfForBuild,
+  ]);
+
+  const handlePdfDecoded = useCallback((asset: PaperPdfAsset) => {
+    setDisplayedPdf(asset);
+    setPendingPdfAsset((cur) => (cur?.bytes === asset.bytes ? null : cur));
+    setPdfErrorState((cur) => (cur?.revision === asset.build.revision ? null : cur));
+  }, []);
+
+  const handlePdfDecodeError = useCallback((revision: string, message: string) => {
+    setPendingPdfAsset((cur) => (cur?.build.revision === revision ? null : cur));
+    setPdfErrorState({ revision, message });
+  }, []);
 
   // Save a specific file buffer using daemonApi.writeMissionFile (with expectedMtimeMs version check)
+  // Coalesces concurrent saves per file so rapid shortcuts never issue duplicate writes.
   const saveBuffer = useCallback(
     async (targetPath: string, options?: { force?: boolean }): Promise<boolean> => {
-      const buf = draftsRef.current[targetPath];
+      const cleanPath = normalizeRelPath(targetPath);
+      if (!cleanPath) return true;
+
+      const existingInFlight = inFlightSavesRef.current.get(cleanPath);
+      if (existingInFlight) {
+        const curBuf = draftsRef.current[cleanPath];
+        const contentChanged = Boolean(curBuf && curBuf.content !== existingInFlight.savingContent);
+        const upgradingForce = Boolean(options?.force && !existingInFlight.force);
+        if (!contentChanged && !upgradingForce) {
+          return existingInFlight.promise;
+        }
+        existingInFlight.needsFollowUp = true;
+        if (options?.force) {
+          existingInFlight.followUpForce = true;
+        }
+        if (!existingInFlight.followUpPromise) {
+          existingInFlight.followUpPromise = new Promise<boolean>((resolve) => {
+            existingInFlight.resolveFollowUp = resolve;
+          });
+        }
+        return existingInFlight.followUpPromise;
+      }
+
+      const buf = draftsRef.current[cleanPath];
       if (!buf) return true;
       if (!options?.force && buf.content === buf.baseContent) {
         return true;
       }
 
+      const startedScope = scopeKeyRef.current;
+      const contentToSave = buf.content;
+      const force = Boolean(options?.force);
+      const expectedMtimeMs = !force && buf.baseMtimeMs > 0 ? buf.baseMtimeMs : undefined;
+
+      fileMutationSeqRef.current.set(
+        cleanPath,
+        (fileMutationSeqRef.current.get(cleanPath) ?? 0) + 1,
+      );
+
       setSaveState('saving');
       setSaveErrorMsg(null);
-      try {
-        const saved = await daemonApi.writeMissionFile(
-          missionId,
-          scope,
-          targetPath,
-          buf.content,
-          {
-            expectedMtimeMs:
-              !options?.force && buf.baseMtimeMs > 0 ? buf.baseMtimeMs : undefined,
-            force: options?.force,
-          },
-        );
-        setDrafts((prev) => {
-          const cur = prev[targetPath];
-          if (!cur) return prev;
-          return {
-            ...prev,
-            [targetPath]: {
+
+      const entry: InFlightSaveEntry = {
+        promise: Promise.resolve(false),
+        savingContent: contentToSave,
+        force,
+        needsFollowUp: false,
+        followUpForce: false,
+        followUpPromise: null,
+        resolveFollowUp: null,
+      };
+
+      const runPromise = (async (): Promise<boolean> => {
+        try {
+          const saved = await daemonApi.writeMissionFile(
+            missionId,
+            scope,
+            cleanPath,
+            contentToSave,
+            {
+              expectedMtimeMs,
+              force: force || undefined,
+            },
+          );
+          if (scopeKeyRef.current !== startedScope) {
+            return true;
+          }
+          fileMutationSeqRef.current.set(
+            cleanPath,
+            (fileMutationSeqRef.current.get(cleanPath) ?? 0) + 1,
+          );
+          let stillDirty = false;
+          updateDrafts((prev) => {
+            const cur = prev[cleanPath];
+            if (!cur) return prev;
+            const nextBuf: PaperDraftBuffer = {
               ...cur,
-              baseContent: buf.content,
+              // Preserve cur.content in case user continued typing while save was in flight
+              baseContent: contentToSave,
               baseMtimeMs: saved.mtimeMs,
               etag: saved.etag,
               size: saved.size,
               externalConflict: null,
-            },
-          };
-        });
-        setShowConflictDiff(false);
-        setSaveState('saved');
-        if (lastSuccessfulBuild) {
-          setPdfOutdated(true);
-        }
-        if (savedBadgeTimerRef.current !== null) {
-          window.clearTimeout(savedBadgeTimerRef.current);
-        }
-        savedBadgeTimerRef.current = window.setTimeout(() => {
-          savedBadgeTimerRef.current = null;
-          setSaveState((cur) => (cur === 'saved' ? 'idle' : cur));
-        }, 1600);
-        return true;
-      } catch (err) {
-        setSaveState('idle');
-        const kind = extractErrorKind(err);
-        const message = err instanceof Error ? err.message : String(err);
-        if (kind === 'conflict') {
-          // Fetch latest disk copy so user can inspect and decide cleanly
-          let diskContent: string | undefined;
-          let diskMtimeMs = (err as { mtimeMs?: number }).mtimeMs;
-          let diskSize = (err as { size?: number }).size;
-          try {
-            const latest = await daemonApi.readMissionFile(missionId, scope, targetPath);
-            if (latest.status === 'ok') {
-              diskContent = latest.content ?? '';
-              diskMtimeMs = latest.mtimeMs;
-              diskSize = latest.size;
-            }
-          } catch {
-            // Keep conflict banner even if disk read fails
-          }
-          setDrafts((prev) => {
-            const cur = prev[targetPath];
-            if (!cur) return prev;
+            };
+            stillDirty = nextBuf.content !== nextBuf.baseContent;
             return {
               ...prev,
-              [targetPath]: {
-                ...cur,
-                externalConflict: {
-                  diskMtimeMs,
-                  diskSize,
-                  diskContent,
-                  message,
-                },
-              },
+              [cleanPath]: nextBuf,
             };
           });
+          setShowConflictDiff(false);
+          if (latestCompileBuildRef.current || displayedPdfRef.current) {
+            setPdfOutdated(true);
+          }
+          if (!stillDirty) {
+            setSaveState('saved');
+            if (savedBadgeTimerRef.current !== null) {
+              window.clearTimeout(savedBadgeTimerRef.current);
+            }
+            savedBadgeTimerRef.current = window.setTimeout(() => {
+              savedBadgeTimerRef.current = null;
+              setSaveState((cur) => (cur === 'saved' ? 'idle' : cur));
+            }, 1600);
+          } else {
+            setSaveState('idle');
+          }
+          return true;
+        } catch (err) {
+          if (scopeKeyRef.current !== startedScope) {
+            return false;
+          }
+          setSaveState('idle');
+          const kind = extractErrorKind(err);
+          const message = err instanceof Error ? err.message : String(err);
+          if (kind === 'conflict') {
+            let diskContent: string | undefined;
+            let diskMtimeMs = (err as { mtimeMs?: number }).mtimeMs;
+            let diskSize = (err as { size?: number }).size;
+            try {
+              const latest = await daemonApi.readMissionFile(missionId, scope, cleanPath);
+              if (scopeKeyRef.current === startedScope && latest.status === 'ok') {
+                diskContent = latest.content ?? '';
+                diskMtimeMs = latest.mtimeMs;
+                diskSize = latest.size;
+              }
+            } catch {
+              // Keep conflict banner even if disk read fails
+            }
+            if (scopeKeyRef.current === startedScope) {
+              updateDrafts((prev) => {
+                const cur = prev[cleanPath];
+                if (!cur) return prev;
+                return {
+                  ...prev,
+                  [cleanPath]: {
+                    ...cur,
+                    externalConflict: {
+                      diskMtimeMs,
+                      diskSize,
+                      diskContent,
+                      message,
+                    },
+                  },
+                };
+              });
+            }
+            return false;
+          }
+          setSaveErrorMsg(message);
           return false;
+        } finally {
+          if (inFlightSavesRef.current.get(cleanPath) === entry) {
+            inFlightSavesRef.current.delete(cleanPath);
+          }
         }
-        setSaveErrorMsg(message);
-        return false;
+      })();
+
+      entry.promise = runPromise;
+      inFlightSavesRef.current.set(cleanPath, entry);
+
+      const ok = await runPromise;
+      if (entry.resolveFollowUp) {
+        if (scopeKeyRef.current !== startedScope) {
+          entry.resolveFollowUp(false);
+        } else if (ok || entry.followUpForce) {
+          const followUpOk = await saveBuffer(cleanPath, { force: entry.followUpForce });
+          entry.resolveFollowUp(followUpOk);
+        } else {
+          entry.resolveFollowUp(false);
+        }
       }
+      return ok;
     },
-    [lastSuccessfulBuild, missionId, scope],
+    [missionId, scope, updateDrafts],
   );
 
   const handleSaveActive = useCallback(
@@ -794,6 +1182,12 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
         return;
       }
 
+      const startedScope = scopeKeyRef.current;
+      const compileSeq = ++compileSeqRef.current;
+      compileRestoreAbortRef.current?.abort();
+      compileAbortRef.current?.abort();
+      loadedCompileGenRef.current = generation;
+
       // For local compile, flush dirty buffers safely (aborting on any 409 conflict!)
       if (targetSource === 'local') {
         const allBuffers = Object.values(draftsRef.current);
@@ -807,17 +1201,23 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
         for (const buf of allBuffers) {
           if (buf.content !== buf.baseContent) {
             const ok = await saveBuffer(buf.path);
-            if (!ok) {
-              setActiveFile(buf.path);
+            if (
+              !ok ||
+              scopeKeyRef.current !== startedScope ||
+              compileSeqRef.current !== compileSeq
+            ) {
+              if (!ok && scopeKeyRef.current === startedScope) {
+                setActiveFile(buf.path);
+              }
               return;
             }
           }
         }
       }
 
-      compileAbortRef.current?.abort();
       const ctrl = new AbortController();
       compileAbortRef.current = ctrl;
+      const compileStartEpoch = editEpochRef.current;
       setCompiling(true);
       setCompileError(null);
       setLocalCompilerMissing(false);
@@ -832,30 +1232,41 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
           },
           ctrl.signal,
         );
-        if (ctrl.signal.aborted) return;
+        if (
+          ctrl.signal.aborted ||
+          scopeKeyRef.current !== startedScope ||
+          compileSeqRef.current !== compileSeq
+        ) {
+          return;
+        }
 
         setLatestDiagnostics(result.diagnostics);
         setLatestLog(result.log);
 
         if (result.success && result.revision) {
-          setLastSuccessfulBuild(result);
+          const editedDuringCompile =
+            editEpochRef.current !== compileStartEpoch ||
+            Object.values(draftsRef.current).some((b) => b.content !== b.baseContent);
+          setLatestCompileBuild(result);
           setCompileFailed(false);
-          setPdfOutdated(false);
-          setPdfRevisionLoaded(null);
+          setPdfOutdated(editedDuringCompile);
+          setPdfErrorState(null);
           if (result.diagnostics.length === 0) {
             setDiagnosticsOpen(false);
           }
-          // If PDF pane is currently visible, fetch the new PDF immediately
-          if (showPdf && visible) {
-            void loadPdfForRevision(result.revision);
-          }
         } else {
-          // Keep lastSuccessfulBuild & pdfBytes intact!
+          // Keep displayedPdf & latestCompileBuild intact!
           setCompileFailed(true);
           setDiagnosticsOpen(true);
         }
       } catch (err) {
-        if (ctrl.signal.aborted) return;
+        if (
+          ctrl.signal.aborted ||
+          scopeKeyRef.current !== startedScope ||
+          compileSeqRef.current !== compileSeq
+        ) {
+          return;
+        }
         setCompileFailed(true);
         if (targetSource === 'local' && isLocalCompilerMissingError(err)) {
           setLocalCompilerMissing(true);
@@ -867,7 +1278,9 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
           setDiagnosticsOpen(true);
         }
       } finally {
-        if (!ctrl.signal.aborted) setCompiling(false);
+        if (compileSeqRef.current === compileSeq && scopeKeyRef.current === startedScope) {
+          setCompiling(false);
+        }
       }
     },
     [
@@ -875,28 +1288,30 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
       compileSource,
       dirEntries,
       generation,
-      loadPdfForRevision,
       missionId,
       propRootDoc,
       saveBuffer,
       selectedRootDoc,
-      showPdf,
       t,
-      visible,
     ],
   );
 
-  // SyncTeX forward jump (Source -> PDF)
+  // SyncTeX forward jump (Source -> PDF) — targets currently displayed revision when available
   const handleForwardSync = useCallback(
     async (lineOverride?: number) => {
-      if (!activeFile || !lastSuccessfulBuild?.revision) {
+      const targetBuild =
+        displayedPdfRef.current?.build ??
+        (pdfErrorState?.revision === latestCompileBuildRef.current?.revision
+          ? null
+          : latestCompileBuildRef.current);
+      if (!activeFile || !targetBuild?.revision) {
         flashSyncToast(t('无 SyncTeX 定位数据'));
         return;
       }
       const targetLine = lineOverride ?? cursor.line;
       try {
         const res = await synctexForward(missionId, {
-          revision: lastSuccessfulBuild.revision,
+          revision: targetBuild.revision,
           file: activeFile,
           line: targetLine,
           generation,
@@ -916,22 +1331,24 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
         flashSyncToast(msg);
       }
     },
-    [activeFile, cursor.line, flashSyncToast, generation, lastSuccessfulBuild?.revision, missionId, mode, t],
+    [activeFile, cursor.line, flashSyncToast, generation, missionId, mode, pdfErrorState?.revision, t],
   );
 
-  // SyncTeX inverse jump (PDF -> Source)
+  // SyncTeX inverse jump (PDF -> Source) — ALWAYS uses the revision of the actually displayed PDF
   const handleReverseSync = useCallback(
-    async (point: { page: number; x: number; y: number }) => {
-      if (!lastSuccessfulBuild?.revision) return;
+    async (point: { page: number; x: number; y: number; revision?: string }) => {
+      const displayedBuild = displayedPdfRef.current?.build ?? null;
+      const targetRevision = point.revision ?? displayedBuild?.revision;
+      if (!targetRevision) return;
       try {
         const res = await synctexInverse(missionId, {
-          revision: lastSuccessfulBuild.revision,
+          revision: targetRevision,
           page: point.page,
           x: point.x,
           y: point.y,
           generation,
         });
-        const targetFile = res.file || lastSuccessfulBuild.rootDoc || selectedRootDoc;
+        const targetFile = res.file || displayedBuild?.rootDoc || selectedRootDoc;
         if (!targetFile) {
           flashSyncToast(t('未找到对应的源码位置'));
           return;
@@ -945,17 +1362,7 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
         flashSyncToast(t('反查源码失败：{0}', msg));
       }
     },
-    [
-      flashSyncToast,
-      generation,
-      lastSuccessfulBuild?.revision,
-      lastSuccessfulBuild?.rootDoc,
-      missionId,
-      mode,
-      openFile,
-      selectedRootDoc,
-      t,
-    ],
+    [flashSyncToast, generation, missionId, mode, openFile, selectedRootDoc, t],
   );
 
   // Jump to diagnostic file & line
@@ -1012,7 +1419,8 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
   const handleEditorChange = useCallback(
     (nextVal: string) => {
       if (!activeFile) return;
-      setDrafts((prev) => {
+      editEpochRef.current += 1;
+      updateDrafts((prev) => {
         const cur = prev[activeFile];
         if (!cur) return prev;
         return {
@@ -1025,9 +1433,9 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
       });
       setSaveErrorMsg(null);
       if (saveState === 'saved') setSaveState('idle');
-      if (lastSuccessfulBuild) setPdfOutdated(true);
+      if (latestCompileBuildRef.current || displayedPdfRef.current) setPdfOutdated(true);
     },
-    [activeFile, lastSuccessfulBuild, saveState],
+    [activeFile, saveState, updateDrafts],
   );
 
   const handleToggleDir = useCallback(
@@ -1089,26 +1497,48 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
   );
 
   // Guard unrelated global shortcuts (App.tsx 1-4/i/m, browser Cmd+S/Cmd+F/etc.)
+  // Skips events already handled (e.g. CodeMirror Cmd+S) or originating from portals/modals.
   const handleWorkspaceKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
-      const target = e.target as HTMLElement | null;
-      // Never intercept keys typed inside the kept-alive terminal
-      if (target?.closest('.xterm')) return;
+      const targetNode = e.target instanceof globalThis.Node ? e.target : null;
+      const targetEl =
+        targetNode instanceof HTMLElement ? targetNode : targetNode?.parentElement ?? null;
+      const insideRoot = Boolean(targetNode && rootRef.current?.contains(targetNode));
+      const insideTerminal = Boolean(targetEl?.closest('.xterm'));
+      const insideDialog = Boolean(
+        targetEl?.closest('[role="dialog"], [aria-modal="true"], [role="alertdialog"]'),
+      );
+
+      if (
+        shouldSkipWorkspaceShortcut({
+          defaultPrevented: e.defaultPrevented,
+          isComposing: Boolean(e.nativeEvent?.isComposing) || isComposing,
+          insideRoot,
+          insideTerminal,
+          insideDialog,
+        })
+      ) {
+        return;
+      }
 
       const mod = e.metaKey || e.ctrlKey;
       const lowerKey = e.key.toLowerCase();
 
-      if (mod && !e.altKey && lowerKey === 's') {
+      if (mod && !e.altKey && !e.shiftKey && lowerKey === 's') {
         e.preventDefault();
         e.stopPropagation();
-        handleSaveActive();
+        if (!e.repeat) {
+          handleSaveActive();
+        }
         return;
       }
 
-      if (mod && !e.altKey && e.key === 'Enter' && (showSource || showPdf)) {
+      if (mod && !e.altKey && !e.shiftKey && e.key === 'Enter' && (showSource || showPdf)) {
         e.preventDefault();
         e.stopPropagation();
-        void handleCompile();
+        if (!e.repeat) {
+          void handleCompile();
+        }
         return;
       }
 
@@ -1140,12 +1570,12 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
 
       // Prevent App.tsx bare single-key shortcuts (1-4, i, m) from firing while interacting with PDF/outline/toolbar
       if (!mod && !e.altKey && /^[1-4im]$/i.test(e.key)) {
-        const tag = target?.tagName;
+        const tag = targetEl?.tagName;
         const isTyping =
           tag === 'INPUT' ||
           tag === 'TEXTAREA' ||
           tag === 'SELECT' ||
-          Boolean(target?.isContentEditable);
+          Boolean(targetEl?.isContentEditable);
         if (!isTyping) {
           e.stopPropagation();
         }
@@ -1156,6 +1586,7 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
       editorMenuOpen,
       handleCompile,
       handleSaveActive,
+      isComposing,
       isNarrow,
       showPdf,
       showSource,
@@ -1166,10 +1597,22 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
 
   const downloadFilename = useMemo(() => {
     const base = basenameRelPath(
-      lastSuccessfulBuild?.rootDoc ?? selectedRootDoc ?? propRootDoc ?? 'paper.tex',
+      displayedPdf?.build.rootDoc ??
+        latestCompileBuild?.rootDoc ??
+        selectedRootDoc ??
+        propRootDoc ??
+        'paper.tex',
     );
     return base.replace(/\.tex$/i, '') + '.pdf';
-  }, [lastSuccessfulBuild?.rootDoc, propRootDoc, selectedRootDoc]);
+  }, [displayedPdf?.build.rootDoc, latestCompileBuild?.rootDoc, propRootDoc, selectedRootDoc]);
+
+  const hasDirtyDrafts = dirtyFilesSet.size > 0;
+  const hasSynctexRevision = Boolean(
+    displayedPdf?.build.revision ??
+      (pdfErrorState?.revision === latestCompileBuild?.revision
+        ? null
+        : latestCompileBuild?.revision),
+  );
 
   const leftPaneVisible = showTerminal || showSource;
   const leftPaneStyle: React.CSSProperties | undefined = isSplitMode
@@ -1217,6 +1660,7 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
       ref={rootRef}
       data-testid="muho-paper-workspace"
       data-mode={mode}
+      data-dirty={hasDirtyDrafts ? 'true' : undefined}
       onKeyDown={handleWorkspaceKeyDown}
       className="muho-paper-root"
     >
@@ -1293,7 +1737,7 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
               )}
 
               {/* Forward SyncTeX button */}
-              {showSource && lastSuccessfulBuild?.revision && !isUltraCompact && (
+              {showSource && hasSynctexRevision && !isUltraCompact && (
                 <button
                   type="button"
                   onClick={() => void handleForwardSync()}
@@ -1770,13 +2214,13 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
                         </button>
                       )}
                     </div>
-                  ) : fileLoadError ? (
+                  ) : fileLoadFailure && fileLoadFailure.path === activeFile ? (
                     <div className="flex h-full flex-col items-center justify-center gap-2 p-6 text-center">
                       <p className="text-[12.5px] font-medium text-primary">
                         {t('读取文件失败')}
                       </p>
                       <p className="max-w-xs break-words text-[12px] text-secondary">
-                        {fileLoadError}
+                        {fileLoadFailure.message}
                       </p>
                       {activeFile && (
                         <button
@@ -1855,10 +2299,12 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
             {hasActivatedPdf && (
               <PdfPreviewPane
                 active={visible && showPdf}
-                pdfBytes={pdfBytes}
-                pdfBuild={lastSuccessfulBuild}
-                pdfLoading={pdfLoading}
-                pdfError={pdfError}
+                pdfBytes={displayedPdf?.bytes ?? null}
+                pdfBuild={displayedPdf?.build ?? null}
+                pendingPdf={pendingPdfAsset}
+                failedPdfRevision={pdfErrorState?.revision ?? null}
+                pdfLoading={pdfLoading || compileRestoring}
+                pdfError={pdfErrorState?.message ?? null}
                 compiling={compiling}
                 compileFailed={compileFailed}
                 isOutdated={pdfOutdated}
@@ -1878,11 +2324,14 @@ export const PaperWorkspace: React.FC<PaperWorkspaceProps> = ({
                 onScrollTopChange={setPdfScrollTop}
                 onTriggerCompile={(src) => void handleCompile(src)}
                 onRetryLoadPdf={() => {
-                  if (lastSuccessfulBuild?.revision) {
-                    void loadPdfForRevision(lastSuccessfulBuild.revision);
+                  if (latestCompileBuild?.revision) {
+                    setPdfErrorState(null);
+                    void loadPdfForBuild(latestCompileBuild);
                   }
                 }}
                 onReverseSync={(pt) => void handleReverseSync(pt)}
+                onPdfDecoded={handlePdfDecoded}
+                onPdfDecodeError={handlePdfDecodeError}
               />
             )}
 

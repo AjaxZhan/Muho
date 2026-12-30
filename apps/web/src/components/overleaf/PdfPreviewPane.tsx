@@ -15,11 +15,18 @@ import {
 } from 'lucide-react';
 import type { PDFDocumentProxy, PDFPageProxy, RenderTask } from 'pdfjs-dist';
 import { usePaperLocale } from './i18n';
-import { clampPdfZoom, cssToPdfPoint, pdfPointToCss } from './latexUtils';
+import {
+  basenameRelPath,
+  clampPdfZoom,
+  cssToPdfPoint,
+  formatShortRevision,
+  pdfPointToCss,
+} from './latexUtils';
 import { loadPdfJs } from './pdfLoader';
 import type {
   PaperCompileResult,
   PaperCompileSource,
+  PaperPdfAsset,
   PaperPdfHighlight,
   PdfFitMode,
 } from './types';
@@ -31,6 +38,10 @@ export interface PdfPreviewPaneProps {
   pdfBytes: ArrayBuffer | null;
   /** Metadata of the build that produced `pdfBytes`. */
   pdfBuild: PaperCompileResult | null;
+  /** Optional newly downloaded PDF awaiting PDF.js decode before atomic commit. */
+  pendingPdf?: PaperPdfAsset | null;
+  /** Revision whose PDF download or decode failed while retaining a previous PDF. */
+  failedPdfRevision?: string | null;
   /** Whether PDF binary is currently being fetched. */
   pdfLoading: boolean;
   /** Fetch or decode error message if PDF failed to load. */
@@ -57,12 +68,24 @@ export interface PdfPreviewPaneProps {
   onScrollTopChange: (scrollTop: number) => void;
   onTriggerCompile: (source?: PaperCompileSource) => void;
   onRetryLoadPdf: () => void;
-  onReverseSync: (point: { page: number; x: number; y: number }) => void;
+  onReverseSync: (point: { page: number; x: number; y: number; revision?: string }) => void;
+  /** Invoked once PDF.js finishes decoding `pendingPdf` / `pdfBytes` and switches atomically. */
+  onPdfDecoded?: (asset: PaperPdfAsset) => void;
+  /** Invoked when PDF.js fails to decode `pendingPdf` / `pdfBytes` while retaining previous view. */
+  onPdfDecodeError?: (revision: string, message: string) => void;
 }
 
 interface PageMetrics {
   widthPt: number;
   heightPt: number;
+}
+
+interface CommittedPdfView {
+  doc: PDFDocumentProxy;
+  metrics: PageMetrics[];
+  bytes: ArrayBuffer;
+  build: PaperCompileResult | null;
+  commitId: number;
 }
 
 interface PdfPageCanvasProps {
@@ -238,6 +261,8 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
   active,
   pdfBytes,
   pdfBuild,
+  pendingPdf = null,
+  failedPdfRevision = null,
   pdfLoading,
   pdfError,
   compiling,
@@ -257,11 +282,12 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
   onTriggerCompile,
   onRetryLoadPdf,
   onReverseSync,
+  onPdfDecoded,
+  onPdfDecodeError,
 }) => {
-  const { t } = usePaperLocale();
+  const { locale, t } = usePaperLocale();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const [pdfDoc, setPdfDoc] = useState<PDFDocumentProxy | null>(null);
-  const [pageMetrics, setPageMetrics] = useState<PageMetrics[]>([]);
+  const [committedView, setCommittedView] = useState<CommittedPdfView | null>(null);
   const [decodeError, setDecodeError] = useState<string | null>(null);
   const [decoding, setDecoding] = useState(false);
   const [viewportSize, setViewportSize] = useState<{ width: number; height: number }>({
@@ -271,8 +297,20 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
   const [zoomMenuOpen, setZoomMenuOpen] = useState(false);
   const [activeHighlight, setActiveHighlight] = useState<PaperPdfHighlight | null>(null);
   const restoredScrollRef = useRef<boolean>(false);
-  const decodedBytesRef = useRef<ArrayBuffer | null>(null);
+  const attemptedBytesRef = useRef<ArrayBuffer | null>(null);
+  const committedBytesRef = useRef<ArrayBuffer | null>(null);
+  const commitSeqRef = useRef<number>(0);
   const zoomMenuRef = useRef<HTMLDivElement>(null);
+  const onPdfDecodedRef = useRef(onPdfDecoded);
+  const onPdfDecodeErrorRef = useRef(onPdfDecodeError);
+  onPdfDecodedRef.current = onPdfDecoded;
+  onPdfDecodeErrorRef.current = onPdfDecodeError;
+  committedBytesRef.current = committedView?.bytes ?? null;
+
+  const pdfDoc = committedView?.doc ?? null;
+  const pageMetrics = committedView?.metrics ?? [];
+  const candidateBytes = pendingPdf?.bytes ?? pdfBytes;
+  const candidateBuild = pendingPdf ? pendingPdf.build : pdfBuild;
 
   // Observe container dimensions for fit-width / fit-page calculation
   useEffect(() => {
@@ -313,10 +351,16 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
     };
   }, [zoomMenuOpen]);
 
-  // Decode PDF bytes on demand only when pane is active and bytes changed
+  // Decode PDF bytes on demand only when pane is active and candidate bytes changed.
+  // Only commits `doc`, `metrics`, `bytes`, and `build` atomically after decode succeeds.
   useEffect(() => {
-    if (!active || !pdfBytes) return;
-    if (decodedBytesRef.current === pdfBytes) return;
+    if (!active || !candidateBytes) return;
+    if (
+      committedBytesRef.current === candidateBytes ||
+      attemptedBytesRef.current === candidateBytes
+    ) {
+      return;
+    }
     let cancelled = false;
     let committed = false;
     let loadingTask: ReturnType<Awaited<ReturnType<typeof loadPdfJs>>['getDocument']> | null = null;
@@ -328,7 +372,7 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
         const pdfjs = await loadPdfJs();
         if (cancelled) return;
         // Clone bytes because PDF.js transfers the underlying ArrayBuffer to the worker
-        const dataCopy = new Uint8Array(pdfBytes.slice(0));
+        const dataCopy = new Uint8Array(candidateBytes.slice(0));
         loadingTask = pdfjs.getDocument({ data: dataCopy });
         const loadedDoc = await loadingTask.promise;
         if (cancelled) {
@@ -350,46 +394,65 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
           return;
         }
         committed = true;
-        decodedBytesRef.current = pdfBytes;
-        setPdfDoc((prev) => {
-          if (prev && prev !== loadedDoc) {
-            void prev.loadingTask.destroy().catch(() => undefined);
+        attemptedBytesRef.current = candidateBytes;
+        const commitId = ++commitSeqRef.current;
+        setCommittedView((prev) => {
+          if (prev && prev.doc !== loadedDoc) {
+            void prev.doc.loadingTask.destroy().catch(() => undefined);
           }
-          return loadedDoc;
+          return {
+            doc: loadedDoc,
+            metrics,
+            bytes: candidateBytes,
+            build: candidateBuild,
+            commitId,
+          };
         });
-        setPageMetrics(metrics);
+        setDecodeError(null);
         setDecoding(false);
+        if (candidateBuild) {
+          onPdfDecodedRef.current?.({ build: candidateBuild, bytes: candidateBytes });
+        }
       } catch (err) {
         if (cancelled) return;
+        attemptedBytesRef.current = candidateBytes;
+        const msg = err instanceof Error ? err.message : String(err);
         setDecoding(false);
-        setDecodeError(err instanceof Error ? err.message : String(err));
+        setDecodeError(msg);
+        if (candidateBuild?.revision) {
+          onPdfDecodeErrorRef.current?.(candidateBuild.revision, msg);
+        }
       }
     })();
 
     return () => {
       cancelled = true;
-      if (!committed && loadingTask) {
-        void loadingTask.destroy().catch(() => undefined);
+      if (!committed) {
+        setDecoding(false);
+        if (loadingTask) {
+          void loadingTask.destroy().catch(() => undefined);
+        }
       }
     };
-  }, [active, pdfBytes]);
+  }, [active, candidateBytes, candidateBuild]);
 
-  // Clear decoded PDF when bytes are explicitly cleared (e.g., generation switch)
+  // Clear decoded PDF when both committed and pending bytes are explicitly cleared (e.g., generation switch)
   useEffect(() => {
-    if (pdfBytes !== null) return;
-    decodedBytesRef.current = null;
-    setPdfDoc((prev) => {
-      if (prev) void prev.loadingTask.destroy().catch(() => undefined);
+    if (pdfBytes !== null || pendingPdf !== null) return;
+    attemptedBytesRef.current = null;
+    setDecodeError(null);
+    setDecoding(false);
+    setCommittedView((prev) => {
+      if (prev) void prev.doc.loadingTask.destroy().catch(() => undefined);
       return null;
     });
-    setPageMetrics([]);
-  }, [pdfBytes]);
+  }, [pdfBytes, pendingPdf]);
 
   // Destroy PDF document cleanly on unmount
   useEffect(() => {
     return () => {
-      setPdfDoc((prev) => {
-        if (prev) void prev.loadingTask.destroy().catch(() => undefined);
+      setCommittedView((prev) => {
+        if (prev) void prev.doc.loadingTask.destroy().catch(() => undefined);
         return null;
       });
     };
@@ -512,41 +575,78 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
     [onPageChange, pageMetrics.length],
   );
 
+  const effectiveBuild = committedView?.build ?? pdfBuild;
+  const effectiveDownloadBytes = committedView?.bytes ?? null;
+  const effectiveDownloadFilename = useMemo(() => {
+    if (effectiveBuild?.rootDoc) {
+      const base = basenameRelPath(effectiveBuild.rootDoc);
+      return `${base.replace(/\.tex$/i, '')}.pdf`;
+    }
+    return downloadFilename.endsWith('.pdf') ? downloadFilename : `${downloadFilename}.pdf`;
+  }, [downloadFilename, effectiveBuild?.rootDoc]);
+
   const handleDownload = useCallback(() => {
-    if (!pdfBytes) return;
-    const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+    if (!effectiveDownloadBytes) return;
+    const blob = new Blob([effectiveDownloadBytes], { type: 'application/pdf' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = downloadFilename.endsWith('.pdf')
-      ? downloadFilename
-      : `${downloadFilename}.pdf`;
+    a.download = effectiveDownloadFilename;
     document.body.appendChild(a);
     a.click();
     a.remove();
     window.setTimeout(() => URL.revokeObjectURL(url), 1500);
-  }, [downloadFilename, pdfBytes]);
+  }, [effectiveDownloadBytes, effectiveDownloadFilename]);
+
+  const handlePageReverseSync = useCallback(
+    (point: { page: number; x: number; y: number }) => {
+      onReverseSync({
+        ...point,
+        revision: committedView?.build?.revision,
+      });
+    },
+    [committedView?.build?.revision, onReverseSync],
+  );
 
   const totalPages = pageMetrics.length;
   const zoomPercent = Math.round(effectiveScale * 100);
-  const sourceLabel = pdfBuild
-    ? pdfBuild.source === 'cloud'
+  const sourceLabel = effectiveBuild
+    ? effectiveBuild.source === 'cloud'
       ? t('PDF · 云端已同步')
       : t('PDF · 本地编译')
     : t('PDF · 上次编译');
+  const displayedRevShort = effectiveBuild?.revision
+    ? formatShortRevision(effectiveBuild.revision)
+    : '';
+  const failedRevShort = failedPdfRevision ? formatShortRevision(failedPdfRevision) : '';
 
   const displayError = pdfError ?? decodeError;
   const hasPdf = Boolean(pdfDoc && totalPages > 0);
+  const hasRetainedPreview = hasPdf || Boolean(pdfBytes && effectiveBuild);
+  const retainedOldAfterError = Boolean(displayError && hasRetainedPreview);
 
   return (
-    <div className="muho-paper-pane flex h-full min-h-0 min-w-0 flex-col bg-surface">
+    <div
+      className="muho-paper-pane flex h-full min-h-0 min-w-0 flex-col bg-surface"
+      data-pdf-revision={effectiveBuild?.revision ?? undefined}
+      data-pdf-source={effectiveBuild?.source ?? undefined}
+    >
       {/* Sub-header matching desk.png restraint */}
       <div className="muho-paper-subbar flex h-9 shrink-0 items-center justify-between gap-1.5 border-b border-hairline bg-canvas/90 px-2.5">
         <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
           <span className="truncate text-[12px] font-medium text-secondary">
             {sourceLabel}
           </span>
-          {pdfBuild?.source === 'cloud' && (
+          {displayedRevShort && (
+            <span
+              data-testid="muho-paper-pdf-revision"
+              title={effectiveBuild?.revision}
+              className="hidden shrink-0 rounded border border-hairline bg-elevated px-1.5 py-0.5 font-mono-code text-[10px] text-secondary sm:inline-flex"
+            >
+              {displayedRevShort}
+            </span>
+          )}
+          {effectiveBuild?.source === 'cloud' && (
             <span
               className="hidden items-center gap-1 rounded-full border border-hairline bg-elevated px-1.5 py-0.5 text-[10.5px] text-secondary sm:inline-flex"
               title={t('云端预览仅反映最近一次已同步到 Overleaf 的稿件')}
@@ -564,7 +664,16 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
               {t('上次成功')}
             </span>
           )}
-          {hasPdf && !compileFailed && isOutdated && (
+          {hasPdf && !compileFailed && displayError && (
+            <span
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-rose-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-rose-600 dark:text-rose-400"
+              title={displayError}
+            >
+              <AlertTriangle className="h-2.5 w-2.5" />
+              {t('PDF 加载失败')}
+            </span>
+          )}
+          {hasPdf && !compileFailed && !displayError && isOutdated && (
             <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-amber-500/12 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-600 dark:text-amber-400">
               <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
               {t('稿件已修改')}
@@ -678,9 +787,13 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
 
           <button
             type="button"
-            disabled={!pdfBytes}
+            disabled={!effectiveDownloadBytes}
             onClick={handleDownload}
-            title={t('下载 PDF')}
+            title={
+              displayedRevShort
+                ? `${t('下载 PDF')} (${displayedRevShort})`
+                : t('下载 PDF')
+            }
             aria-label={t('下载 PDF')}
             className="muho-paper-icon-btn ml-0.5 h-6 w-6 disabled:opacity-35"
           >
@@ -689,9 +802,43 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
         </div>
       </div>
 
-      {/* Subtle hairline progress bar while compiling */}
-      {compiling && (
+      {/* Subtle hairline progress bar while compiling or fetching/decoding PDF */}
+      {(compiling || pdfLoading || decoding) && (
         <div className="muho-paper-progress-bar" aria-hidden="true" />
+      )}
+
+      {/* Non-blocking failure banner when retaining previous PDF revision */}
+      {retainedOldAfterError && displayError && (
+        <div
+          role="alert"
+          data-testid="muho-paper-pdf-error-banner"
+          className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-rose-500/25 bg-rose-500/10 px-3 py-1.5 text-[12px] text-rose-700 dark:text-rose-300"
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span className="break-words">
+              {t('PDF 加载失败')}
+              {failedRevShort ? ` (${failedRevShort})` : ''}
+              {`: ${displayError}`}
+              {displayedRevShort
+                ? locale === 'en'
+                  ? ` · Showing ${displayedRevShort}`
+                  : ` · 保留旧版 ${displayedRevShort}`
+                : ''}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={pdfLoading || decoding}
+              onClick={onRetryLoadPdf}
+              className="inline-flex h-6 items-center gap-1 rounded-md border border-rose-500/30 bg-canvas px-2 text-[11px] font-medium text-primary hover:bg-elevated disabled:opacity-50"
+            >
+              <RefreshCw className="h-3 w-3" />
+              <span>{t('重试')}</span>
+            </button>
+          </div>
+        </div>
       )}
 
       {/* Main scrollable PDF viewport */}
@@ -705,13 +852,13 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
           <div className="mx-auto flex w-fit flex-col items-center gap-4 px-5 py-5">
             {pageMetrics.map((metrics, index) => (
               <PdfPageCanvas
-                key={`${pdfBuild?.revision ?? 'pdf'}-${index + 1}`}
+                key={`${committedView?.commitId ?? 0}-${index + 1}`}
                 pdfDoc={pdfDoc}
                 pageNumber={index + 1}
                 scale={effectiveScale}
                 metrics={metrics}
                 highlight={activeHighlight}
-                onReverseSync={onReverseSync}
+                onReverseSync={handlePageReverseSync}
                 hintTitle={t('双击页面跳转源码')}
               />
             ))}
@@ -748,7 +895,7 @@ export const PdfPreviewPane: React.FC<PdfPreviewPaneProps> = ({
               </div>
             </div>
           </div>
-        ) : displayError ? (
+        ) : displayError && !hasRetainedPreview ? (
           <div className="flex h-full min-h-[220px] flex-col items-center justify-center p-6 text-center">
             <div className="max-w-xs space-y-3">
               <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-xl border border-rose-500/25 bg-rose-500/10 text-rose-500">

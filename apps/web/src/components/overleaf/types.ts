@@ -23,6 +23,16 @@ export interface PaperCompileResult {
   log?: string;
 }
 
+export interface PaperPdfAsset {
+  build: PaperCompileResult;
+  bytes: ArrayBuffer;
+}
+
+export interface PaperFileLoadFailure {
+  path: string;
+  message: string;
+}
+
 export interface PaperSynctexResult {
   page: number;
   x: number;

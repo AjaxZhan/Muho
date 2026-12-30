@@ -1,6 +1,7 @@
 import type { MissionFileEntry } from '../../types/muho';
 import type {
   PaperCompileSource,
+  PaperDraftBuffer,
   PaperIncludeItem,
   PaperOutlineItem,
   PaperSidebarTab,
@@ -10,6 +11,213 @@ import type {
 } from './types';
 
 const STORAGE_PREFIX = 'muho_paper_ws_v1:';
+const MAX_DRAFT_SCOPES = 24;
+
+/**
+ * Purely in-memory draft store keyed by `(missionId, nodeId, generation)`.
+ * Survives React unmount/remount (e.g., tab eviction in TopologyConsoleTab)
+ * without ever writing document contents to localStorage/sessionStorage or any
+ * global persistent storage.
+ */
+const paperDraftStore = new Map<string, Map<string, PaperDraftBuffer>>();
+
+function cloneDraftBuffer(buf: PaperDraftBuffer): PaperDraftBuffer {
+  return {
+    ...buf,
+    externalConflict: buf.externalConflict ? { ...buf.externalConflict } : null,
+  };
+}
+
+export function paperDraftScopeKey(
+  missionId: string,
+  nodeId: string,
+  generation: string,
+): string {
+  return JSON.stringify([missionId, nodeId, generation]);
+}
+
+export function isDraftBufferRetainable(buf: PaperDraftBuffer): boolean {
+  return buf.content !== buf.baseContent || Boolean(buf.externalConflict);
+}
+
+export function getPaperDraftBuffers(
+  missionId: string,
+  nodeId: string,
+  generation: string,
+): Record<string, PaperDraftBuffer> {
+  const key = paperDraftScopeKey(missionId, nodeId, generation);
+  const bucket = paperDraftStore.get(key);
+  if (!bucket || bucket.size === 0) return {};
+  // Refresh LRU recency
+  paperDraftStore.delete(key);
+  paperDraftStore.set(key, bucket);
+  const result: Record<string, PaperDraftBuffer> = {};
+  for (const [path, buf] of bucket.entries()) {
+    if (isDraftBufferRetainable(buf)) {
+      result[path] = cloneDraftBuffer(buf);
+    }
+  }
+  return result;
+}
+
+export function syncPaperDraftBuffers(
+  missionId: string,
+  nodeId: string,
+  generation: string,
+  drafts: Record<string, PaperDraftBuffer>,
+): void {
+  const key = paperDraftScopeKey(missionId, nodeId, generation);
+  const nextBucket = new Map<string, PaperDraftBuffer>();
+  for (const [rawPath, buf] of Object.entries(drafts)) {
+    if (!buf || !isDraftBufferRetainable(buf)) continue;
+    const normPath = normalizeRelPath(buf.path || rawPath);
+    if (!normPath) continue;
+    nextBucket.set(normPath, cloneDraftBuffer({ ...buf, path: normPath }));
+  }
+
+  paperDraftStore.delete(key);
+  if (nextBucket.size > 0) {
+    paperDraftStore.set(key, nextBucket);
+    while (paperDraftStore.size > MAX_DRAFT_SCOPES) {
+      const oldest = paperDraftStore.keys().next().value;
+      if (oldest === undefined) break;
+      paperDraftStore.delete(oldest);
+    }
+  }
+}
+
+export function clearPaperDraftBuffers(
+  missionId?: string,
+  nodeId?: string,
+  generation?: string,
+): void {
+  if (missionId === undefined) {
+    paperDraftStore.clear();
+    return;
+  }
+  if (nodeId !== undefined && generation !== undefined) {
+    paperDraftStore.delete(paperDraftScopeKey(missionId, nodeId, generation));
+    return;
+  }
+  for (const key of Array.from(paperDraftStore.keys())) {
+    try {
+      const parsed: unknown = JSON.parse(key);
+      if (!Array.isArray(parsed) || parsed.length !== 3) continue;
+      if (parsed[0] !== missionId) continue;
+      if (nodeId !== undefined && parsed[1] !== nodeId) continue;
+      paperDraftStore.delete(key);
+    } catch {
+      // Ignore malformed keys
+    }
+  }
+}
+
+export function reconcilePaperBufferWithDisk(
+  cur: PaperDraftBuffer,
+  disk: { content: string; mtimeMs: number; etag?: string; size: number },
+): { next: PaperDraftBuffer; changed: boolean } {
+  const isDirty = cur.content !== cur.baseContent;
+  if (!isDirty) {
+    if (
+      disk.content === cur.baseContent &&
+      disk.mtimeMs === cur.baseMtimeMs &&
+      disk.etag === cur.etag &&
+      !cur.externalConflict
+    ) {
+      return { next: cur, changed: false };
+    }
+    return {
+      next: {
+        ...cur,
+        content: disk.content,
+        baseContent: disk.content,
+        baseMtimeMs: disk.mtimeMs,
+        etag: disk.etag,
+        size: disk.size,
+        externalConflict: null,
+      },
+      changed: disk.content !== cur.baseContent || disk.mtimeMs !== cur.baseMtimeMs,
+    };
+  }
+
+  // User has unsaved edits: if disk already converged to the exact draft content,
+  // adopt disk metadata cleanly without losing text.
+  if (disk.content === cur.content) {
+    return {
+      next: {
+        ...cur,
+        baseContent: disk.content,
+        baseMtimeMs: disk.mtimeMs,
+        etag: disk.etag,
+        size: disk.size,
+        externalConflict: null,
+      },
+      changed: true,
+    };
+  }
+
+  // Disk diverged from user's editing baseline -> preserve draft & surface conflict
+  if (disk.content !== cur.baseContent) {
+    const prevConflict = cur.externalConflict;
+    if (
+      prevConflict &&
+      prevConflict.diskContent === disk.content &&
+      prevConflict.diskMtimeMs === disk.mtimeMs &&
+      prevConflict.diskSize === disk.size
+    ) {
+      return { next: cur, changed: false };
+    }
+    return {
+      next: {
+        ...cur,
+        externalConflict: {
+          diskMtimeMs: disk.mtimeMs,
+          diskSize: disk.size,
+          diskContent: disk.content,
+        },
+      },
+      changed: true,
+    };
+  }
+
+  // Disk matches original baseline; clear any stale external conflict notice
+  if (cur.externalConflict) {
+    return {
+      next: {
+        ...cur,
+        baseMtimeMs: disk.mtimeMs,
+        etag: disk.etag,
+        size: disk.size,
+        externalConflict: null,
+      },
+      changed: false,
+    };
+  }
+
+  return { next: cur, changed: false };
+}
+
+export function shouldSkipWorkspaceShortcut(params: {
+  defaultPrevented: boolean;
+  isComposing: boolean;
+  insideRoot: boolean;
+  insideTerminal: boolean;
+  insideDialog: boolean;
+}): boolean {
+  return (
+    params.defaultPrevented ||
+    params.isComposing ||
+    !params.insideRoot ||
+    params.insideTerminal ||
+    params.insideDialog
+  );
+}
+
+export function formatShortRevision(revision: string): string {
+  const trimmed = revision.trim();
+  if (!trimmed) return '';
+  return trimmed.length > 14 ? `${trimmed.slice(0, 12)}…` : trimmed;
+}
 
 const VALID_MODES = new Set<PaperViewMode>([
   'terminal',
