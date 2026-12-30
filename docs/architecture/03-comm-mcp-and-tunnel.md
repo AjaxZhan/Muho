@@ -24,7 +24,7 @@ Windows 上的 Server 默认使用 TCP 反向转发。Windows 客户端的 OpenS
 
 | 分组 | `muho` CLI 命令 | 语义 |
 | :--- | :--- | :--- |
-| **上下文** | `muho context` | 返回当前 Mission 背景、`knowledge`、实时节点树（含 `effective_workspace_path`）与自身定位 |
+| **上下文** | `muho context` | 返回当前 Mission 背景、`knowledge`、实时节点树（含 `effective_workspace_path`）与自身定位，以及可选的本项目笔记和个人偏好摘要 |
 | **通信** | `muho send <to> <text> [--urgent] [--expects-reply]` | 仅限 Agent 节点（`agent !== null`）：落盘审计 + 异步状态感知投递；默认 `expects_reply=false` 附加 `reply="none"` 防乒乓；纯终端节点会被拦截并引导使用 `muho terminal exec` |
 | **人类介入** | **`muho ask-human --title ... --question ... [--options ...]`** | 补齐对话式人工确认（突破 OSC 7501 `blocked` 仅覆盖弹窗的限制），直推 Priority Inbox |
 | **委托/终端** | `muho delegate <id> ...` / `muho spawn-terminal <id> ...` / `muho terminal read\|exec\|restart\|rm <id>` | 派发受管子节点 / 挂载纯终端 / 读取输出、向纯终端直接发送原始命令（不套 `<muho_msg>` 信封，落 `terminal.exec` 审计事件）、原地重启或移除纯终端 |
@@ -55,6 +55,8 @@ Windows 本机 Codex 的普通投递及 Router 批次若收到 `started: false`�
 ## 4. 消息线协议（`<muho_msg>` / `<muho_inbox>`）与防坑规范
 
 虽然跨窗口消息底层经 `hc` `terminal.send` 以文本形式投递，但 Muho 定义统一的轻量 XML 信封（借鉴 `hc` 原生 `<hc from="..." reach="...">` 风格），让接收方准确区分发送方权威边界与是否需要回复：
+
+受管节点直达消息在人工 Operator 入口用原始消息 ID 对用户输入去重。Router 委派、任务验收、通知和转录中的投递副本不作为新用户输入。个人记忆的采集和召回见 [Harness 与记忆](04-harness-and-muho-skill.md)。
 
 ### 4.1 单条消息信封（`<muho_msg>`）
 ```xml

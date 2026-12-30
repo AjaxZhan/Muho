@@ -28,6 +28,7 @@ export interface SessionMirrorSyncResult {
 }
 
 type Mirror = typeof schema.sessionMirrors.$inferSelect;
+type OnPage = (mirror: Mirror, chunk: string) => void;
 type MirrorTarget = Omit<Mirror, 'lineOffset' | 'lastSyncedAt'>;
 
 // Multiple mirror services can share the same store, including archive and daemon callers.
@@ -106,6 +107,7 @@ function sniffClientFromJsonl(raw: string): HarnessClient | null {
 export class SessionMirrorService {
   private readonly store: MissionStore;
   private readonly hc: HcClient;
+  private readonly onPage?: OnPage;
   private readonly syncLocks = new Map<string, Promise<void>>();
   private readonly activeSyncs = new Map<
     string,
@@ -119,7 +121,8 @@ export class SessionMirrorService {
   >();
   private static readonly MAX_CACHE_ENTRIES = 64;
 
-  constructor(options: { store: MissionStore; hc: HcClient }) {
+  constructor(options: { store: MissionStore; hc: HcClient; onPage?: OnPage }) {
+    this.onPage = options.onPage;
     this.store = options.store;
     this.hc = options.hc;
     const bindings = bindingsByStore.get(this.store) ?? {
@@ -323,6 +326,7 @@ export class SessionMirrorService {
           } else {
             appendPage(localPath, chunk);
           }
+          this.onPage?.(mirror, chunk);
           return true;
         },
         { behavior: 'immediate' },

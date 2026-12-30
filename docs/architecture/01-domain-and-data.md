@@ -23,7 +23,7 @@ $MUHO_HOME/
 ├── daemon.json                     # 运行期 PID / Port / Local Token (0600)
 ├── auth.json                       # Web UI 高熵 Session 密钥 (0600)
 ├── feishu.json                     # 可选的 Server 私有飞书绑定与应用密钥 (0600，ADR-0015)
-├── openviking.json                 # 可选的长期记忆连接、密钥、作用范围与修订 ID（0600）
+├── openviking.json                 # 可选的个人记忆连接、密钥、采集与召回设置（0600）
 ├── overleaf/                       # 执行机本地私有目录（0700）
 │   ├── credentials.json            # 按执行机、实例和账号隔离的凭据（0600）
 │   └── projects/<mission-id>/<generation>/
@@ -55,6 +55,7 @@ $MUHO_HOME/
     ├── sessions/<session_id>.jsonl # 各节点原生会话按 line_offset 增量镜像
     ├── sessions/archives/*.yaml    # 会话级归档可读元数据镜像（ADR-0008）
     └── shared/
+        ├── MEMORY.md               # 可选的 Mission 笔记（首次保存时创建）
         ├── kanban/                 # 内置 1-Card-1-File 看板（_schema.yaml + cards/*.yaml）
         └── ...                     # 其余资料由用户按项目自由组织
 ```
@@ -113,11 +114,11 @@ $MUHO_HOME/
 
 `nodes` 新增可空的 `session_launch_id` 和 `session_binding_state`，以及初值为 0 的 `binding_version`、`session_sequence`、`session_yaml_pending`。旧节点保留原 ID。一个节点在任意时刻至多有一个主会话，原生子代理由 Harness 持有。选择变化同步提交当前 ID、路径、镜像指针和 `session.binding` 审计事件，事件复用现有账本，记录前后 ID、原因、状态、启动标识与版本。SQLite 提交后按最新版本原子更新 YAML，失败时通过待写标记在后续刷新或启动时重试。新 ID 缺失路径时清理旧指针。镜像读取按代次、路径和游标核对，切换期间的旧结果作废。
 
-### 可选长期记忆
+### 个人记忆与项目笔记
 
-`openviking.json` 可选 `plugin: {scope: "inherit"|"off"|"mission"|"shared", filter: boolean, userOnly: boolean}`。缺省为沿用原生插件。旧客户端保存时省略 plugin 将保留已有策略。插件开启 Muho 作用域后与 Bot 共用 `missions` 名单，执行机连接独立保存在执行机用户的原生 ov 配置。插件目录由 Server ID、Mission ID 和创建时间派生，共享模式仅按 Server ID 及固定标识派生。更改作用域只影响后续启动。
+`openviking.json` 使用 `mode: "personal"`，含 `enabled, capture, recall, filter, endpoint, apiKey, id, revision, since`。默认关闭。文件原子替换，权限 0600。旧版配置保留地址和密钥，等待用户明确开启后才开始个人同步。解析失败、并发修改或过期修订会阻止覆盖。旧 `openviking_queue` 保持休眠，其内容不导入个人空间。
 
-`openviking_queue` 以 `entry_id` 唯一引用原始输入或验收条目，随原记录或关联 Mission 删除。记录连接 ID、Mission、peer、下次尝试时间、已固定的远端会话、异步任务 ID、重试次数和完成时间。队列与原条目共用 SQLite 事务，正文按需从原条目读取并脱敏。地址或密钥变化生成新的连接 ID。禁用时保留积压，重新启用同一连接时按所选项目恢复。单独存放在 Server 的 `openviking.json` 使用随机临时文件和原子替换写入。读取失败、解析异常或外部改动会阻止覆盖。
+`nodes.memory_launch_at` 为受管进程启动毫秒时间，旧进程及失效启动为 NULL。`personal_memory_queue` 存储去重 ID、连接、来源、内容指纹、脱敏候选、时间和重试回执（`session/task/due/attempts/completed`）。服务端按来源组批，完成后清除候选正文。暂停同步保留队列，切换地址或密钥分配新连接 ID，避免旧连接的记录跨账号重放。
 
 ### Bot 任务与轮次（ADR-0015）
 

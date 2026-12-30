@@ -132,7 +132,7 @@ const NAV_ITEMS: SettingsNavItem[] = [
     get label() {
       return tr('记忆');
     },
-    keywords: 'openviking ov memory plugin recall 记忆 插件 消息过滤 作用域',
+    keywords: 'openviking ov memory plugin recall 个人记忆 偏好 笔记 插件 消息过滤',
     icon: <Brain className="h-4 w-4" />,
   },
   {

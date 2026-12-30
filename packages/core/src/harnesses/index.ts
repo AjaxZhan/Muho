@@ -1195,13 +1195,16 @@ export class OpenCodeAdapter implements HarnessAdapter {
           const role: NormalizedTurn['role'] =
             rawRole === 'user' ? 'user' : rawRole === 'tool' ? 'tool' : 'assistant';
           const text = extractTextContent(obj.parts);
+          const created = (info.time as { created?: unknown } | undefined)?.created;
           if (text) {
             structured.push({
               index: structured.length + 1,
               role,
               text,
               ...(hasToolParts(obj.parts) ? { intermediate: true } : {}),
-              timestamp: typeof info.timestamp === 'string' ? info.timestamp : undefined,
+              timestamp: typeof info.timestamp === 'string' ? info.timestamp :
+                typeof created === 'number' && Number.isFinite(created) && Math.abs(created) < 8.64e15
+                  ? new Date(created).toISOString() : undefined,
             });
           }
         }

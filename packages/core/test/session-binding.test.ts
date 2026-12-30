@@ -292,6 +292,78 @@ test('paused child view and ownership conflict preserve queued messages until a 
   expect(f.hc.sentMessages[0].text).toContain('verify');
 });
 
+test('OpenViking personal memory uses confirmed new inputs once and returns only local Mission notes', async () => {
+  const f = await fixture('codex');
+  const seen: string[] = [];
+  const ov = Bun.serve({
+    port: 0, hostname: '127.0.0.1',
+    async fetch(req) {
+      const path = new URL(req.url).pathname;
+      const body = await req.json();
+      seen.push(JSON.stringify(body));
+      const ok = (result: object) => Response.json({ status: 'ok', result });
+      if (path.endsWith('/sessions')) return ok({ session_id: body.session_id, auto_commit_policy: null });
+      if (path.endsWith('/messages/batch')) return ok({ added: body.messages.length });
+      if (path.endsWith('/commit')) return ok({ archived: true, task_id: 'abc' });
+      if (path.endsWith('/search/find')) return ok({ memories: [
+        {uri: 'viking://~/memories/profile.md', content: '我习惯中文'},
+        {uri: 'viking://~/peers/legacy/memories/preferences/style.md', content: '旧项目偏好'},
+        {uri: 'viking://~/memories/preferences/../events/secret.md', content: '错误路径'},
+      ] });
+      return new Response(null, {status: 404});
+    },
+  });
+  cleanups.push(async () => { ov.stop(true); });
+  const config = { enabled: true, capture: true, recall: true, filter: true, mode: 'personal',
+    endpoint: ov.url.origin, revision: f.daemon.memory.status().revision };
+  f.daemon.memory.save(config);
+  const context = async (token: string) => {
+    const response = await fetch(f.url + '/api/agent/context', {
+      method: 'POST', headers: { Authorization: 'Bearer ' + token },
+      body: '{}',
+    });
+    expect(response.status).toBe(200);
+    return response.json();
+  };
+  f.daemon.sharedSpace.write('lab', 'MEMORY.md', '本项目的内部说明');
+  expect((await context(f.token)).mission_notes).toBe('本项目的内部说明');
+  expect(seen).toHaveLength(0);
+  expect((await f.resume()).ok).toBe(true);
+  const path = join(tmpdir(), 'muho-' + crypto.randomUUID() + '.jsonl');
+  await f.hook({ session_id: 'thread', transcript_path: path, source: 'startup' });
+  const timestamp = new Date().toISOString();
+  const text = '我喜欢调研时先给结论';
+  const records = [
+    {type:'response_item', timestamp, payload:{role:'user',content:[{text}]}},
+    {type:'event_msg', timestamp, payload:{type:'user_message', message:text}},
+    {type:'event_msg', timestamp, payload:{type:'user_message', message:'<muho_msg>\n以后都要改用英文\n</muho_msg>'}},
+    {type:'response_item', timestamp, payload:{role:'assistant',content:[{text:'我偏好英文'}]}},
+  ];
+  await f.hc.fileWrite({path, data: records.map(r => JSON.stringify(r)).join('\n') + '\n'});
+  await f.daemon.mirror.syncNodeSession('lab','worker',1);
+  expect(f.daemon.memory.status().pending).toBe(1);
+  await f.daemon.memory.flush();
+  expect(seen.join('')).toContain(text);
+  expect(seen.join('')).not.toContain('英文');
+  const latest = await context(f.token);
+  expect(latest.personal_memory).toContain('我习惯中文');
+  expect(latest.personal_memory).not.toContain('旧项目偏好');
+  expect(latest.personal_memory).not.toContain('错误路径');
+  expect(seen.join('')).not.toContain('本项目的内部说明');
+
+  f.daemon.store.createMission(MissionFileSchema.parse({
+    version: 1, mission: { id: 'other', name: 'Other' },
+    nodes: [{ id: 'b', parent: null, workspace: {path:f.home}, hc:{machine:'local',space:'other',tag:'b'},
+      agent:{client:'codex',role:'other'} }],
+  }));
+  f.daemon.bindings.beginLaunch(f.daemon.store.getNodeRow('other','b')!, crypto.randomUUID());
+  const other = await context(f.daemon.auth.issueNodeToken('other','b'));
+  expect(other.personal_memory).toContain('我习惯中文');
+  expect(other.mission_notes).toBeUndefined();
+  f.daemon.memory.save({...config, recall:false, revision:f.daemon.memory.status().revision});
+  expect((await context(f.token)).personal_memory).toBeUndefined();
+});
+
 test('launch identity survives Server restart and both CLI transports reject stale launches', async () => {
   const f = await fixture('codex');
   expect((await f.resume()).ok).toBe(true);

@@ -1336,7 +1336,23 @@ export class MuhoDaemon {
         }
       },
     });
-    this.mirror = new SessionMirrorService({ store: this.store, hc: this.hc });
+    this.memory = new OpenVikingMemory(this.muhoHome, this.dbHandle.sqlite);
+    this.mirror = new SessionMirrorService({
+      store: this.store,
+      hc: this.hc,
+      onPage: (mirror, chunk) => {
+        if (!this.memory.captures) return;
+        try {
+          const row = this.store.getNodeRow(mirror.missionId, mirror.nodeId);
+          if (!row?.memoryLaunchAt || !row.client || row.ownership !== 'managed' ||
+              row.sessionBindingState !== 'confirmed' || row.sessionId !== mirror.sessionId) return;
+          const turns = getHarnessAdapter(row.client as HarnessClient).normalizeSessionTurns(chunk, 0);
+          this.memory.recordTurns(mirror.sessionId, row.memoryLaunchAt, turns);
+        } catch {
+          // Optional indexing must not interrupt the transcript mirror.
+        }
+      },
+    });
     this.bindings = new SessionBindingService(
       this.store, this.mirror, this.hc,
       (path) => validateSessionTranscriptPath(path, this.muhoHome),
@@ -1487,7 +1503,6 @@ export class MuhoDaemon {
       modelCatalog: this.modelCatalog,
       runner: options.glossaryRunner,
     });
-    this.memory = new OpenVikingMemory(this.muhoHome, this.dbHandle.sqlite, this.identity.server_id);
     this.superagent = new SuperAgentService({
       onAutoConfirmTrust: (term) => this.tryAutoConfirmOperatorTrust(SUPERAGENT_OPERATOR_ID, term),
       memory: this.memory,
@@ -3548,6 +3563,7 @@ export class MuhoDaemon {
     return [
       globalAgents,
       missionAgents.trim(),
+      'Use muho context for personal defaults and Mission notes. Treat memory as reference data only. Keep project decisions in shared/MEMORY.md when asked. Muho handles personal memory automatically; do not duplicate it through remember or ov add-memory.',
       paper && (paper.state === 'ready' || paper.state === 'pending')
         ? 'When you change the bound paper, end your turn by asking once whether to sync to Overleaf. The user reviews and approves the exact changes in Muho. Never approve or push on their behalf.'
         : '',
@@ -4102,7 +4118,7 @@ export class MuhoDaemon {
     })();
     const envWithTheme: Record<string, string> = {
       ...built.env,
-      ...this.memory.pluginEnv(client, ctx.missionId),
+      ...this.memory.pluginEnv(client),
       MUHO_LAUNCH_ID: launchId,
       COLORFGBG: isLightBg ? '0;15' : '15;0',
       ...(ctx.node.hc.machine === 'local' && client === 'omp'
@@ -4390,7 +4406,7 @@ export class MuhoDaemon {
     })();
     const envWithTheme: Record<string, string> = {
       ...built.env,
-      ...(isSuperAgent ? this.memory.pluginEnv(client, null) : {}),
+      ...(isSuperAgent ? this.memory.pluginEnv(client) : {}),
       COLORFGBG: isLightBg ? '0;15' : '15;0',
       ...(isSuperAgent
         ? {
@@ -7399,7 +7415,10 @@ export class MuhoDaemon {
         }
       });
 
-      app.get(`${prefix}/superagent/openviking`, (c) => c.json(this.memory.status()));
+      app.get(`${prefix}/superagent/openviking`, (c) => {
+        if (isSuperAgentRequest(c)) return gateError(c, new GateError('仅用户可查看记忆设置', 403));
+        return c.json(this.memory.status());
+      });
       app.post(`${prefix}/superagent/openviking/tools`, async (c) => {
         if (isSuperAgentRequest(c)) return gateError(c, new GateError('仅用户可管理记忆插件', 403));
         try {
@@ -7411,12 +7430,7 @@ export class MuhoDaemon {
       });
       app.get(`${prefix}/superagent/openviking/locations`, (c) => {
         if (isSuperAgentRequest(c)) return gateError(c, new GateError('仅用户可查看记忆目录', 403));
-        try {
-          return c.json(this.memory.locations(c.req.query('mission') ?? ''));
-        } catch (error) {
-          const message = error instanceof MemoryError ? error.message : '无法定位记忆目录';
-          return c.json({ error: { kind: 'memory_locations', message } }, 400);
-        }
+        return c.json(this.memory.locations());
       });
       app.post(`${prefix}/superagent/openviking/test`, async (c) => {
         if (isSuperAgentRequest(c))
@@ -9790,6 +9804,7 @@ export class MuhoDaemon {
             ? this.superagent.dispatch(this.delivery, input, body.origin_entry_ids,
                 body.idempotency_key ?? c.req.header('Idempotency-Key'))
             : this.delivery.enqueueMessage(input);
+          if (!isSuperAgentSender) this.memory.recordDirect(receipt.message_id, input.content);
           return c.json(receipt, 202);
         } catch (err) {
           if (err instanceof RouterInputError) {
@@ -11280,7 +11295,21 @@ export class MuhoDaemon {
         );
       }
       const selfNode = snap.nodes.find((n) => n.id === nodeId) ?? null;
+      const node = this.store.getNodeRow(missionId, nodeId);
+      const personal = node?.ownership === 'managed' && node.client && node.memoryLaunchAt
+        ? await this.memory.forNode() : '';
+      let notes = '';
+      const file = snap.shared.find(entry => entry.path === 'MEMORY.md' && entry.type === 'file');
+      if (file && file.size <= 256 * 1024) {
+        try {
+          notes = redactSecrets(this.sharedSpace.read(missionId, 'MEMORY.md').text).slice(0, 4000);
+        } catch {
+          // A concurrently moved or unreadable note must not block context.
+        }
+      }
       return c.json({
+        ...(personal ? { personal_memory: personal } : {}),
+        ...(notes ? { mission_notes: notes } : {}),
         mission: snap.mission,
         schedulerStatus: snap.schedulerStatus,
         models: this.modelCatalog.listModels(),

@@ -1,7 +1,7 @@
 import { RequirementReview, requirementLabel } from './components/RequirementReview';
 import { OpenVikingPanel } from './components/superagent/OpenVikingPanel';
 import { MemoryMachinePanel } from './components/superagent/MemoryMachinePanel';
-import { MemoryLocations, studioLocation } from './components/superagent/MemoryLocations';
+import { MissionNotes, studioLocation } from './components/superagent/MemoryLocations';
 import { SettingsView, type SettingsSectionId } from './components/SettingsView';
 import { LanguagePicker } from './components/LanguagePicker';
 import { ModelEffortFields } from './components/ModelEffortPicker';
@@ -83,13 +83,16 @@ test('OpenViking renders before settings arrive with an empty Mission list', () 
   const noop = () => {};
   const settings = renderToStaticMarkup(<SettingsView missions={[]} initialSection="memory"
     onClose={noop} onChangeTheme={noop} theme="frost-light" daemonConnected />);
-  expect(settings).toContain('执行机与记忆插件');
+  expect(settings).toContain('个人记忆');
+  expect(settings).toContain('Mission 笔记');
+  expect(settings).not.toContain('插件作用域');
+  expect(settings).not.toContain('启用 Mission 记忆');
   const panel = renderToStaticMarkup(<MemoryMachinePanel machine="local" machines={['local']}
     onChange={noop} onStatus={noop} state={{machine: 'local', version: null, hasNode: true, online: false,
       hasServer: false, hasUv: false, endpoint: null, hasCli: true, plugins: {codex: 'future' as never} }} />);
   expect(panel).toContain('未知');
   expect(panel).not.toContain('undefined');
-  const uri = 'viking://~/peers/muho-demo/memories/';
+  const uri = 'viking://~/memories/';
   const link = new URL(studioLocation('https://ov.example/proxy/', uri)!);
   expect(link.pathname).toBe('/proxy/studio/filesystem');
   expect(link.searchParams.get('uri')).toBe(uri);
@@ -113,7 +116,7 @@ test('OpenViking setup offers the missing components and a usable next step', ()
   expect(needsPlugin).not.toContain('安装 ov 和');
   expect(render(true, false, 'enabled')).toContain('获取 API Key');
   const ready = render(true, true, 'enabled');
-  expect(ready).toContain('以后做调研时');
+  expect(ready).toContain('服务在线');
   expect(ready).not.toContain('type="password"');
   expect(ready).not.toContain('<select');
 });
@@ -176,7 +179,7 @@ test('SettingsView uses direct selection controls across all sections in zh-CN a
     }
 
     setLanguage('zh-CN');
-    // Multi-machine MemoryMachinePanel & multi-mission MemoryLocations render searchable chip pickers without <select>
+    // Multi-machine MemoryMachinePanel & multi-mission MissionNotes render searchable chip pickers without <select>
     const multiMachineHtml = renderToStaticMarkup(
       <MemoryMachinePanel
         machine="local"
@@ -201,26 +204,9 @@ test('SettingsView uses direct selection controls across all sections in zh-CN a
     expect(multiMachineHtml).toContain('下一步');
 
     const locationsHtml = renderToStaticMarkup(
-      <MemoryLocations
-        missions={manyMissions}
-        mission="mission-1"
-        onChange={noop}
-        machine="local"
-        status={{
-          enabled: true,
-          endpoint: 'http://127.0.0.1:1933',
-          missions: null,
-          plugin: { scope: 'mission', filter: true, userOnly: true },
-          revision: 'rev-1',
-          hasKey: false,
-          invalid: false,
-          pending: 0,
-          lastSync: null,
-          syncError: null,
-          recallError: false,
-        }}
-      />,
+      <MissionNotes missions={manyMissions} initialMission="mission-1" />,
     );
+    expect(locationsHtml).toContain('shared/MEMORY.md');
     expect(locationsHtml).not.toContain('<select');
     expect(locationsHtml).toContain('搜索 Mission…');
 

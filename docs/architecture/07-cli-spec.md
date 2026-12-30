@@ -219,7 +219,7 @@ muho terminal restart <node_id> [-m <id>] [--cmd <shell_command>] [--workspace <
 muho terminal rm <node_id> [-m <id>] [--keep-terminal]
 ```
 
-Node 模式下，`muho context --delivery M-…` 通过 `POST /api/agent/context` 读取本节点的消息正文。仅限 `delivering / delivered / unconfirmed`，有版本检查的消息需通过只读复核。普通 `muho context` 仍返回 Mission 上下文。
+Node 模式下，`muho context --delivery M-…` 通过 `POST /api/agent/context` 读取本节点的消息正文。仅限 `delivering / delivered / unconfirmed`，有版本检查的消息需通过只读复核。普通节点 `muho context` 还可带有 `personal_memory` 和 `mission_notes` 参考字段。后者只取当前 Mission 的 shared/MEMORY.md，文件超过 256 KiB 时跳过，其他文件最多展示 4000 字符。完整笔记使用 `muho shared read MEMORY.md`。
 
 ---
 

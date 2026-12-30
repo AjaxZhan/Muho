@@ -1565,13 +1565,11 @@ export interface OpenVikingSettings {
   revision: string;
   enabled: boolean;
   endpoint: string;
-  missions: string[] | null;
+  mode: 'personal';
+  capture: boolean;
+  recall: boolean;
+  filter: boolean;
   apiKey?: string;
-  plugin?: {
-    scope: 'inherit' | 'off' | 'mission' | 'shared';
-    filter: boolean;
-    userOnly: boolean;
-  };
 }
 
 export type MemoryHost = 'codex' | 'claude' | 'opencode' | 'agy' | 'kimi' | 'pi' | 'mcode';
@@ -1594,13 +1592,9 @@ export type MemoryToolRequest =
   | { action: 'cloud'; machine: string; apiKey: string }
   | { action: 'connect'; machine: string; endpoint: string; apiKey: string };
 
-export interface MemoryLocations {
-  revision: string;
-  paths: Array<{kind: 'mission' | 'shared' | 'bot' | 'personal'; uri: string}>;
-}
-
 export interface OpenVikingStatus extends Omit<OpenVikingSettings, 'apiKey'> {
   invalid: boolean;
+  needsReview: boolean;
   hasKey: boolean;
   pending: number;
   lastSync: number | null;
@@ -1621,8 +1615,19 @@ export const daemonApi = {
       method: 'POST', body: JSON.stringify(request),
     });
   },
-  openVikingLocations(mission: string) {
-    return daemonFetch<MemoryLocations>(memoryPath + '/locations?mission=' + encodeURIComponent(mission));
+  readMissionNotes(id: string) {
+    return daemonFetch<{text: string; sha256: string}>(
+      `/api/ui/missions/${encodeURIComponent(id)}/shared/file?path=MEMORY.md`,
+    );
+  },
+  saveMissionNotes(id: string, content: string, sha256: string | null) {
+    return daemonFetch<{sha256: string}>(`/api/ui/missions/${encodeURIComponent(id)}/shared/file`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        path: 'MEMORY.md', content, mode: sha256 ? 'overwrite' : 'create_only',
+        ...(sha256 ? {sha256} : {}),
+      }),
+    });
   },
   getOpenViking() {
     return daemonFetch<OpenVikingStatus>(memoryPath);

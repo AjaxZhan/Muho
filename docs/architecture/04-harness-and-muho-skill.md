@@ -135,19 +135,15 @@ Server 在用户输入投递前按来源与 Mission 从 SQLite 召回已处理�
 
 同来源、同项目合批时，Server 收集每条输入的直接引用，优先召回被引用的答复。长消息摘录保留开头和结尾，按转义后的字节数分配预算。单条回答继承所回复条目的项目与节点焦点，方便后续引用。
 
-#### 可选 OpenViking 记忆
+#### OpenViking 个人记忆
 
-在「设置 → 记忆 → 更多设置 → Muho Bot 记忆」开启。Muho Server 直连已有的 OpenViking HTTP 服务，按 0.5.10 接口验证。服务端需配置向量与提取模型。默认关闭，启用后开始提交新处理的用户输入与已验收结论。外部服务和它配置的模型会处理脱敏后的文本。项目范围可限定为指定 Mission。全选时，未归属项目的对话使用本来源的独立空间。
+「设置 → 记忆 → 个人记忆」由 Muho Server 连接一个 OpenViking 用户。默认关闭，开启后，所有 Mission 的受管节点与 Bot 共用个人偏好和画像。项目常驻规则沿用各自的 AGENTS.md，项目经验由用户或依其要求在 `shared/MEMORY.md` 编辑。个人偏好是参考信息，当前指令和 Mission 约定优先。
 
-Server 从连接 ID、认证消息来源、Mission ID 和创建时间派生 peer。不同渠道分别保存记忆。引用仅在来源相同时用于定位项目，多个候选项目冲突时跳过。请求仅检索该 peer 的 memories 目录，并复核返回路径。原生会话和 Node 轮换沿用同一个项目空间。Router 投递时优先携带本地历史，在 8 KiB 剩余空间内追加最多三条记忆。任务确定项目后，派发给执行节点前按任务目标再检索。检索上限 300 ms，失败时继续本地流程。`<muho_memory>` 仅作历史参考，不能修改授权、调度或验收条件。
+Server 统一处理 Bot 已处理的用户消息、人工 Operator 的直达消息和受管节点确认的主会话增量镜像。镜像只考虑时间可核实且在本次启动和启用采集之后的用户输入，跳过工具、助手、启动块及投递副本。同一会话两秒内的相同候选合并，覆盖 Codex 双记录及分页重读。内部通信过滤默认开启，拒绝包含 Muho 信封或批次标记的消息。关闭该选项仍排除系统投递副本。中英文规则预筛个人习惯和背景，排除明显的一次性或项目限定句；这是启发式筛选。候选脱敏后最多 4000 字符，每批至多 8 条，禁用自动提交。创建会话时指定 Self 开启、Peer 关闭、类型限 profile 和 preferences。只有 OpenViking 决定实际提取内容。丢失回执时校验归档和原消息后补缺重试。
 
-普通输入等待约 15 秒合并，验收后优先入队。每个 peer 顺序提交，每批最多八条。会话关闭服务端自动提交，只提取 peer 的事件、实体和偏好。Server 持久跟踪 commit 返回的任务，丢失回执时按批次会话检查消息与归档，按 ID、角色、peer 和正文核对后仅补缺项。归档失败使用归档摘要核对后重试。关闭或修改连接会中止在途请求。同步完成代表归档任务结束，实际提取数量取决于模型。
+普通节点通过 `muho context` 读取偏好；Router 在接收用户消息和下发任务前召回。检索只发送预设主题，限定当前用户的 `memories/preferences/` 与 `memories/profile.md`，返回时复核路径。最多三条、每条 600 字符；节点预算 4 KiB，Bot 与历史合计 8 KiB，超时 600 ms。服务离线时继续本地流程。
 
-#### 执行机 OpenViking 插件
-
-「设置 → 记忆」支持在所选执行机检测与安装 ov、OpenViking Server 和官方记忆插件。Codex 通过插件清单与 TOML 启用标志检测，Claude Code 通过原生插件列表检测，其他受支持的 Agent 通过插件目录或 Hook 登记检测安装。实际 Hook 加载与信任状态以 Agent 为准。首次接入按 Agent、连接和跨会话示例引导。用户选择 Agent 并点击安装后，按检测结果将所缺插件和 CLI 一起交给 OpenViking 官方安装器，允许它补齐依赖。安装中断时重新检测，保留可用组件。可选火山引擎托管连接、自定义地址或在所选机器部署。安装服务端后由用户在执行机运行 `openviking-server init`、`doctor`、启动服务。接入使用执行机自己的 ov 用户配置。新建连接由用户指定目标机器与地址并显式激活。
-
-默认沿用插件配置。选择按 Mission 或共享模式后，Server 在准备新启动和恢复的受管 Agent 环境时注入 `OPENVIKING_PEER_ID` 与 `OPENVIKING_RECALL_PEER_SCOPE=actor`，保留个人记忆。只有支持相应环境变量的插件可应用策略。自定义凭据来源、项目配置或第三方插件版本可能影响解析。过滤开关在进程环境中设置 `OPENVIKING_CAPTURE_FILTERS` 和 `OPENVIKING_RECALL_QUERY_FILTERS`，按开头的 Muho 信封或批次前缀跳过整条输入，包括批次内转交的用户消息。仅用户输入模式关闭助手和工具回显采集。过滤可避免节点间转述混入记忆，适用于自动采集与查询，主动工具调用另行处理。Bot 仍通过原始用户条目和验收流程写入。受管模式下 Router、关闭模式以及名单外节点请求插件跳过自动处理。纯 Terminal 和已经运行的进程保持原环境。
+受管节点及 Router 启动时向兼容的官方插件传入 `OPENVIKING_BYPASS_SESSION=1`、`OPENVIKING_MEMORY_ENABLED=0`、`OPENVIKING_AUTO_CAPTURE=0`、`OPENVIKING_AUTO_RECALL=0` 和 `OPENVIKING_PEER_SOURCE=none`。更新后需重启已有进程。独立 CLI、插件与执行机连接继续在安装工具内管理；Muho Server 的个人连接独立保存。直接在 Server 所在机器自建时可安装 uv、Python 和 OpenViking Server，再按向导初始化模型并启动服务。
 
 ### 7.2 会话轮换
 

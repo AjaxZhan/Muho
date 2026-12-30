@@ -60,6 +60,7 @@ export const nodes = sqliteTable(
     sessionId: text('session_id'),
     rolloutPath: text('rollout_path'),
     sessionLaunchId: text('session_launch_id'),
+    memoryLaunchAt: integer('memory_launch_at'),
     sessionBindingState: text('session_binding_state', {
       enum: ['confirmed', 'pending_new', 'conflict', 'child_view', 'invalid_child'],
     }),

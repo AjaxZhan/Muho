@@ -10,7 +10,6 @@ import {
   LoaderCircle,
   RefreshCw,
   Server,
-  Sparkles,
   Terminal,
 } from 'lucide-react';
 import { daemonApi, type MemoryHost, type MemoryMachine, type MemoryToolRequest } from '../../api/daemonClient';
@@ -27,7 +26,7 @@ const primary =
 const field =
   'w-full min-w-0 rounded-lg border border-hairline bg-surface px-3 py-2 text-[13px] text-primary placeholder:text-muted focus:border-accent focus:outline-none';
 const guide = 'https://docs.openviking.ai/zh/agents/onboarding';
-const consoleUrl = 'https://console.volcengine.com/vikingdb/openviking/region%3Aopenviking%2Bcn-beijing';
+export const consoleUrl = 'https://console.volcengine.com/vikingdb/openviking/region%3Aopenviking%2Bcn-beijing';
 
 interface Props {
   machine: string;
@@ -36,13 +35,9 @@ interface Props {
   onChange: (machine: string) => void;
   onStatus: (value?: MemoryMachine) => void;
   preferred?: MemoryHost;
-  paused?: boolean;
-  onConfigure?: () => void;
-  onUseMission?: () => void;
-  saving?: boolean;
 }
 
-function OfficialLink({ url, label }: { url: string; label: string }) {
+export function OfficialLink({ url, label }: { url: string; label: string }) {
   return (
     <a
       href={url}
@@ -140,10 +135,6 @@ export function MemoryMachinePanel({
   onChange,
   onStatus,
   preferred,
-  paused,
-  onConfigure,
-  onUseMission,
-  saving,
 }: Props) {
   const [busy, setBusy] = useState<MemoryToolRequest['action'] | 'server' | null>(null);
   const [selected, setSelected] = useState<MemoryHost>();
@@ -151,7 +142,6 @@ export function MemoryMachinePanel({
   const [provider, setProvider] = useState<'cloud' | 'custom' | 'local'>('cloud');
   const [endpoint, setEndpoint] = useState('');
   const [key, setKey] = useState('');
-  const [copied, setCopied] = useState(false);
   const [copiedLocalCmd, setCopiedLocalCmd] = useState(false);
   const [error, setError] = useState('');
   const sequence = useRef(0);
@@ -245,7 +235,6 @@ export function MemoryMachinePanel({
     setSelected(undefined);
     setProvider('cloud');
     setEndpoint('');
-    setCopied(false);
     setCopiedLocalCmd(false);
     void run({ action: 'inspect', machine });
     return () => {
@@ -262,7 +251,6 @@ export function MemoryMachinePanel({
   const refreshing = busy === 'inspect';
   const connecting = busy === 'cloud' || busy === 'connect';
   const machineLabel = machine === 'local' ? tr('Muho Server 所在机器') : machine;
-  const example = tr('以后做调研时，聊天里只给我两条结论，详细内容放进报告。');
   const localCmd = 'openviking-server init\nopenviking-server doctor\nopenviking-server';
 
   const step1Done = Boolean(state?.hasCli && installed);
@@ -273,7 +261,6 @@ export function MemoryMachinePanel({
     : state?.hasCli && (step1Done || editing)
       ? 'current'
       : 'upcoming';
-  const step3Status: 'done' | 'current' | 'upcoming' = ready && !editing ? 'current' : 'upcoming';
 
   const readinessPill = (() => {
     if (!state && !error) {
@@ -375,7 +362,7 @@ export function MemoryMachinePanel({
               <SetupStep
                 status={step1Status}
                 index={1}
-                title={tr('选择要记住你偏好的 Agent')}
+                title={tr('安装独立 CLI 和插件')}
                 badge={
                   state.hasCli ? (
                     <span className="rounded-md border border-hairline bg-canvas px-2 py-0.5 font-mono-code text-[11px] text-muted">
@@ -387,7 +374,7 @@ export function MemoryMachinePanel({
                 {clients.length > 0 && (
                   <div
                     role="radiogroup"
-                    aria-label={tr('选择要记住你偏好的 Agent')}
+                    aria-label={tr('安装独立 CLI 和插件')}
                     className="grid grid-cols-2 sm:grid-cols-3 gap-2"
                   >
                     {clients.map((client) => {
@@ -495,7 +482,7 @@ export function MemoryMachinePanel({
               <SetupStep
                 status={step2Status}
                 index={2}
-                title={state.online ? tr('服务在线') : tr('连接记忆服务')}
+                title={state.online ? tr('服务在线') : tr('执行机上的 ov 连接')}
               >
                 {!state.hasCli ? (
                   <p className="text-[12px] text-muted">
@@ -550,7 +537,7 @@ export function MemoryMachinePanel({
                     )}
 
                     <OptionCardGroup<'cloud' | 'custom' | 'local'>
-                      ariaLabel={tr('连接记忆服务')}
+                      ariaLabel={tr('执行机上的 ov 连接')}
                       columns={3}
                       value={provider}
                       disabled={!!busy}
@@ -715,77 +702,7 @@ export function MemoryMachinePanel({
                 )}
               </SetupStep>
 
-              {/* STEP 3: Try Cross-Session Memory */}
-              <SetupStep status={step3Status} index={3} title={tr('试试跨会话记忆')}>
-                {!ready ? (
-                  <p className="text-[12px] text-muted">
-                    {tr('插件启用并连接服务后，在同一 Mission 里开两次对话试试。')}
-                  </p>
-                ) : paused ? (
-                  <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/30 bg-amber-500/[0.08] px-3.5 py-2.5">
-                    <span className="text-[12.5px] text-amber-800 dark:text-amber-200">
-                      {tr('当前节点记忆已关闭，前往设置')}
-                    </span>
-                    <button type="button" className={button} onClick={onConfigure}>
-                      {tr('配置')}
-                    </button>
-                  </div>
-                ) : (
-                  <div className="space-y-3">
-                    {onUseMission && (
-                      <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-accent/35 bg-accent-soft/60 px-3.5 py-2.5">
-                        <div className="flex items-start gap-2 min-w-0 flex-1">
-                          <Sparkles className="mt-0.5 h-4 w-4 shrink-0 text-accent" />
-                          <p className="text-[12px] leading-relaxed text-primary">
-                            {tr(
-                              '当前沿用插件设置。按 Mission 记忆可让同一项目的节点共享偏好，并过滤 Muho 内部通信。',
-                            )}
-                          </p>
-                        </div>
-                        <button
-                          type="button"
-                          className={primary}
-                          disabled={saving || !!busy}
-                          onClick={onUseMission}
-                        >
-                          {saving ? tr('保存中…') : tr('启用 Mission 记忆')}
-                        </button>
-                      </div>
-                    )}
 
-                    <p className="text-[12.5px] text-secondary">
-                      {tr('重启 {0}，按提示信任 OpenViking Hooks。在节点终端直接告诉它：', name)}
-                    </p>
-
-                    <div className="flex flex-wrap items-center gap-3 rounded-xl border border-accent/30 bg-accent-soft/55 px-3.5 py-3 text-primary">
-                      <blockquote className="min-w-0 flex-1 text-[13px] font-medium leading-relaxed">
-                        “{example}”
-                      </blockquote>
-                      <button
-                        type="button"
-                        className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-accent/35 bg-surface px-2.5 py-1.5 text-[12px] font-medium text-accent hover:bg-elevated transition-colors cursor-pointer"
-                        onClick={async () => {
-                          try {
-                            await navigator.clipboard.writeText(example);
-                            setCopied(true);
-                            window.setTimeout(() => setCopied(false), 1800);
-                          } catch {
-                            setError(tr('复制失败'));
-                          }
-                        }}
-                      >
-                        {copied ? <Check size={13} className="text-emerald-500" /> : <Copy size={13} />}
-                        <span>{copied ? tr('已复制') : tr('复制')}</span>
-                      </button>
-                    </div>
-
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-secondary">
-                      <p>{tr('正常退出并等待同步。在同一 Mission 新开会话，问“我希望怎么收到调研结果？”')}</p>
-                      <OfficialLink url={guide} label={tr('官方接入指南')} />
-                    </div>
-                  </div>
-                )}
-              </SetupStep>
             </div>
           )}
 

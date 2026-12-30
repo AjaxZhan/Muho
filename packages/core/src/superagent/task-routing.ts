@@ -610,7 +610,7 @@ export class TaskRoutingService {
         .offset(1)
         .limit(1)
         .get();
-      const memory = await this.router.memory?.recall(replay.originIds, replay.selection.goal, replay.missionId);
+      const memory = await this.router.memory?.recall(replay.originIds);
       return this.send(replay, previous, undefined, memory);
     }
     const source = this.source(input.entryId, input.missionId, input.cardId);
@@ -675,7 +675,7 @@ export class TaskRoutingService {
       });
     try {
       if (node) await this.runtime.launch(missionId, node, restore);
-      const memory = await this.router.memory?.recall(round.originIds, input.goal, missionId);
+      const memory = await this.router.memory?.recall(round.originIds);
       return this.send(round, previous, restore, memory);
     } catch (error) {
       if (this.read(round.id).phase === 'preparing') await this.cancel(round.id);
@@ -1008,7 +1008,6 @@ export class TaskRoutingService {
           },
           false,
         );
-        this.router.memory?.record(entry.id, { mission: missionId, origins: originIds });
         this.store.db
           .update(taskRounds)
           .set({

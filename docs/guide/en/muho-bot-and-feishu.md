@@ -20,9 +20,15 @@ muho superagent history --search "ablation"
 
 Long orchestrator chats get slow and lose prompt cache hits. Muho Bot keeps each session prefix append-only and automatically rotates into a fresh native session once idle after `auto_rotate_turns` (default `40`).
 
-Before new user input arrives, Muho Server automatically recalls relevant recent and keyword-matched turns (`<muho_history>`). Curated cross-Mission notes live in `$MUHO_HOME/superagent/MEMORY.md` (append explicitly via `muho superagent rotate --summary "..."`), and an optional external OpenViking memory service can be enabled in **Settings → Memory → More settings → Muho Bot memory**.
+Before new user input arrives, Muho Server automatically recalls relevant recent and keyword-matched turns (`<muho_history>`). Curated cross-Mission notes live in `$MUHO_HOME/superagent/MEMORY.md` (append explicitly via `muho superagent rotate --summary "..."`).
 
-In **Settings → Memory**, select the machine and Agent. For Codex, choose **Install ov and the Codex plugin**. The official installer installs missing components. Keep a working connection or choose Volcengine Cloud, an existing endpoint, or self-hosting. Choose **Enable Mission memory** to filter internal messages and share preferences within each Mission. Restart the Agent and try the example across two conversations. The memory button next to a Mission opens its folder list. Choose **Open Studio** to inspect the saved entries.
+### Personal preferences and Mission notes
+
+1. Open **Settings → Memory**, enable **Personal memory**, and choose a cloud, existing or self-hosted service. Test the connection and save.
+2. Restart existing managed Agents. Try telling one “I prefer research reports to start with the conclusion.” After sync, ask about your preferences in a different Mission. Inspect the result in **Manage my memory**.
+3. Use **Mission notes** for project decisions. Notes live in that Mission’s `shared/MEMORY.md`. Nodes get an excerpt with `muho context`.
+
+The Bot and managed nodes on a Server share one OpenViking user. Capture and recall have separate switches. English and Chinese preference cues select candidate user messages for redaction and extraction. Previous project data stays in its original location. Standalone CLI and plugin setup is available under installation tools.
 
 ## Quiet Event Gate & Live Attention
 

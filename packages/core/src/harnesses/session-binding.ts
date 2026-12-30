@@ -195,6 +195,7 @@ export class SessionBindingService {
       .update(nodes)
       .set({
         sessionLaunchId: launchId,
+        memoryLaunchAt: Date.now(),
         sessionSequence: 0,
         bindingVersion: row.bindingVersion + 1,
       })
@@ -207,6 +208,7 @@ export class SessionBindingService {
       .update(nodes)
       .set({
         sessionLaunchId: randomUUID(),
+        memoryLaunchAt: null,
         sessionSequence: 0,
         bindingVersion: row.bindingVersion + 1,
       })
@@ -221,7 +223,7 @@ export class SessionBindingService {
     if (latest?.sessionLaunchId !== launchId) return;
     this.store.db
       .update(nodes)
-      .set({ sessionLaunchId: randomUUID(), sessionSequence: 0 })
+      .set({ sessionLaunchId: randomUUID(), memoryLaunchAt: null, sessionSequence: 0 })
       .where(key(row))
       .run();
     const revoked = this.store.getNodeRow(row.missionId, row.id)!;

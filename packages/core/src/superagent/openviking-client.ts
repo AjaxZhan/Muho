@@ -34,7 +34,6 @@ class MissingRecord extends MemoryError {}
 
 type Message = {
   source_message_ids: string[];
-  peer_id: string;
   role: string;
   turn_id: string;
   created_at: string;
@@ -46,7 +45,7 @@ const archive = z.object({
   messages_sha256: z.string().optional(),
   messages: z.array(
     z.object({
-      peer_id: z.string(),
+      peer_id: z.string().nullish(),
       role: z.string(),
       source_message_ids: z.array(z.string()),
       parts: z.array(z.object({ text: z.string().optional() })),
@@ -60,10 +59,9 @@ export class OpenVikingClient {
     private signal: AbortSignal,
   ) {}
 
-  private async request(path: string, peer: string, body?: unknown, timeout = 5000) {
+  private async request(path: string, body?: unknown, timeout = 5000) {
     const headers = new Headers({
       'Content-Type': 'application/json',
-      'X-OpenViking-Actor-Peer': peer,
     });
     if (this.config.apiKey) headers.set('X-API-Key', this.config.apiKey);
     const response = await fetch(this.config.endpoint + path, {
@@ -85,9 +83,9 @@ export class OpenVikingClient {
     return payload.result ?? payload;
   }
 
-  private async lookup(path: string, peer: string) {
+  private async lookup(path: string) {
     try {
-      return await this.request(path, peer);
+      return await this.request(path);
     } catch (error) {
       if (error instanceof MissingRecord) return null;
       throw error;
@@ -96,10 +94,10 @@ export class OpenVikingClient {
 
   async probe() {
     const health = z.object({ status: z.literal('ok'), version: z.string() });
-    const { version } = health.parse(await this.request('/health', 'muho-probe'));
-    z.object({ status: z.literal('ready') }).parse(await this.request('/ready', 'muho-probe'));
+    const { version } = health.parse(await this.request('/health'));
+    z.object({ status: z.literal('ready') }).parse(await this.request('/ready'));
     try {
-      await this.find('muho-probe', 'Muho', 5000);
+      await this.find('Muho', 5000);
     } catch (error) {
       if (error instanceof MemoryError) throw error;
       throw new MemoryError('服务可达，请检查向量检索配置');
@@ -107,14 +105,13 @@ export class OpenVikingClient {
     return version;
   }
 
-  async find(peer: string, query: string, timeout = 300) {
-    const prefix = `/peers/${peer}/memories/`;
+  async find(query: string, timeout = 600) {
     const result = await this.request(
       '/api/v1/search/find',
-      peer,
       {
         query: redactSecrets(query).slice(0, 1500),
-        target_uri: `viking://~${prefix}`,
+        context_type: 'memory',
+        target_uri: ['viking://~/memories/preferences/', 'viking://~/memories/profile.md'],
         level: 2,
         limit: 3,
         read_content: true,
@@ -135,7 +132,9 @@ export class OpenVikingClient {
     const records: string[] = [];
     for (const hit of hits.memories.slice(0, 3)) {
       const path = hit.uri.replace(/^viking:\/\/(?:user\/[^/]+|~)\//, '/');
-      if (path === hit.uri || !path.startsWith(prefix) || path.includes('..')) continue;
+      if (path === hit.uri || /[\\%?#]|(?:^|\/)\.{1,2}(?:\/|$)/.test(path)) continue;
+      if (path !== '/memories/profile.md' && !/^\/memories\/preferences\/[^/]+\.md$/.test(path))
+        continue;
       const text = (hit.content || hit.abstract)?.trim();
       if (text) records.push(redactSecrets(text).slice(0, 600));
     }
@@ -144,16 +143,10 @@ export class OpenVikingClient {
 
   // One immutable batch per session. A lost acknowledgement must be reconciled
   // against the active context or its single archive before appending again.
-  async sync(
-    peer: string,
-    session: string,
-    messages: Message[],
-    resume: boolean,
-    task: string | null,
-  ) {
+  async sync(session: string, messages: Message[], resume: boolean, task: string | null) {
     const root = `/api/v1/sessions/${session}`;
     if (task) {
-      const result = await this.lookup(`/api/v1/tasks/${encodeURIComponent(task)}`, peer);
+      const result = await this.lookup(`/api/v1/tasks/${encodeURIComponent(task)}`);
       if (result) {
         const state = z.object({ status: z.string() }).parse(result);
         if (state.status === 'completed') return null;
@@ -162,17 +155,17 @@ export class OpenVikingClient {
       }
     }
 
-    const existing = resume ? await this.lookup(root, peer) : null;
+    const existing = resume ? await this.lookup(root) : null;
     let pending = messages;
     if (!existing) {
       if (task) throw new MemoryError('回执待核实');
-      const created = await this.request('/api/v1/sessions', peer, {
+      const created = await this.request('/api/v1/sessions', {
         session_id: session,
         auto_commit_policy: null,
         memory_policy: {
-          self: { enabled: false },
-          peer: { enabled: true },
-          memory_types: ['events', 'entities', 'preferences'],
+          self: { enabled: true },
+          peer: { enabled: false },
+          memory_types: ['profile', 'preferences'],
         },
       });
       z.object({ session_id: z.literal(session), auto_commit_policy: z.null() }).parse(created);
@@ -188,7 +181,7 @@ export class OpenVikingClient {
       const archived = meta.commit_count > 0;
       if (task && !archived) throw new MemoryError('归档待核实');
       const snapshot = archive.parse(
-        await this.request(root + (archived ? '/archives/archive_001' : '/context'), peer),
+        await this.request(root + (archived ? '/archives/archive_001' : '/context')),
       );
       if (!archived && snapshot.messages.length !== meta.message_count)
         throw new MemoryError('上下文不完整，待核实');
@@ -197,7 +190,7 @@ export class OpenVikingClient {
         if (
           !sent ||
           item.role !== sent.role ||
-          item.peer_id !== peer ||
+          !!item.peer_id ||
           item.source_message_ids.length !== 1 ||
           item.source_message_ids[0] !== sent.source_message_ids[0] ||
           item.parts.map((p) => p.text).join('') !== sent.content
@@ -207,7 +200,7 @@ export class OpenVikingClient {
       pending = messages.slice(snapshot.messages.length);
       if (archived) {
         if (!pending.length && snapshot.status === 'failed' && snapshot.messages_sha256) {
-          const result = await this.request(`${root}/archives/archive_001/retry`, peer, {
+          const result = await this.request(`${root}/archives/archive_001/retry`, {
             expected_messages_sha256: snapshot.messages_sha256,
           });
           return z.object({ task_id: z.string().min(1) }).parse(result).task_id;
@@ -217,10 +210,10 @@ export class OpenVikingClient {
       }
     }
     if (pending.length) {
-      const response = await this.request(`${root}/messages/batch`, peer, { messages: pending });
+      const response = await this.request(`${root}/messages/batch`, { messages: pending });
       z.object({ added: z.literal(pending.length) }).parse(response);
     }
-    const receipt = await this.request(`${root}/commit`, peer, { keep_recent_count: 0 });
+    const receipt = await this.request(`${root}/commit`, { keep_recent_count: 0 });
     return z.object({ task_id: z.string().min(1), archived: z.literal(true) }).parse(receipt)
       .task_id;
   }

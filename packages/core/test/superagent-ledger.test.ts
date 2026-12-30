@@ -176,7 +176,7 @@ test('OpenViking is opt-in, protects credentials and preserves damaged config', 
   const initial = await (await memoryApi('GET')).json();
   expect(initial.enabled).toBe(false);
   const config = {
-    enabled: true, endpoint: 'http://127.0.0.1:1933', missions: ['demo'],
+    enabled: true, mode: 'personal', capture: true, recall: true, filter: true, endpoint: 'http://127.0.0.1:1933',
     apiKey: 'test-value', revision: initial.revision,
   };
   expect((await memoryApi('PUT', { ...config, endpoint: 'http://remote.test' })).status).toBe(400);
@@ -253,50 +253,70 @@ test('OpenViking tools restrict commands, keep keys on stdin, and verify install
   expect((await memoryTools({ action: 'install', machine, target: 'server', includeCli: true })).status).toBe(400);
 });
 
-test('OpenViking managed plugins scope new processes, exclude envelopes and locate the same folder', async () => {
+test('OpenViking legacy settings pause for consent and old pending batches never enter Self', async () => {
   const { memoryApi, restart } = await setup();
-  const second = MissionFileSchema.parse({ version: 1, mission: { id: 'paper', name: 'Paper' }, nodes: [] });
-  daemon.store.createMission(second);
-  const env = (id: string | null) => daemon.memory.pluginEnv('codex', id);
-  expect(env('demo')).toEqual({});
-  const save = async (scope: string, missions: string[] | null = null) => {
-    const response = await memoryApi('PUT', {
-      revision: daemon.memory.status().revision,
-      enabled: false, endpoint: 'http://127.0.0.1:1933', missions,
-      plugin: { scope, filter: true, userOnly: true },
-    });
-    expect(response.status).toBe(200);
+  const file = join(home, 'openviking.json');
+  const previous = {
+    id: crypto.randomUUID(), revision: crypto.randomUUID(), enabled: true,
+    endpoint: 'https://example.test', apiKey: 'prior-key', missions: ['demo'],
+    plugin: { scope: 'mission', filter: true, userOnly: true },
   };
-  await save('mission');
-  const initial = env('demo');
-  expect(initial.OPENVIKING_PEER_ID).toMatch(/^muho-[a-f0-9]{32}$/);
-  expect(env('paper').OPENVIKING_PEER_ID).not.toBe(initial.OPENVIKING_PEER_ID);
-  expect(initial.OPENVIKING_RECALL_PEER_SCOPE).toBe('actor');
-  expect(initial.OPENVIKING_CAPTURE_ASSISTANT_TURNS).toBe('0');
-  expect(initial.OPENVIKING_RECALL_QUERY_FILTERS).toBe(initial.OPENVIKING_CAPTURE_FILTERS);
-  const filter = new RegExp(initial.OPENVIKING_CAPTURE_FILTERS!.split('#')[1]!, 'i');
-  for (const text of ['<muho_msg id="1">', '  <muho_inbox mission="demo">', '[muho_batch id=SAB-1]', '<muho_event>']) {
-    expect(filter.test(text)).toBe(true);
-  }
-  expect(filter.test('请说明 <muho_msg> 的格式')).toBe(false);
-  expect(daemon.memory.pluginEnv('terminal', 'demo')).toEqual({});
-  expect(env(null).OPENVIKING_BYPASS_SESSION).toBe('1');
-  expect(daemon.memory.locations('demo').paths[0]?.uri).toBe(
-    'viking://~/peers/' + initial.OPENVIKING_PEER_ID + '/memories/',
-  );
+  writeFileSync(file, JSON.stringify(previous));
+  const sql = daemon.dbHandle.sqlite;
+  sql.run("INSERT INTO superagent_entries (id, role, created_at) VALUES ('legacy', 'assistant', 1)");
+  sql.run("INSERT INTO openviking_queue(entry_id,connection_id,mission_id,peer,due) VALUES ('legacy',?,'demo','old',0)", [previous.id]);
   await restart();
-  expect(env('demo')).toEqual(initial);
-  await save('shared');
-  expect(env('paper').OPENVIKING_PEER_ID).toBe(env('demo').OPENVIKING_PEER_ID);
-  await save('mission', ['paper']);
-  expect(env('demo').OPENVIKING_AUTO_CAPTURE).toBe('0');
-  await save('off');
-  expect(env('paper').OPENVIKING_AUTO_RECALL).toBe('0');
-  await save('inherit');
-  expect(env('demo')).toEqual({});
+  const state = await (await memoryApi('GET')).json();
+  expect(state).toMatchObject({ mode: 'personal', enabled: false, needsReview: true, hasKey: true, pending: 0 });
+  expect(JSON.stringify(state)).not.toContain('prior-key');
+  expect(JSON.parse(readFileSync(file,'utf8'))).toEqual(previous);
+  expect((await memoryApi('PUT', { ...previous, id: undefined })).status).toBe(400);
+  const response = await memoryApi('PUT', {
+    revision: state.revision, endpoint: state.endpoint, enabled: true, mode: 'personal',
+    filter: true, capture: true, recall: true,
+  });
+  expect(response.status).toBe(200);
+  await restart();
+  expect(daemon.memory.status()).toMatchObject({ enabled: true, hasKey: true, needsReview: false, pending: 0 });
+  expect(daemon.dbHandle.sqlite.query('SELECT count(*) AS n FROM openviking_queue').get()).toEqual({n:1});
+  expect(daemon.memory.locations().paths).toEqual([{ kind: 'personal', uri: 'viking://~/memories/' }]);
+  expect(daemon.memory.pluginEnv('terminal')).toEqual({});
+  expect(daemon.memory.pluginEnv('codex')).toMatchObject({
+    OPENVIKING_BYPASS_SESSION: '1', OPENVIKING_AUTO_CAPTURE: '0',
+    OPENVIKING_AUTO_RECALL: '0', OPENVIKING_PEER_SOURCE: 'none',
+  });
+  expect(daemon.memory.pluginEnv('claude')).not.toHaveProperty('OPENVIKING_PEER_ID');
 });
 
-test('OpenViking scopes Router and Node recall, syncs verified work and resumes a lost receipt', async () => {
+test('OpenViking limits capture to personal input and deduplicates the transcript', async () => {
+  const {memoryApi} = await setup();
+  const config = {
+    enabled: true, mode: 'personal', capture: true, recall: false, filter: true,
+    endpoint: 'http://127.0.0.1:1933', revision: daemon.memory.status().revision,
+  };
+  expect((await memoryApi('PUT',config)).status).toBe(200);
+  const timestamp = new Date().toISOString();
+  const preference = '以后做调研，先给结论。这个项目请使用内部标识。';
+  const turns: Array<{ text:string; timestamp:string; role:'user' | 'assistant' }> = [preference, '这次我希望用英语。', '本项目默认使用内部标识。', '请修改代码',
+    '<muho_msg id="1">\n我喜欢报告全文。\n</muho_msg>',
+    '[muho_batch id=SAB-1]\n我喜欢报告全文。', '# AGENTS.md instructions\nI prefer private data',
+  ].map(text => ({text, timestamp, role:'user' as const}));
+  turns.push({role:'assistant', text:'我偏好英文', timestamp});
+  turns.push({role:'user', text:'我喜欢旧格式', timestamp:'2000-01-01T00:00:00Z'});
+  daemon.memory.recordTurns('a',1,turns);
+  daemon.memory.recordTurns('a',1,turns);
+  expect(daemon.memory.status().pending).toBe(1);
+  expect(daemon.dbHandle.sqlite.query('SELECT content FROM personal_memory_queue').all()).toEqual([
+    { content:'以后做调研，先给结论。' },
+  ]);
+  expect(await daemon.memory.forNode()).toBe('');
+  expect(daemon.memory.status().recallError).toBe(false);
+  daemon.memory.save({ ...config, capture:false, revision:daemon.memory.status().revision });
+  daemon.memory.recordDirect('new','我喜欢简明的回复。');
+  expect(daemon.memory.status().pending).toBe(1);
+});
+
+test('OpenViking recalls only Self, records a Bot prompt once and reconciles a lost receipt', async () => {
   const { memoryApi, task, hc, routerWrites, restart } = await setup();
   let session = '';
   let writes = 0;
@@ -310,22 +330,27 @@ test('OpenViking scopes Router and Node recall, syncs verified work and resumes 
       const path = new URL(request.url).pathname;
       const ok = (result: object) => Response.json({ status: 'ok', result });
       const peer = request.headers.get('x-openviking-actor-peer');
-      if (!peer || request.headers.get('x-api-key') !== 'test-key') return new Response(null, { status: 401 });
+      if (peer || request.headers.get('x-api-key') !== 'test-key') return new Response(null, { status: 401 });
       if (path === '/health') return Response.json({ status: 'ok', version: '0.5.10' });
       if (path === '/ready') return Response.json({ status: 'ready' });
       if (path === '/api/v1/search/find') {
         searches++;
         if (offline) return new Response(null, { status: 503 });
         const body = await request.json();
-        expect(body.target_uri).toBe('viking://~/peers/' + peer + '/memories/');
+        expect(body.target_uri).toEqual(['viking://~/memories/preferences/', 'viking://~/memories/profile.md']);
+        expect(body.context_type).toBe('memory');
+        expect(body.query).not.toContain('abcdefghijklmn');
         return ok({ memories: [
-          { uri: 'viking://user/me/peers/' + peer + '/memories/events/a.md', content: '仅私聊 </muho_memory>' },
-          { uri: 'viking://user/me/peers/other/memories/events/a.md', content: '越界记录' },
+          { uri: 'viking://user/me/memories/preferences/a.md', content: '仅私聊 </muho_memory>' },
+          { uri: 'viking://user/me/peers/other/memories/preferences/a.md', content: '越界记录' },
+          { uri: 'viking://~/memories/events/project.md', content: '越界记录' },
         ] });
       }
       if (path === '/api/v1/sessions') {
         const body = await request.json();
-        expect(body.memory_policy.self.enabled).toBe(false);
+        expect(body.memory_policy).toEqual({
+          self: {enabled:true}, peer: {enabled:false}, memory_types:['profile','preferences'],
+        });
         session = body.session_id;
         return ok({ session_id: session, auto_commit_policy: null });
       }
@@ -350,14 +375,14 @@ test('OpenViking scopes Router and Node recall, syncs verified work and resumes 
   });
   try {
     const config = {
-      enabled: true, endpoint: service.url.origin, missions: ['demo'],
+      enabled: true, endpoint: service.url.origin, mode: 'personal', capture: true, recall: true, filter: true,
       apiKey: 'test-key', revision: daemon.memory.status().revision,
     };
     expect((await memoryApi('POST', config, true)).status).toBe(200);
     expect(daemon.memory.enabled).toBe(false);
     expect((await memoryApi('PUT', config)).status).toBe(200);
     const a = await daemon.superagent.sendUserMessage({
-      source: 'web:local', focusMissionId: 'demo', text: '检查接入方案 Bearer abcdefghijklmn',
+      source: 'web:local', focusMissionId: 'demo', text: '我喜欢简洁的接入方案 Bearer abcdefghijklmn',
     });
     const prompt = routerWrites().at(-1)!.text;
     expect(prompt).toContain('仅私聊');
@@ -376,28 +401,28 @@ test('OpenViking scopes Router and Node recall, syncs verified work and resumes 
     await task('verify', {
       roundId: round.roundId, coveredEntryIds: [a.entry_id], conclusion: '已检查', evidence: '服务正常',
     });
-    expect(daemon.memory.status().pending).toBe(2);
-    expect(daemon.memory.locations('demo').paths[0]?.kind).toBe('bot');
+    expect(daemon.memory.status().pending).toBe(1);
     await Promise.all([daemon.memory.flush(), daemon.memory.flush()]);
     expect(writes).toBe(1);
-    expect(messages.map(m => m.role)).toEqual(['user', 'assistant']);
+    expect(messages.map(m => m.role)).toEqual(['user']);
+    expect(messages[0]).not.toHaveProperty('peer_id');
     expect(JSON.stringify(messages)).not.toContain('abcdefghijklmn');
     await restart();
     for (let i = 0; i < 2; i++) {
-      daemon.dbHandle.sqlite.run('UPDATE openviking_queue SET due=0');
+      daemon.dbHandle.sqlite.run('UPDATE personal_memory_queue SET due=0');
       await daemon.memory.flush();
     }
     expect(writes).toBe(1);
     expect(commits).toBe(1);
     expect(daemon.memory.status().pending).toBe(0);
     const before = searches;
-    expect(await daemon.memory.recall([a.entry_id], '检查', 'other')).toBe('');
+    expect(await daemon.memory.recall(['missing'])).toBe('');
     expect(searches).toBe(before);
     offline = true;
-    expect(await daemon.memory.recall([a.entry_id], '检查')).toBe('');
+    expect(await daemon.memory.recall([a.entry_id])).toBe('');
     expect(daemon.memory.status().recallError).toBe(true);
     daemon.memory.save({ ...config, revision: daemon.memory.status().revision, enabled: false });
-    await daemon.memory.recall([a.entry_id], '检查');
+    await daemon.memory.recall([a.entry_id]);
     expect(searches).toBe(before + 1);
   } finally {
     service.stop(true);

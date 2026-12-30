@@ -314,6 +314,24 @@ CREATE TABLE IF NOT EXISTS openviking_queue (
 CREATE INDEX IF NOT EXISTS openviking_due ON openviking_queue(connection_id, completed, due);
 CREATE INDEX IF NOT EXISTS openviking_session ON openviking_queue(session);
 
+-- Retain openviking_queue for pre-personal-memory installations. Never replay it into Self.
+CREATE TABLE IF NOT EXISTS personal_memory_queue (
+  id TEXT PRIMARY KEY,
+  connection_id TEXT NOT NULL,
+  source TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  content TEXT,
+  created_at INTEGER NOT NULL,
+  due INTEGER NOT NULL,
+  session TEXT,
+  task TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  completed INTEGER
+);
+CREATE INDEX IF NOT EXISTS personal_memory_origin ON personal_memory_queue(source, fingerprint, created_at);
+CREATE INDEX IF NOT EXISTS personal_memory_due ON personal_memory_queue(connection_id, completed, due);
+CREATE INDEX IF NOT EXISTS personal_memory_session ON personal_memory_queue(session);
+
 CREATE TABLE IF NOT EXISTS superagent_tracks (
   id TEXT PRIMARY KEY NOT NULL,
   mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,
@@ -409,6 +427,7 @@ const MIGRATION_COLUMNS: Array<{ table: string; column: string; definition: stri
   { table: 'nodes', column: 'permissions_json', definition: 'TEXT' },
   { table: 'nodes', column: 'token_generation', definition: 'INTEGER NOT NULL DEFAULT 1' },
   { table: 'nodes', column: 'session_launch_id', definition: 'TEXT' },
+  { table: 'nodes', column: 'memory_launch_at', definition: 'INTEGER' },
   { table: 'nodes', column: 'session_binding_state', definition: 'TEXT' },
   { table: 'nodes', column: 'binding_version', definition: 'INTEGER NOT NULL DEFAULT 0' },
   { table: 'nodes', column: 'session_sequence', definition: 'INTEGER NOT NULL DEFAULT 0' },

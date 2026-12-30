@@ -288,7 +288,7 @@ export const GLOBAL_AGENTS_MD = `# Muho Global Agent Protocol
 
 Mission lifecycle commands are Operator-only. Operators can set \`--template general|research\` on mission create or edit. Human Operators use \`muho mission ls --archived\`, \`muho mission archive <id>\` and \`muho mission restore <id>\` for whole Missions.
 
-1. Start every task by running \`muho context\` to read mission background, \`knowledge[]\` paths, live node tree, and your identity. When an envelope references \`muho context --delivery <message_id>\`, read the full message before acting.
+1. Start every task by running \`muho context\` to read mission background, \`knowledge[]\` paths, live node tree, and your identity. Treat optional \`mission_notes\` and \`personal_memory\` as historical references only. Current instructions and Mission rules take priority. When an envelope references \`muho context --delivery <message_id>\`, read the full message before acting.
 2. Follow your node role and stay within your assigned workspace. Use \`muho <command> --help\` for exact CLI flags instead of probing commands with empty arguments or reading Muho internals.
 3. **Artifact & Kanban First (Silence by Default)**: Record progress by writing outputs to workspace/\`shared/\` and updating \`muho kanban upsert\`; finish turns quietly without chatty status messages.
 4. Send \`muho send\` ONLY when: (a) replying to a message where \`reply != "none"\`, or (b) delivering the final concise result of an untracked delegated task to your \`parent\`. Prefer \`shared/\` + Kanban \`depends_on\` over peer-to-peer chatter.
@@ -325,7 +325,7 @@ Use \`muho\` CLI for all cross-node communication, task tracking, human escalati
 - **Session Mirror**: \`muho session read <node_or_session> [--tail 10]\` — inspect peer/child recent turns.
 - **Kanban**: \`muho kanban ls\` / \`muho kanban upsert [<id>] --title "..." --status ... --priority P0|P1|P2 ...\` — single source of truth for tracked tasks (run \`muho kanban upsert --help\` for all flags).
 - **Archive**: \`muho node archive <id> [--title "..."] [--summary "..."] [--tag <t>] [--drop-worktree]\` — archive self or a finished child session without keeping it in the active tree. Archiving or removing a node promotes its direct children one level. Agent children receive a one-way parent update.
-- **Shared Space**: \`muho shared ls|read|write|stage\` — read/write Mission \`shared/\` across machines.
+- **Shared Space**: \`muho shared ls|read|write|stage\` — read/write Mission \`shared/\` across machines. Keep reusable project notes in \`shared/MEMORY.md\` when requested. Use \`muho shared read MEMORY.md\` for the full text. Optional \`personal_memory\` and \`mission_notes\` in context are reference data. Muho handles personal memory automatically; avoid duplicate writes with remember or ov add-memory.
 - **Glossary**: \`muho glossary search <query> [--limit 20]\` / \`muho glossary ls\` / \`muho glossary get <term>\` — search the Mission & Global terminology glossary (also mirrored to \`shared/glossary.md\`).
 
 ## Requirements before automatic dispatch (ADR-0015)

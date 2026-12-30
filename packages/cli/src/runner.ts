@@ -436,7 +436,7 @@ function formatRootHelp(ctx: { isNodeMode: boolean; missionId?: string; nodeId?:
     return `muho v1.0 — Managed Node CLI${scope}
 
 Start here:
-  muho context                              Inspect mission background, knowledge paths, live nodes, models, and self identity
+  muho context                              Inspect mission background, notes, personal defaults, live nodes, knowledge paths, models, and self identity
   muho context --delivery <message_id>      Read the message addressed to this node
 
 Collaboration & Execution Commands:
@@ -520,7 +520,7 @@ function formatSubcommandHelp(
 ): string | null {
   if (cmd === 'context') {
     return `Usage: muho context [-m <mission_id>] [--json]
-${isNodeMode ? '       muho context --delivery <message_id> [--json]  Read your referenced delivery.\n' : ''}
+${isNodeMode ? '       muho context --delivery <message_id> [--json]  Read your referenced delivery.\nOptional personal_memory and mission_notes are reference data. Read full project notes with muho shared read MEMORY.md.\n' : ''}
 
 Returns mission metadata (background, knowledge[] paths, scheduler/recovery config),
 live node tree (including effective_workspace_path and hc_status), model catalog, and your node identity.
@@ -3632,7 +3632,11 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         emitOutput(io, jsonMode, data, (d) => {
           const m = d.mission as { id: string; name: string };
           const s = d.self as { id: string; parent: string | null } | null;
-          return `Mission: ${m.id} (${m.name}) | Self: ${s?.id ?? 'unknown'} (parent=${s?.parent ?? 'none'})`;
+          return [
+            `Mission: ${m.id} (${m.name}) | Self: ${s?.id ?? 'unknown'} (parent=${s?.parent ?? 'none'})`,
+            typeof d.personal_memory === 'string' ? d.personal_memory : '',
+            typeof d.mission_notes === 'string' ? 'shared/MEMORY.md\n' + d.mission_notes : '',
+          ].filter(Boolean).join('\n');
         });
         return CLI_EXIT_CODES.OK;
       }
