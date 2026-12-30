@@ -31,6 +31,10 @@ describe('Daemon static Web Workbench serving', () => {
     writeFileSync(join(webDist, 'index.html'), '<!doctype html><html><body>MUHO_SPA</body></html>');
     writeFileSync(join(webDist, 'assets', 'FilesTab-new.js'), 'export default 1;\n');
     writeFileSync(join(webDist, 'assets', 'pdf.worker.mjs'), 'export default 1;\n');
+    writeFileSync(
+      join(webDist, 'assets', 'mission-templates-abc123.webp'),
+      Buffer.from('RIFF0000WEBP'),
+    );
 
     const daemon = new MuhoDaemon({
       muhoHome: home,
@@ -43,6 +47,18 @@ describe('Daemon static Web Workbench serving', () => {
     const worker = await fetch(`${info.url}/assets/pdf.worker.mjs`);
     expect(worker.headers.get('content-type')).toContain('application/javascript');
     await worker.text();
+
+    const art = await fetch(`${info.url}/assets/mission-templates-abc123.webp`);
+    expect(art.status).toBe(200);
+    expect(art.headers.get('content-type')).toBe('image/webp');
+    expect(art.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    expect(await art.text()).toBe('RIFF0000WEBP');
+
+    const artRetry = await fetch(`${info.url}/assets/mission-templates-abc123.webp?retry=1`);
+    expect(artRetry.status).toBe(200);
+    expect(artRetry.headers.get('content-type')).toBe('image/webp');
+    expect(artRetry.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    expect(await artRetry.text()).toBe('RIFF0000WEBP');
 
     const missingChunk = await fetch(`${info.url}/assets/FilesTab-old.js`);
     expect(missingChunk.status).toBe(404);

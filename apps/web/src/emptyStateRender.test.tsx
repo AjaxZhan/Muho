@@ -699,7 +699,9 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       }),
     );
     expect(wizardHtml).toContain('muho-launch-dialog');
-    expect(wizardHtml).toContain('/mission-templates.webp');
+    expect(wizardHtml).toContain('mission-templates.webp');
+    expect(wizardHtml).toContain('width="1774"');
+    expect(wizardHtml).toContain('height="887"');
     expect(wizardHtml).toContain('通用');
     expect(wizardHtml).toContain('科研');
     expect(wizardHtml).toContain('Mission ID');

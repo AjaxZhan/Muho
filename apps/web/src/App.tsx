@@ -90,6 +90,7 @@ import {
 import { StatusBar } from './components/StatusBar';
 import { MissionOverview } from './components/MissionOverview';
 import { CreateMissionWizard } from './components/CreateMissionWizard';
+import { scheduleMissionTemplateArtWarmup } from './utils/missionTemplateArt';
 import { ConsoleHeader, DriftScenario } from './components/ConsoleHeader';
 import { TopologyConsoleTab } from './components/TopologyConsoleTab';
 import { KanbanTab } from './components/KanbanTab';
@@ -774,6 +775,8 @@ export const App: React.FC<AppProps> = ({
     byMission: {},
   });
   const [gitSyncRefreshingMissionId, setGitSyncRefreshingMissionId] = useState<string | null>(null);
+
+  useEffect(() => scheduleMissionTemplateArtWarmup(), []);
 
   useEffect(() => {
     const root = document.documentElement;

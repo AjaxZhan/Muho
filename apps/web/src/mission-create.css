@@ -249,10 +249,15 @@
   max-width: none !important;
   height: auto;
   top: 48%;
+  opacity: 0;
   transform: translateY(-50%);
-  transition: transform 0.42s ease-out;
+  transition: opacity 0.16s ease-out, transform 0.42s ease-out;
   pointer-events: none;
   user-select: none;
+}
+
+.muho-launch-art.is-loaded img {
+  opacity: 1;
 }
 
 .muho-launch-art.general img {

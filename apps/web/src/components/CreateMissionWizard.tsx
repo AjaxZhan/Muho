@@ -1,5 +1,5 @@
 import { tr } from '../i18n';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   ArrowRight,
@@ -16,6 +16,15 @@ import { KnowledgeLink, Mission, MissionTemplate, type OverleafConfig } from '..
 import { type DaemonMachineInfo } from '../api/daemonClient';
 import { normalizePaper, PaperBindingFields, usePaperVerification } from './overleaf/PaperBindingFields';
 import { isValidMissionId, suggestMissionId } from '../utils/missionId';
+import {
+  buildMissionTemplateArtSrc,
+  isMissionTemplateArtReady,
+  markMissionTemplateArtReady,
+  MISSION_TEMPLATE_ART_HEIGHT,
+  MISSION_TEMPLATE_ART_RETRY_DELAYS_MS,
+  MISSION_TEMPLATE_ART_WIDTH,
+  resetMissionTemplateArtReady,
+} from '../utils/missionTemplateArt';
 import { nowTimeStr } from '../utils/missionYaml';
 
 interface CreateMissionWizardProps {
@@ -51,10 +60,115 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
   const [newKnowLoc, setNewKnowLoc] = useState('');
   const [error, setError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [artAttempt, setArtAttempt] = useState(0);
+  const [artLoaded, setArtLoaded] = useState<Record<MissionTemplate, boolean>>(() => {
+    const ready = isMissionTemplateArtReady();
+    return { general: ready, research: ready };
+  });
+  const [artExhausted, setArtExhausted] = useState(false);
 
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const nameInputRef = useRef<HTMLInputElement | null>(null);
   const idInputRef = useRef<HTMLInputElement | null>(null);
+  const artImgRefs = useRef<Record<MissionTemplate, HTMLImageElement | null>>({
+    general: null,
+    research: null,
+  });
+  const artRetryTimerRef = useRef<number | null>(null);
+  const scheduledRetryForAttemptRef = useRef<number>(-1);
+
+  const artSrc = useMemo(() => buildMissionTemplateArtSrc(artAttempt), [artAttempt]);
+
+  const clearArtRetryTimer = useCallback(() => {
+    if (artRetryTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(artRetryTimerRef.current);
+      artRetryTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleArtRetry = useCallback(
+    (failedAttempt: number) => {
+      if (typeof window === 'undefined') return;
+      if (scheduledRetryForAttemptRef.current === failedAttempt) return;
+      const delay = MISSION_TEMPLATE_ART_RETRY_DELAYS_MS[failedAttempt];
+      if (delay === undefined) {
+        setArtExhausted(true);
+        return;
+      }
+      scheduledRetryForAttemptRef.current = failedAttempt;
+      clearArtRetryTimer();
+      artRetryTimerRef.current = window.setTimeout(() => {
+        artRetryTimerRef.current = null;
+        setArtAttempt((prev) => (prev === failedAttempt ? failedAttempt + 1 : prev));
+      }, delay);
+    },
+    [clearArtRetryTimer],
+  );
+
+  const triggerManualArtRecovery = useCallback(() => {
+    clearArtRetryTimer();
+    scheduledRetryForAttemptRef.current = -1;
+    setArtExhausted(false);
+    setArtAttempt((prev) => prev + 1);
+  }, [clearArtRetryTimer]);
+
+  const markCardArtLoaded = useCallback(
+    (id: MissionTemplate, loadedUrl: string) => {
+      clearArtRetryTimer();
+      markMissionTemplateArtReady(loadedUrl);
+      setArtExhausted(false);
+      setArtLoaded((prev) => {
+        const otherId: MissionTemplate = id === 'general' ? 'research' : 'general';
+        const otherImg = artImgRefs.current[otherId];
+        const otherReady = Boolean(otherImg && otherImg.complete && otherImg.naturalWidth > 0);
+        if (prev[id] && (!otherReady || prev[otherId])) return prev;
+        return {
+          ...prev,
+          [id]: true,
+          ...(otherReady ? { [otherId]: true } : {}),
+        };
+      });
+    },
+    [clearArtRetryTimer],
+  );
+
+  useEffect(() => () => clearArtRetryTimer(), [clearArtRetryTimer]);
+
+  useEffect(() => {
+    const entries: Array<[MissionTemplate, HTMLImageElement | null]> = [
+      ['general', artImgRefs.current.general],
+      ['research', artImgRefs.current.research],
+    ];
+    let sawFailure = false;
+    for (const [id, img] of entries) {
+      if (!img || !img.complete) continue;
+      if (img.naturalWidth > 0) {
+        markCardArtLoaded(id, img.getAttribute('src') || artSrc);
+      } else if (artAttempt === 0) {
+        sawFailure = true;
+      }
+    }
+    if (sawFailure) {
+      resetMissionTemplateArtReady();
+      scheduleArtRetry(artAttempt);
+    }
+  }, [artAttempt, artSrc, markCardArtLoaded, scheduleArtRetry]);
+
+  useEffect(() => {
+    if (!artExhausted || typeof window === 'undefined') return;
+    const onRecover = () => {
+      if (document.visibilityState === 'hidden') return;
+      triggerManualArtRecovery();
+    };
+    window.addEventListener('online', onRecover);
+    window.addEventListener('focus', onRecover);
+    document.addEventListener('visibilitychange', onRecover);
+    return () => {
+      window.removeEventListener('online', onRecover);
+      window.removeEventListener('focus', onRecover);
+      document.removeEventListener('visibilitychange', onRecover);
+    };
+  }, [artExhausted, triggerManualArtRecovery]);
 
   const suggestedId = useMemo(
     () => suggestMissionId(missionName, existingMissionIds, template),
@@ -250,10 +364,38 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
                       onChange={() => {
                         setTemplate(item.id);
                         setError('');
+                        if (artExhausted && (!artLoaded.general || !artLoaded.research)) {
+                          triggerManualArtRecovery();
+                        }
                       }}
                     />
-                    <div className={`muho-launch-art ${item.id}`} aria-hidden="true">
-                      <img src="/mission-templates.webp" alt="" draggable={false} />
+                    <div
+                      className={`muho-launch-art ${item.id}${artLoaded[item.id] ? ' is-loaded' : ''}`}
+                      aria-hidden="true"
+                    >
+                      <img
+                        key={`${item.id}-${artAttempt}`}
+                        ref={(el) => {
+                          artImgRefs.current[item.id] = el;
+                        }}
+                        src={artSrc}
+                        alt=""
+                        width={MISSION_TEMPLATE_ART_WIDTH}
+                        height={MISSION_TEMPLATE_ART_HEIGHT}
+                        decoding="sync"
+                        fetchPriority="high"
+                        draggable={false}
+                        onLoad={(e) => {
+                          if (e.currentTarget.naturalWidth > 0) {
+                            markCardArtLoaded(item.id, e.currentTarget.getAttribute('src') || artSrc);
+                          }
+                        }}
+                        onError={() => {
+                          resetMissionTemplateArtReady();
+                          setArtLoaded((prev) => (!prev[item.id] ? prev : { ...prev, [item.id]: false }));
+                          scheduleArtRetry(artAttempt);
+                        }}
+                      />
                     </div>
                     <div className="muho-launch-card-head">
                       <b>{item.label}</b>
