@@ -7,6 +7,7 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
+    "@aloth/olcli": "1.4.0",
     "@larksuiteoapi/node-sdk": "1.78.0",
     "@muho/hc-client": "workspace:*",
     "@muho/shared": "workspace:*",

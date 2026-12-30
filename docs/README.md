@@ -43,6 +43,7 @@
 | `05` | [architecture/05-shared-and-kanban.md](./architecture/05-shared-and-kanban.md) | FR-02 / ADR-0007 / ADR-0015 | `07-kanban-dispatcher-architecture.html`（1-Card-1-File 并发与看板自动调度） |
 | `06` | [architecture/06-web-api-and-security.md](./architecture/06-web-api-and-security.md) | FR-05 / ADR-0007–0015 | `08-session-archive-and-settings.html`（REST/WS、常驻 SuperAgent 舱与安全鉴权） |
 | `07` | [architecture/07-cli-spec.md](./architecture/07-cli-spec.md) | FR-01–FR-06 / ADR-0009–0015 | —（统一 `muho` CLI 语法、自动推断、错误码与 Thin Client） |
+| `08` | [architecture/08-overleaf-olcli-adapter.md](./architecture/08-overleaf-olcli-adapter.md) | KB-119 | Overleaf 适配、会话隔离、编译与恢复验证 |
 
 ### 4. 用例与端到端业务流
 - [flows/uc01-paper-rebuttal.md](./flows/uc01-paper-rebuttal.md) — **UC-01：论文 Rebuttal 端到端协作流**（关联图表：`06-uc01-rebuttal-swimlane.html`）

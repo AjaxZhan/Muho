@@ -1,0 +1,153 @@
+diff --git a/dist/client.js b/dist/client.js
+index 162a281e64298e9cc6be08e74bb2d93a120f7ecf..81971af4249be77bead7ab214027f83975881e4d 100644
+--- a/dist/client.js
++++ b/dist/client.js
+@@ -15,9 +15,7 @@
+  * Read docs/ARCHITECTURE.md before changing anything in this file.
+  */
+ import * as cheerio from 'cheerio';
+-import { readFileSync } from 'node:fs';
+-import { dirname, join } from 'node:path';
+-import { fileURLToPath } from 'node:url';
++import pkg from '../package.json' with { type: 'json' };
+ import { routeRequest } from './proxy.js';
+ import { RejectConflictError, applyTextOps, buildUserDirectory, planRejection, renderRejectionDiff, describeAuthor, parseHistoryOtChanges, parseShareJsChanges, matchSuggestionEdit, trackedParts, generateIdSeed } from './tracked-changes.js';
+ import { planEntityMove } from './move-plan.js';
+@@ -26,9 +24,6 @@ import { DEFAULT_MAX_OT_BATCH_BYTES, OtEditConflictError, OtPermissionError, OtU
+ import { matchProject } from './project-match.js';
+ import { CaptchaRequiredError, HttpStatusError, ProjectOwnerOnlyError, SessionExpiredError, httpError, isAuthStatus } from './errors.js';
+ import { parseLatexLog, parseLatexOutline, searchProjectFiles, sliceTextLines, } from './latex-diagnostics.js';
+-// Read version from package.json
+-const __dirname = dirname(fileURLToPath(import.meta.url));
+-const pkg = JSON.parse(readFileSync(join(__dirname, '..', 'package.json'), 'utf-8'));
+ const USER_AGENT = `olcli/${pkg.version}`;
+ /** How often a request answered with HTTP 429 is retried before the 429 is returned to the caller. */
+ const MAX_429_RETRIES = 5;
+@@ -563,6 +558,8 @@ export class OverleafClient {
+         }
+         const doRequest = (reqUrl, redirectsLeft) => {
+             return new Promise((resolve, reject) => {
++                if (new URL(reqUrl).origin !== new URL(this.baseUrl).origin)
++                    throw new Error('Refusing to forward Overleaf credentials across origins');
+                 const headers = this.normalizeHeaders({ ...extraHeaders, ...options.headers });
+                 // HTTPS_PROXY / HTTP_PROXY / NO_PROXY: every request, the socket
+                 // polling included, goes through here. See src/proxy.ts.
+diff --git a/dist/config.js b/dist/config.js
+index f28922ac3f7bde68b4c9fe02c186c6ec0f5838a2..ac116513c3476b5a845e80c449886838ad16acbf 100644
+--- a/dist/config.js
++++ b/dist/config.js
+@@ -4,7 +4,8 @@
+ import Conf from 'conf';
+ import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+ import { join } from 'node:path';
+-const config = new Conf({
++let store;
++const config = () => store ??= new Conf({
+     projectName: 'olcli',
+     schema: {
+         sessionCookie: { type: 'string' },
+@@ -18,37 +19,37 @@ const config = new Conf({
+     }
+ });
+ export function getBaseUrl() {
+-    return process.env.OVERLEAF_BASE_URL || config.get('baseUrl') || 'https://www.overleaf.com';
++    return process.env.OVERLEAF_BASE_URL || config().get('baseUrl') || 'https://www.overleaf.com';
+ }
+ export function setBaseUrl(url) {
+-    config.set('baseUrl', url);
++    config().set('baseUrl', url);
+ }
+ export function getTimeout() {
+-    return Number.parseInt(process.env.OVERLEAF_TIMEOUT || '') || config.get('timeout') || 10000;
++    return Number.parseInt(process.env.OVERLEAF_TIMEOUT || '') || config().get('timeout') || 10000;
+ }
+ export function setTimeout(ms) {
+-    config.set('timeout', ms);
++    config().set('timeout', ms);
+ }
+ export function getPasswordCredentials() {
+-    const email = process.env.OVERLEAF_EMAIL || config.get('loginEmail');
+-    const password = process.env.OVERLEAF_PASSWORD || config.get('loginPassword');
++    const email = process.env.OVERLEAF_EMAIL || config().get('loginEmail');
++    const password = process.env.OVERLEAF_PASSWORD || config().get('loginPassword');
+     if (!email || !password)
+         return undefined;
+     return { email, password };
+ }
+ export function setPasswordCredentials(email, password) {
+-    config.set('loginEmail', email);
+-    config.set('loginPassword', password);
++    config().set('loginEmail', email);
++    config().set('loginPassword', password);
+ }
+ export function clearPasswordCredentials() {
+-    config.delete('loginEmail');
+-    config.delete('loginPassword');
++    config().delete('loginEmail');
++    config().delete('loginPassword');
+ }
+ export function getSessionCookieName() {
+-    return process.env.OVERLEAF_COOKIE_NAME || config.get('sessionCookieName') || 'overleaf_session2';
++    return process.env.OVERLEAF_COOKIE_NAME || config().get('sessionCookieName') || 'overleaf_session2';
+ }
+ export function setSessionCookieName(name) {
+-    config.set('sessionCookieName', name);
++    config().set('sessionCookieName', name);
+ }
+ /**
+  * The session cookie in effect and where it came from. Same precedence as
+@@ -79,8 +80,8 @@ export function resolveSessionCookie() {
+             // Ignore errors
+         }
+     }
+-    const stored = config.get('sessionCookie');
+-    return stored ? { value: stored, source: 'config', path: config.path } : undefined;
++    const stored = config().get('sessionCookie');
++    return stored ? { value: stored, source: 'config', path: config().path } : undefined;
+ }
+ export function getSessionCookie() {
+     return resolveSessionCookie()?.value;
+@@ -112,25 +113,25 @@ export function maskSecret(value) {
+     return `****${value.slice(-4)} (${value.length} chars)`;
+ }
+ export function setSessionCookie(cookie) {
+-    config.set('sessionCookie', cookie);
++    config().set('sessionCookie', cookie);
+ }
+ export function getCsrf() {
+-    return config.get('csrf');
++    return config().get('csrf');
+ }
+ export function setCsrf(csrf) {
+-    config.set('csrf', csrf);
++    config().set('csrf', csrf);
+ }
+ export function getLastProject() {
+-    return config.get('lastProject');
++    return config().get('lastProject');
+ }
+ export function setLastProject(projectId) {
+-    config.set('lastProject', projectId);
++    config().set('lastProject', projectId);
+ }
+ export function clearConfig() {
+-    config.clear();
++    config().clear();
+ }
+ export function getConfigPath() {
+-    return config.path;
++    return config().path;
+ }
+ /**
+  * Where a `.olauth` file would live for a given directory.
+@@ -164,8 +165,8 @@ export function clearOlAuth(dir) {
+ export function inspectStoredCredentials(dir) {
+     const authPath = getOlAuthPath(dir);
+     return {
+-        sessionCookie: Boolean(config.get('sessionCookie')),
+-        password: Boolean(config.get('loginEmail') || config.get('loginPassword')),
++        sessionCookie: Boolean(config().get('sessionCookie')),
++        password: Boolean(config().get('loginEmail') || config().get('loginPassword')),
+         olAuthPath: existsSync(authPath) ? authPath : null,
+         envSession: Boolean(process.env.OVERLEAF_SESSION),
+         envPassword: Boolean(process.env.OVERLEAF_EMAIL && process.env.OVERLEAF_PASSWORD)

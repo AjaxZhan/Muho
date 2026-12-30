@@ -27,5 +27,8 @@
     "@biomejs/biome": "^2.0.0",
     "@types/bun": "latest",
     "typescript": "^5.8.0"
+  },
+  "patchedDependencies": {
+    "@aloth/olcli@1.4.0": "patches/@aloth%2Folcli@1.4.0.patch"
   }
 }

@@ -12,10 +12,13 @@ const REDACTION_PATTERNS: Array<[RegExp, string]> = [
   [/\b(?:mct1|msa1)_[0-9a-f]{32,}\b/gi, '[REDACTED_MUHO_TOKEN]'],
   [/\bmn[12]\.[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{16,}\b/g, '[REDACTED_NODE_TOKEN]'],
   [/muho-pair:\/\/[A-Za-z0-9._~-]{8,}/gi, 'muho-pair://[REDACTED]'],
-  [/\b(muho_session|__muho_p_\d+)=([^;\s"'`]+)/gi, '$1=[REDACTED]'],
+  [
+    /\b(muho_session|__muho_p_\d+|overleaf_session2|overleaf\.sid|sharelatex\.sid)=([^;\s"'`]+)/gi,
+    '$1=[REDACTED]',
+  ],
   [/([?&](?:bootstrap|__muho_pboot|code)=)([^&#\s"'`]+)/gi, '$1[REDACTED]'],
   [
-    /\b(MUHO_NODE_TOKEN|MUHO_UI_TOKEN|MUHO_CLIENT_TOKEN|MUHO_SUPERAGENT_TOKEN|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|DEEPSEEK_API_KEY|MINIMAX_API_KEY|FEISHU_APP_SECRET|AWS_SECRET_ACCESS_KEY|GITHUB_TOKEN|MUHO_GITHUB_TOKEN)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'`]+)/g,
+    /\b(MUHO_NODE_TOKEN|MUHO_UI_TOKEN|MUHO_CLIENT_TOKEN|MUHO_SUPERAGENT_TOKEN|OVERLEAF_SESSION|OVERLEAF_PASSWORD|OPENAI_API_KEY|ANTHROPIC_API_KEY|GEMINI_API_KEY|DEEPSEEK_API_KEY|MINIMAX_API_KEY|FEISHU_APP_SECRET|AWS_SECRET_ACCESS_KEY|GITHUB_TOKEN|MUHO_GITHUB_TOKEN)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'`]+)/g,
     '$1=[REDACTED]',
   ],
   [
@@ -23,7 +26,7 @@ const REDACTION_PATTERNS: Array<[RegExp, string]> = [
     '[REDACTED_KEY]',
   ],
   [
-    /("(?:token|nodeToken|uiToken|cookieSecret|bootstrapCode|client_?token|superagentToken|pairing_?uri|apiKey|api_key|authorization|secret|app_?secret|tenant_access_token|app_access_token|refresh_?token|access_?token|password)"\s*:\s*")[^"]+(")/gi,
+    /("(?:token|nodeToken|uiToken|cookieSecret|sessionCookie|bootstrapCode|client_?token|superagentToken|pairing_?uri|apiKey|api_key|authorization|secret|app_?secret|tenant_access_token|app_access_token|refresh_?token|access_?token|password)"\s*:\s*")[^"]+(")/gi,
     '$1[REDACTED]$2',
   ],
 ];
