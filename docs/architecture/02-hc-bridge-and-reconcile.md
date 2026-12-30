@@ -16,6 +16,7 @@ diagram: ../diagrams/03-reconcile-state-machine.html
    - `kind = 1 (CREDIT)`：`u32 LE` 已消费字节数；`kind = 2 (CLOSE)`：关闭通道（core 下行可携带 JSON reason）；`kind = 3 (RESIZE)`：`u16 LE cols + u16 LE rows`；`kind = 4 (FOCUS)`：`u8 (0 | 1)`；`kind = 5 (FACTS)`：JSON 显示属性；`kind = 6 (AUTOMATIC_INPUT)`：终端自动应答字节（仅当 `AttachResult.automatic_input === true` 时使用，否则回退 `DATA`）。
 2. **`CREDIT` 自动补给环**：`terminal.attach` 与 `events.subscribe` 返回 `channel: uint32` 并受 `CREDIT` 窗口控制。客户端为每个 channel 维护 `256 KiB` 窗口，消费达 50% 立即回发 `CREDIT`；浏览器 WebSocket 消费慢时暂停补给实施背压，防止 OOM 或流卡死。
 3. **重连监督与 `seq` 去重**：`hc connect` 断连后指数退避重启并重新 `events.subscribe`（活跃 PTY 以 `resumed: true` 重连）；收到 `missed` 通知时用随附 snapshot 替换内存表并丢弃 `seq <= snapshot.seq` 的旧事件。
+   - 恢复订阅或 PTY 时 RPC 超时会关闭本轮连接，按退避计划重试仍在使用的句柄。明确的永久拒绝只关闭对应流，主动关闭后终止重连。
 4. **实机线协议对齐**：`file.write` 底层 `data` 必须为 base64（TypeScript 客户端层默认接受 UTF-8 字符串或 `Uint8Array` 并透明编码）；`terminal.run` 初始尺寸序列化为 `size: { cols, rows }` 且 `on === "local"` 时省略 `on`；`terminal.send` 省略 `caller` 且其返回的 `SendResult.status` 为状态词字符串（`HcNodeStatus | null`）；所有结构化错误通过 `HcRpcError.kind`（映射 `error.data.kind`）暴露。
 5. **Windows 上的 Codex 补交**：在投递引擎确认原草稿后，通过同一条连接调用一次 `terminal.keys({ terminal, keys: ["right", "enter"] })`。按键回执仅表示写入，启动结果另由 `terminal.get` 核验。
 

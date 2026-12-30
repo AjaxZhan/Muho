@@ -613,6 +613,25 @@ export class HcConnectClient implements HcClient {
     }
     this.pendingRpc.clear();
 
+    if (this.intentionallyClosed) return;
+
+    // Both close and disconnect listeners may synchronously start a new RPC.
+    if (this.autoReconnect) {
+      this.needsStreamRestore = true;
+      this.scheduleReconnect();
+    }
+    if (!this.autoReconnect || !this.autoResumeAttachOnReconnect) {
+      for (const attach of Array.from(this.activeAttaches)) {
+        this.finalizeAttachClose(attach, { reason: 'disconnected' });
+      }
+    }
+
+    if (!this.autoReconnect) {
+      for (const sub of Array.from(this.activeSubscriptions)) {
+        this.finalizeSubscriptionClose(sub, { reason: 'disconnected' });
+      }
+    }
+
     for (const cb of this.disconnectListeners) {
       try {
         cb(info);
@@ -620,23 +639,15 @@ export class HcConnectClient implements HcClient {
         // Isolate listener exceptions
       }
     }
+  }
 
-    if (this.intentionallyClosed) return;
-
-    if (!this.autoReconnect || !this.autoResumeAttachOnReconnect) {
-      for (const attach of Array.from(this.activeAttaches)) {
-        this.finalizeAttachClose(attach, { reason: 'disconnected' });
-      }
-    }
-
-    if (this.autoReconnect) {
-      this.needsStreamRestore = true;
-      this.scheduleReconnect();
-    } else {
-      for (const sub of Array.from(this.activeSubscriptions)) {
-        this.finalizeSubscriptionClose(sub, { reason: 'disconnected' });
-      }
-    }
+  private abortRestore(transport: HcConnectTransport, error: unknown): boolean {
+    if (!this.isTransportActive(transport)) return true;
+    if (!(error instanceof HcRpcError) || error.kind !== 'timeout') return false;
+    // A late reply may allocate a channel with no owner. Retire the transport
+    // and replay all still-open handles on the next connection.
+    this.handleTransportDrop(transport, { code: null, stderr: error.message });
+    return true;
   }
 
   private scheduleReconnect(): void {
@@ -723,7 +734,7 @@ export class HcConnectClient implements HcClient {
           this.replayEarlyFrames(res.channel);
         }
       } catch (err) {
-        if (this.intentionallyClosed || !this.isTransportActive(transport)) {
+        if (this.abortRestore(transport, err)) {
           return false;
         }
         this.finalizeSubscriptionClose(sub, {
@@ -780,7 +791,7 @@ export class HcConnectClient implements HcClient {
           this.attachesByChannel.set(res.channel, attach);
           this.replayEarlyFrames(res.channel);
         } catch (err) {
-          if (this.intentionallyClosed || !this.isTransportActive(transport)) {
+          if (this.abortRestore(transport, err)) {
             return false;
           }
           this.finalizeAttachClose(attach, {

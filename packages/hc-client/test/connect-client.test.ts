@@ -709,6 +709,95 @@ describe('@muho/hc-client HcConnectClient (mock transport)', () => {
     await client.close();
   });
 
+  test('a reentrant attach close listener reuses the subscription restore transport', async () => {
+    const server = createFakeHcServer((_, req) => {
+      if (req.method === 'events.subscribe') return { channel: 1, seq: 1, terminals: [] };
+      if (req.method === 'terminal.attach') return { channel: 2, terminal: sampleTerminal };
+      return {};
+    });
+    const client = new HcConnectClient({
+      transportFactory: server.factory,
+      autoResumeAttachOnReconnect: false,
+      reconnectBaseDelayMs: 5,
+    });
+    try {
+      const sub = await client.eventsSubscribe();
+      const attach = await client.terminalAttach({ terminal: 't1', cols: 80, rows: 24 });
+      let status!: Promise<unknown>;
+      attach.onClose(() => { status = client.serverStatus(); });
+      server.connections[0].crash();
+      await status;
+      await Bun.sleep(25);
+      expect(sub.closed).toBe(false);
+      expect(server.connections.length).toBe(2);
+      expect(server.connections[1].receivedRpcs.map((rpc) => rpc.method))
+        .toEqual(['hello', 'events.subscribe', 'server.status']);
+    } finally {
+      await client.close();
+    }
+  });
+
+  for (const method of ['events.subscribe', 'terminal.attach']) {
+    test(`retries a timed out ${method} restore and ignores the late response`, async () => {
+      const server = createFakeHcServer(async (conn, req) => {
+        const index = server.connections.indexOf(conn);
+        if (index === 1 && req.method === method) await Bun.sleep(75);
+        if (req.method === 'events.subscribe') {
+          return { channel: 1, seq: index + 1, terminals: [sampleTerminal] };
+        }
+        return { channel: 2, terminal: sampleTerminal, resize_notifications: false };
+      });
+      const client = new HcConnectClient({
+        transportFactory: server.factory,
+        rpcTimeoutMs: 25,
+        reconnectBaseDelayMs: 5,
+      });
+      try {
+        const sub = await client.eventsSubscribe();
+        const attach = await client.terminalAttach({ terminal: 't1', cols: 80, rows: 24 });
+        const snapshots: number[] = [];
+        sub.onMissed((snapshot) => snapshots.push(snapshot.seq));
+        const restored = new Promise<void>((resolve) => client.onReconnect(() => resolve()));
+        server.connections[0].crash();
+        await restored;
+        await Bun.sleep(80);
+        expect(server.connections.length).toBe(3);
+        expect(sub.closed).toBe(false);
+        expect(attach.closed).toBe(false);
+        expect(snapshots.at(-1)).toBe(3);
+        expect(server.connections[2].receivedRpcs.map((r) => r.method)).toEqual([
+          'hello', 'events.subscribe', 'terminal.attach',
+        ]);
+      } finally {
+        await client.close();
+      }
+    });
+  }
+
+  test('close during a delayed restore prevents resurrection and reconnect', async () => {
+    let started!: () => void;
+    const restoring = new Promise<void>((resolve) => { started = resolve; });
+    const server = createFakeHcServer(async (conn) => {
+      if (conn === server.connections[1]) {
+        started();
+        await Bun.sleep(55);
+      }
+      return { channel: 1, seq: 1, terminals: [] };
+    });
+    const client = new HcConnectClient({
+      transportFactory: server.factory,
+      rpcTimeoutMs: 25,
+      reconnectBaseDelayMs: 5,
+    });
+    const sub = await client.eventsSubscribe();
+    server.connections[0].crash();
+    await restoring;
+    await client.close();
+    await Bun.sleep(80);
+    expect(sub.closed).toBe(true);
+    expect(server.connections.length).toBe(2);
+  });
+
   test('REL-1: permanent RPC rejection closes only failed stream while explicit close() halts reconnects', async () => {
     const sampleTerminal2: HcTerminal = { ...sampleTerminal, address: 't2', name: 'runner' };
     const server = createFakeHcServer((conn, req) => {
