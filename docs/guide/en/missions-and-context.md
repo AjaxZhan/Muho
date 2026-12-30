@@ -2,6 +2,12 @@
 
 A **Mission** is the shared workspace for one multi-agent project. Instead of scattering prompts across unrelated tabs, every local and remote node reads the same background, rules, `shared/` files, Kanban board, and session mirrors.
 
+## Archive and restore a Mission
+
+Hover over a Mission in the sidebar or overview, select the archive icon, and confirm its name and ID. Archiving hides the Mission from the list and Live Attention. Muho keeps its nodes, sessions, shared files, board and workspaces. Running terminals stay active. Scheduling and automatic recovery pause. Cancelled automatic assignments need a fresh review.
+
+Select the archive icon beside Missions or **Archived Missions** on the home screen. Search by name or ID and select **Restore**. Muho reserves the ID while archived and restores the previous active or paused state.
+
 ## The Zero-FUSE `.muho/` Control Tree
 
 Every Execution Machine keeps its own local Git checkout at native SSD speed—no macFUSE, no kernel extensions, no slow network mounts. Muho Server stores only a lightweight control tree in `$MUHO_HOME` (default `~/.muho`):

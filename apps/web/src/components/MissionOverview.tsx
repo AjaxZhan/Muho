@@ -3,6 +3,7 @@ import { tr } from '../i18n';
 import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
+  Archive,
   ArrowRight,
   Compass,
   Cpu,
@@ -25,6 +26,7 @@ interface MissionOverviewProps {
   missions: Mission[];
   onSelectMission: (missionId: string) => void;
   onEditMission?: (missionId: string) => void;
+  onArchiveMission?: (target: Mission | 'list') => void;
   onDeleteMission?: (missionId: string) => void;
   onOpenWizard: () => void;
   onOpenOnboarding?: () => void;
@@ -35,6 +37,7 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
   missions,
   onSelectMission,
   onEditMission,
+  onArchiveMission,
   onDeleteMission,
   onOpenWizard,
   onOpenOnboarding,
@@ -53,6 +56,19 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
         m.nodes.some((n) => n.id.toLowerCase().includes(q)),
     );
   }, [missions, query]);
+
+  const archiveButton = onArchiveMission && (
+    <button
+      type="button"
+      onClick={() => onArchiveMission('list')}
+      title={tr('已归档的 Mission')}
+      aria-label={tr('已归档的 Mission')}
+      className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-[13px] text-secondary hover:bg-elevated hover:text-primary cursor-pointer"
+    >
+      <Archive className="h-4 w-4" />
+      <span className={missions.length ? 'hidden lg:inline' : ''}>{tr('已归档的 Mission')}</span>
+    </button>
+  );
 
   // Spacious desktop welcome screen when no missions exist
   if (missions.length === 0) {
@@ -87,6 +103,7 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
             </button>
           </div>
 
+          {archiveButton && <div className="mt-3">{archiveButton}</div>}
           {onOpenOnboarding && (
             <button
               type="button"
@@ -167,6 +184,7 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
             </div>
           )}
           <div className="toolbar-group contents">
+            {archiveButton}
             {onOpenOperator && (
               <button
                 type="button"
@@ -361,6 +379,19 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
                               className="flex h-7 w-7 items-center justify-center rounded-md text-muted opacity-0 group-hover:opacity-100 hover:bg-elevated hover:text-primary transition-all cursor-pointer"
                             >
                               <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          {onArchiveMission && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onArchiveMission(mission);
+                              }}
+                              title={tr('归档 Mission {0}', mission.id)}
+                              className="flex h-7 w-7 items-center justify-center rounded-md text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-elevated hover:text-primary transition-all cursor-pointer"
+                            >
+                              <Archive className="h-3.5 w-3.5" />
                             </button>
                           )}
                           {onDeleteMission && (

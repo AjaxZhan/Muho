@@ -2056,7 +2056,7 @@ export class MuhoDaemon {
           const r = this.store.getMissionRow(options.missionId);
           return r ? [r] : [];
         })()
-      : this.store.listMissions();
+      : this.store.listVisibleMissions();
 
     const machines = await this.hc.machineList().catch(() => []);
     const connectedMachines = new Set<string>(['local']);
@@ -3659,7 +3659,7 @@ export class MuhoDaemon {
 
   private buildOperatorDeveloperInstructions(initialMissionId?: string): string {
     const globalAgents = this.store.readGlobalAgentsMd().trim();
-    const missions = this.store.listMissions();
+    const missions = this.store.listVisibleMissions();
     const missionSummary =
       missions.length > 0
         ? missions.map((m) => `- ${m.id} (${m.name})`).join('\n')
@@ -5733,14 +5733,54 @@ export class MuhoDaemon {
       });
 
       app.get(`${prefix}/missions`, async (c) => {
-        const rows = this.store.listMissions();
         const liveTerms = await this.listMissionTerminals().catch(() => null);
-        const snapshots = rows
+        const snapshots = this.store.listVisibleMissions()
           .map((r) =>
             this.buildMissionSnapshot(r.id, liveTerms ?? [], { liveQueried: liveTerms !== null }),
           )
           .filter(Boolean);
         return c.json({ missions: snapshots });
+      });
+
+      app.get(`${prefix}/archived-missions`, (c) => {
+        return c.json({ missions: this.store.listArchivedMissions() });
+      });
+
+      for (const action of ['archive', 'restore'] as const) {
+        app.post(`${prefix}/missions/:id/${action}`, (c) => {
+          if (isSuperAgentRequest(c)) {
+            return c.json({ error: { kind: 'forbidden', message: 'Operator access required' } }, 403);
+          }
+          const id = c.req.param('id');
+          const archived = action === 'archive';
+          const actor = sanitizeOperatorSender(null, false, c.req.header('x-muho-actor'));
+          const changed = this.store.db.transaction(() => {
+            const result = this.store.setMissionArchived(id, archived, actor);
+            if (result && archived) this.scheduler.pause(id);
+            return result;
+          }, { behavior: 'immediate' });
+          const row = changed ?? this.store.getMissionRow(id);
+          if (!row) {
+            return c.json({ error: { kind: 'not_found', message: `Mission "${id}" not found` } }, 404);
+          }
+          if (changed) {
+            const event = { type: archived ? 'mission.archived' : 'mission.restored', missionId: id };
+            this.broadcastMissionEvent(id, event);
+            this.broadcastSystemEvent(event);
+          }
+          return c.json({ id, archivedAt: row.archivedAt });
+        });
+      }
+
+      // Stale workbench tabs must restore a Mission before editing or deleting it.
+      app.use(`${prefix}/missions/:id/*`, async (c, next) => {
+        const id = c.req.param('id');
+        if (this.store.getMissionRow(id)?.archivedAt != null) {
+          return c.json({
+            error: { kind: 'mission_archived', message: `Restore archived Mission "${id}" first` },
+          }, 409);
+        }
+        await next();
       });
 
       app.get(`${prefix}/git/sync-status`, async (c) => {

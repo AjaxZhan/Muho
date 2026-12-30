@@ -28,7 +28,8 @@ muho version
 
 # Missions, models, machines & skills
 muho mission create <id> [--name <n>] [--bg <text|->] [--from-file <mission.yaml>]
-muho mission ls | show [-m <id>] | rm <id> [--keep-terminals] [--no-archive-sessions] [--purge-files]
+muho mission ls [--archived] | show [-m <id>] | rm <id> [--keep-terminals] [--no-archive-sessions] [--purge-files]
+muho mission archive <id> | restore <id>  # Human Operator only
 muho mission edit [-m <id>] [--name <n>] [--bg <text|->] [--scheduler-enabled true|false] \
   [--max-concurrent <n>] [--recovery-auto-resume true|false] [--max-resume-attempts <n>] [--notify-nodes]
 muho models ls | add <id> --client <c> --model <m> --effort low|medium|high --desc <text> | rm <id>

@@ -473,7 +473,7 @@ export class SuperAgentService {
   buildDeveloperInstructions(initialMissionId?: string): string {
     const routerRules = this.readAgentsMd().trim();
     const memoryText = this.readMemoryMd().trim();
-    const missions = this.store.listMissions();
+    const missions = this.store.listVisibleMissions();
     const missionSummary =
       missions.length > 0
         ? missions

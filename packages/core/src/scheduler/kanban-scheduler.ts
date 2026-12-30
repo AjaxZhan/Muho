@@ -206,7 +206,7 @@ export class KanbanSchedulerService {
             n.reconcileState === 'synced' &&
             n.hcStatus !== 'error' &&
             n.hcStatus !== 'stopped' &&
-            this.store.getMissionRow(missionId)?.status === 'active';
+            this.store.isMissionActive(missionId);
           dispatcherStatus = n.hcStatus ?? null;
         }
         continue;
@@ -469,6 +469,7 @@ export class KanbanSchedulerService {
     nodeId?: string;
     downstreamCardIds?: string[];
   }> {
+    if (this.store.getMissionRow(missionId)?.archivedAt != null) return { action: 'none' };
     const config = this.getSchedulerConfig(missionId);
     const assignedNodeId = card.assignee_node;
     let result: {

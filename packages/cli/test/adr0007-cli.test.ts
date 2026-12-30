@@ -71,6 +71,16 @@ describe('@muho/cli ADR-0007 commands: models, mission edit/rm, extended kanban 
           .code,
       ).toBe(CLI_EXIT_CODES.OK);
 
+      const options = { cwd: muhoHome, env };
+      expect((await execCli(['mission', 'archive', 'alpha'], options)).code).toBe(CLI_EXIT_CODES.OK);
+      const hidden = await execCli(['mission', 'ls', '--json'], options);
+      expect(JSON.parse(hidden.stdout).missions).toEqual([]);
+      const archived = await execCli(['mission', 'ls', '--archived', '--json'], options);
+      expect(JSON.parse(archived.stdout).missions).toEqual([
+        { id: 'alpha', name: 'Alpha', nodeCount: 0, archivedAt: expect.any(Number) },
+      ]);
+      expect((await execCli(['mission', 'restore', 'alpha'], options)).code).toBe(CLI_EXIT_CODES.OK);
+
       const editRes = await execCli(
         [
           'mission',

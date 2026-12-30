@@ -73,7 +73,7 @@ export class DispatchService {
     const resume = phase === 'resume';
     const preparingRework = phase === 'prepare' && !!claim.feedback && card.status === 'review';
     if (
-      this.store.getMissionRow(missionId)?.status !== 'active' ||
+      !this.store.isMissionActive(missionId) ||
       state.paused ||
       state.inboxId ||
       state.revision !== claim.revision ||

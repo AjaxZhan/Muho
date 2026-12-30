@@ -28,6 +28,77 @@ afterEach(async () => {
 });
 
 describe('ADR-0007 M2 engine: Scheduler, Recovery, Global Settings API & Mission Edit/Delete', () => {
+  test('Mission archive survives restart, reserves the ID and preserves topology and prior status', async () => {
+    const home = makeTmpDir();
+    const hc = new MockHcClient();
+    const start = async () => {
+      const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+      daemons.push(daemon);
+      const info = await daemon.start(0);
+      const request = (path: string, method = 'GET', body?: unknown, token = info.token) =>
+        fetch(`${info.url}/api/ui/${path}`, {
+          method,
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: body ? JSON.stringify(body) : undefined,
+        });
+      return { daemon, request };
+    };
+    const { daemon, request } = await start();
+    const mission = MissionFileSchema.parse({
+      version: 1,
+      mission: { id: 'paper', name: 'Paper' },
+      recovery: { auto_resume: true, max_attempts: 2 },
+      nodes: [{
+        id: 'writer', parent: null, description: 'Writer',
+        hc: { machine: 'local', space: 'paper', tag: 'writer', address: null },
+        workspace: { path: home, isolation: 'none' },
+        agent: { client: 'codex', session_id: 'keep-session', role: 'writer' },
+      }],
+    });
+    daemon.store.createMission(mission);
+    const yamlPath = daemon.store.missionYamlPath('paper');
+    const yaml = readFileSync(yamlPath, 'utf8');
+    daemon.subs.createInboxItem({ missionId: 'paper', title: 'Keep this question' });
+    await daemon.kanban.upsertCard('paper', { id: 'KB-01', title: 'Draft', status: 'backlog' });
+    const archive = 'missions/paper/archive';
+    expect((await request('missions/missing/archive', 'POST')).status).toBe(404);
+    expect((await request(archive, 'POST', undefined, daemon.auth.secrets.superagentToken)).status).toBe(403);
+    expect((await request(archive, 'POST')).status).toBe(200);
+    expect((await request(archive, 'POST')).status).toBe(200);
+    expect(daemon.store.isMissionActive('paper')).toBe(false);
+    expect(daemon.subs.listAllAttention()).toHaveLength(0);
+    expect(daemon.recovery.triggerRecovery('paper', 'system.wake').autoResumeEnabled).toBe(false);
+    expect(await (await request('missions')).json()).toEqual({ missions: [] });
+    expect((await request('missions/paper', 'PATCH', { name: 'Overwrite' })).status).toBe(409);
+    expect((await request('missions/paper', 'DELETE')).status).toBe(409);
+    expect((await request('missions/paper/scheduler/tick', 'POST')).status).toBe(409);
+    expect((await request('missions', 'POST', { mission: { ...mission, nodes: [] } })).ok).toBe(false);
+    await daemon.stop();
+    daemons.pop();
+
+    const restarted = await start();
+    const list = await restarted.request('archived-missions');
+    expect(await list.json()).toEqual({
+      missions: [{ id: 'paper', name: 'Paper', nodeCount: 1, archivedAt: expect.any(Number) }],
+    });
+    const restore = 'missions/paper/restore';
+    expect((await restarted.request(restore, 'POST')).status).toBe(200);
+    expect((await restarted.request(restore, 'POST')).status).toBe(200);
+    const { store, kanban } = restarted.daemon;
+    expect(store.isMissionActive('paper')).toBe(true);
+    expect(restarted.daemon.subs.listAllAttention()[0]?.title).toBe('Keep this question');
+    expect(store.getNodeRow('paper', 'writer')?.sessionId).toBe('keep-session');
+    expect(kanban.getCard('paper', 'KB-01')?.title).toBe('Draft');
+    expect(readFileSync(yamlPath, 'utf8')).toBe(yaml);
+    expect(store.listEvents('paper').filter(e => e.kind === 'mission.archived')).toHaveLength(1);
+    expect(store.listEvents('paper').filter(e => e.kind === 'mission.restored')).toHaveLength(1);
+    expect(await (await restarted.request('archived-missions')).json()).toEqual({ missions: [] });
+    store.updateMissionMeta('paper', { status: 'paused' });
+    await restarted.request(archive, 'POST');
+    await restarted.request(restore, 'POST');
+    expect(store.getMissionRow('paper')?.status).toBe('paused');
+  });
+
   test('Scheduler excludes dispatcher, pure terminal, and review nodes from concurrency; prevents review deadlock; handles handover & rework circuit breaker', async () => {
     const home = makeTmpDir();
     const userWorkDir = makeTmpDir('user-work-');

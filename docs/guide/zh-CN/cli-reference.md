@@ -24,7 +24,8 @@ muho update [--check] [--force] [--restart]
 ### Mission、模型、执行机与 Skill
 ```sh
 muho mission create <id> [--name <n>] [--bg <text|->] [--from-file <mission.yaml>]
-muho mission ls | show [-m <id>] | rm <id> [--keep-terminals] [--no-archive-sessions] [--purge-files]
+muho mission ls [--archived] | show [-m <id>] | rm <id> [--keep-terminals] [--no-archive-sessions] [--purge-files]
+muho mission archive <id> | restore <id>  # 仅人工 Operator
 muho mission edit [-m <id>] [--name <n>] [--bg <text|->] [--scheduler-enabled true|false] [--max-concurrent <n>] [--recovery-auto-resume true|false] [--notify-nodes]
 
 muho models ls | rm <id>

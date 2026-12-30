@@ -25,6 +25,7 @@ import {
   normalizeActivity24h,
 } from './components/Activity24hWidget';
 import { MissionOverview } from './components/MissionOverview';
+import { MissionArchiveDialog } from './components/MissionArchiveDialog';
 import {
   ONBOARDING_STEPS,
   OnboardingSpotlightOverlay,
@@ -117,6 +118,21 @@ function makeMinimalNode(id: string, parent: string | null): MuhoNode {
 }
 
 describe('Empty-state & malformed-data SSR render smoke tests', () => {
+  test('Mission archives stay accessible from the empty overview and distinguish identical names', () => {
+    const noop = () => {};
+    const empty = renderToStaticMarkup(
+      <MissionOverview missions={[]} onSelectMission={noop} onOpenWizard={noop} onArchiveMission={noop} />,
+    );
+    expect(empty).toContain('已归档的 Mission');
+    const props = { onChange: async () => {}, onClose: noop };
+    expect(renderToStaticMarkup(<MissionArchiveDialog {...props} target="list" />)).toContain('搜索 Mission 名称或 ID');
+    const confirm = renderToStaticMarkup(
+      <MissionArchiveDialog {...props} target={{ id: 'paper-2', name: 'Paper' }} />,
+    );
+    expect(confirm).toContain('Paper · paper-2');
+    expect(confirm).toContain('已启动的终端会继续运行');
+  });
+
   test('language selection preserves placeholders, user content and empty-state controls', () => {
     expect(resolveLocale(parsePreference('invalid'), 'zh-Hans')).toBe('zh-CN');
     expect(resolveLocale('system', 'fr-FR')).toBe('en');

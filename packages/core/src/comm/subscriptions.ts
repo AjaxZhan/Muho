@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { HcClient, HcTerminalStatus } from '@muho/hc-client';
-import { and, desc, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull } from 'drizzle-orm';
 import * as schema from '../db/schema.ts';
 import type { MissionStore } from '../storage/mission-store.ts';
 import type { DeliveryEngine } from './delivery.ts';
@@ -273,33 +273,27 @@ export class SubscriptionAndInboxService {
     missionId?: string;
     limit?: number;
   }): GlobalAttentionItem[] {
-    const conditions = [];
+    const conditions = [isNull(schema.missions.archivedAt)];
     if (options?.missionId) {
       conditions.push(eq(schema.inboxItems.missionId, options.missionId));
     }
     if (!options?.includeResolved) {
       conditions.push(eq(schema.inboxItems.status, 'open'));
     }
-    const query =
-      conditions.length > 0
-        ? this.store.db
-            .select()
-            .from(schema.inboxItems)
-            .where(and(...conditions))
-            .orderBy(desc(schema.inboxItems.createdAt))
-        : this.store.db.select().from(schema.inboxItems).orderBy(desc(schema.inboxItems.createdAt));
+    const query = this.store.db
+      .select({ item: schema.inboxItems, missionName: schema.missions.name })
+      .from(schema.inboxItems)
+      .innerJoin(schema.missions, eq(schema.inboxItems.missionId, schema.missions.id))
+      .where(and(...conditions))
+      .orderBy(desc(schema.inboxItems.createdAt));
 
     const rows = options?.limit ? query.limit(options.limit).all() : query.all();
-    const missionNames = new Map<string, string>();
-    for (const m of this.store.listMissions()) {
-      missionNames.set(m.id, m.name);
-    }
-    return rows.map((r) => {
+    return rows.map(({ item: r, missionName }) => {
       const base = this.rowToInbox(r);
       const nodeRow = r.nodeId ? this.store.getNodeRow(r.missionId, r.nodeId) : null;
       return {
         ...base,
-        missionName: missionNames.get(r.missionId) ?? r.missionId,
+        missionName,
         nodeName: nodeRow?.name?.trim() || r.nodeId || null,
       };
     });

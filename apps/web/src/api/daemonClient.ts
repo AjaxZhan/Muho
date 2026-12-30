@@ -460,6 +460,13 @@ export interface DaemonTurnDiffResponse {
   files: Array<{ status: string; path: string }>;
 }
 
+export interface ArchivedMission {
+  id: string;
+  name: string;
+  nodeCount: number;
+  archivedAt: number;
+}
+
 export interface RawDaemonSnapshot {
   daemon_instance_id?: string;
   mission: {
@@ -976,6 +983,10 @@ function formatAuditSummary(
       return payload.error ? tr('消息投递失败：{0}', String(payload.error)) : tr('消息投递失败');
     case 'mission.created':
       return tr('创建了 Mission「{0}」', payload.name ? String(payload.name) : target || tr('未命名'));
+    case 'mission.archived':
+      return tr('已归档 Mission「{0}」', String(payload.name ?? target ?? ''));
+    case 'mission.restored':
+      return tr('已恢复 Mission「{0}」', String(payload.name ?? target ?? ''));
     case 'mission.updated': {
       const parts: string[] = [];
       if (payload.backgroundUpdated) parts.push(tr('背景'));
@@ -2667,6 +2678,16 @@ export const daemonApi = {
       { method: 'PATCH', body: JSON.stringify(patch) },
     );
     return mapDaemonSnapshotToMission(snap, existing);
+  },
+
+  async listArchivedMissions(): Promise<ArchivedMission[]> {
+    const data = await daemonFetch<{ missions: ArchivedMission[] }>('/api/ui/archived-missions');
+    return data.missions;
+  },
+
+  setMissionArchived(missionId: string, archived: boolean): Promise<{ id: string; archivedAt: number | null }> {
+    const action = archived ? 'archive' : 'restore';
+    return daemonFetch(`/api/ui/missions/${encodeURIComponent(missionId)}/${action}`, { method: 'POST' });
   },
 
   deleteMission(

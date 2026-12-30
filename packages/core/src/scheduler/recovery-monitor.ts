@@ -227,7 +227,7 @@ export class RecoveryMonitorService {
    */
   triggerRecovery(missionId: string, trigger: RecoveryTriggerKind): RecoveryTriggerResult {
     const recovery = this.getRecoveryConfig(missionId);
-    if (!recovery.auto_resume) {
+    if (!recovery.auto_resume || this.store.getMissionRow(missionId)?.archivedAt != null) {
       return {
         missionId,
         trigger,

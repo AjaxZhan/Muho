@@ -117,6 +117,7 @@ interface LeftRailProps {
   onOpenNodeInSplit?: (nodeId: string, missionId?: string) => void;
   onAddNode?: (missionId: string) => void;
   onEditMission?: (missionId: string) => void;
+  onArchiveMission?: (target: Mission | 'list') => void;
   onDeleteMission?: (missionId: string) => void;
   onEditNode?: (nodeId: string) => void;
   onArchiveNode?: (nodeId: string) => void;
@@ -382,6 +383,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onOpenNodeInSplit,
   onAddNode,
   onEditMission,
+  onArchiveMission,
   onDeleteMission,
   onEditNode,
   onArchiveNode,
@@ -1065,6 +1067,17 @@ export const LeftRail: React.FC<LeftRailProps> = ({
             <span className="truncate text-[12.5px] font-medium text-muted">Missions</span>
           )}
           <div className="flex shrink-0 items-center gap-0.5">
+            {onArchiveMission && (
+              <button
+                type="button"
+                onClick={() => onArchiveMission('list')}
+                title={tr('已归档的 Mission')}
+                aria-label={tr('已归档的 Mission')}
+                className="flex h-6 w-6 items-center justify-center rounded-md text-muted hover:bg-elevated hover:text-primary cursor-pointer"
+              >
+                <Archive className="h-3.5 w-3.5" />
+              </button>
+            )}
             <button
               type="button"
               aria-pressed={onlyActiveFilter}
@@ -1437,7 +1450,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                       )}
                     </span>
 
-                    {(onAddNode || onEditMission || onDeleteMission) && (
+                    {(onAddNode || onEditMission || onArchiveMission || onDeleteMission) && (
                       <span className="mission-actions hidden group-hover:flex items-center gap-0.5 shrink-0">
                         {onAddNode && (
                           <span
@@ -1478,6 +1491,19 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                           >
                             <Pencil className="h-3 w-3" />
                           </span>
+                        )}
+                        {onArchiveMission && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onArchiveMission(mission);
+                            }}
+                            title={tr('归档 Mission {0}', mission.id)}
+                            className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-surface hover:text-primary cursor-pointer"
+                          >
+                            <Archive className="h-3.5 w-3.5" />
+                          </button>
                         )}
                         {onDeleteMission && (
                           <span

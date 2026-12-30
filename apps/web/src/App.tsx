@@ -115,6 +115,7 @@ import { ONBOARDING_MISSION, ONBOARDING_MISSION_ID } from './data/onboardingMiss
 import { SettingsView, SettingsSectionId } from './components/SettingsView';
 import { EditMissionModal, EditMissionPayload } from './components/EditMissionModal';
 import { DeleteMissionModal, DeleteMissionOptions } from './components/DeleteMissionModal';
+import { MissionArchiveDialog, type MissionArchiveTarget } from './components/MissionArchiveDialog';
 import { ArchiveNodeModal, ArchiveNodePayload } from './components/ArchiveNodeModal';
 import { RestoreArchiveModal, RestoreArchivePayload } from './components/RestoreArchiveModal';
 import { SuperAgentPanel } from './components/superagent/SuperAgentPanel';
@@ -371,6 +372,7 @@ export const App: React.FC<AppProps> = ({
   const [editTargetNodeId, setEditTargetNodeId] = useState<string | null>(null);
   const [editMissionId, setEditMissionId] = useState<string | null>(null);
   const [deleteMissionId, setDeleteMissionId] = useState<string | null>(null);
+  const [missionArchive, setMissionArchive] = useState<MissionArchiveTarget | null>(null);
   const [archiveTargetNodeId, setArchiveTargetNodeId] = useState<string | null>(null);
   const [restoreTargetArchive, setRestoreTargetArchive] = useState<ArchivedSessionItem | null>(
     null,
@@ -439,7 +441,9 @@ export const App: React.FC<AppProps> = ({
   restartingDaemonRef.current = restartingDaemon;
   const daemonConnectedRef = useRef<boolean>(daemonConnected);
   daemonConnectedRef.current = daemonConnected;
-  const refreshSeqRef = useRef(0);
+  const pendingRefreshes = useRef(new Map<string, symbol>());
+  const missionListVersion = useRef(0);
+  const archiveRequests = useRef(new Map<string, symbol>());
   const nodeOrderSaves = useRef(new Map<string, Promise<string[]>>());
   const nodeParentSaves = useRef(new Map<string, Promise<void>>());
   const daemonInstanceIdRef = useRef<string | null>(null);
@@ -523,10 +527,26 @@ export const App: React.FC<AppProps> = ({
     setEditTargetNodeId(null);
     setEditMissionId(null);
     setDeleteMissionId(null);
+    setMissionArchive(null);
     setArchiveTargetNodeId(null);
     setRestoreTargetArchive(null);
     setMirrorNodeId(null);
   }, []);
+
+  // A Mission can disappear from the working list on another client, too.
+  useEffect(() => {
+    if (!daemonConnected || activeMissionId === (activeMission?.id ?? '')) return;
+    setActiveMissionId(activeMission?.id ?? '');
+    setOpenNodeTabs([]);
+    setSelectedNodeId(activeMission?.nodes[0]?.id ?? '');
+    setFilesJumpTarget(null);
+    setSplitFilesJumpTarget(null);
+    resetPaneTree();
+    if (activeMissionId) {
+      closeAllOverlays();
+      setActiveView(view => view === 'console' ? 'overview' : view);
+    }
+  }, [daemonConnected, activeMissionId, activeMission, resetPaneTree, closeAllOverlays]);
 
   const openTips = useCallback((id: TipId) => {
     closeAllOverlays();
@@ -597,11 +617,12 @@ export const App: React.FC<AppProps> = ({
 
   // Refresh a single Mission snapshot from the real Central Daemon (sequenced to prevent out-of-order overwrites)
   const refreshActiveMissionFromDaemon = useCallback(async (missionId: string) => {
-    const seq = ++refreshSeqRef.current;
+    const request = Symbol();
+    pendingRefreshes.current.set(missionId, request);
     const savingOrder = nodeOrderSaves.current.has(missionId);
     try {
       const { mission: latest, machines } = await daemonApi.getMission(missionId);
-      if (seq < refreshSeqRef.current) return;
+      if (pendingRefreshes.current.get(missionId) !== request) return;
       if (latest.daemonInstanceId && daemonInstanceIdRef.current !== latest.daemonInstanceId) {
         if (daemonInstanceIdRef.current !== null) {
           optimisticSeenRef.current.clear();
@@ -647,8 +668,21 @@ export const App: React.FC<AppProps> = ({
       });
     } catch {
       // Ignore transient refresh failure
+    } finally {
+      if (pendingRefreshes.current.get(missionId) === request) pendingRefreshes.current.delete(missionId);
     }
   }, [daemonHealth?.serverIdentity?.server_id]);
+
+  const syncMissionArchive = useCallback((id: string, archived: boolean) => {
+    archiveRequests.current.delete(id);
+    missionListVersion.current++;
+    if (archived) {
+      pendingRefreshes.current.delete(id);
+      setMissions(prev => prev.filter(m => m.id !== id));
+    } else {
+      void refreshActiveMissionFromDaemon(id);
+    }
+  }, [refreshActiveMissionFromDaemon]);
 
   const ackNodeCompletion = useCallback(
     (missionId: string, nodeId: string, completionId: string, legacyMode = false) => {
@@ -1401,8 +1435,9 @@ export const App: React.FC<AppProps> = ({
       inFlight = true;
       try {
         const savingOrder = new Set(nodeOrderSaves.current.keys());
+        const version = missionListVersion.current;
         const latest = await daemonApi.listMissions(missionsRef.current);
-        if (cancelled) return;
+        if (cancelled || version !== missionListVersion.current) return;
         for (const id of nodeOrderSaves.current.keys()) savingOrder.add(id);
         const serverId = daemonHealth?.serverIdentity?.server_id ?? null;
         setMissions((prev) => {
@@ -1912,8 +1947,13 @@ export const App: React.FC<AppProps> = ({
           } else if (
             parsed.type === 'inbox.updated' ||
             parsed.type === 'node.status' ||
+            parsed.type === 'mission.archived' ||
+            parsed.type === 'mission.restored' ||
             parsed.type === 'mission.updated'
           ) {
+            if (parsed.missionId && (parsed.type === 'mission.archived' || parsed.type === 'mission.restored')) {
+              syncMissionArchive(parsed.missionId, parsed.type === 'mission.archived');
+            }
             void daemonApi
               .listGlobalAttention()
               .then((items) => setLiveGlobalAttention(items))
@@ -1993,7 +2033,7 @@ export const App: React.FC<AppProps> = ({
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [daemonConnected, bridgeResolved, desktopNativeNotifReady, pushToast]);
+  }, [daemonConnected, bridgeResolved, desktopNativeNotifReady, pushToast, syncMissionArchive]);
 
   // Live Session Mirror fetch when SessionMirrorDrawer opens (also refreshes on manual tick)
   useEffect(() => {
@@ -2038,7 +2078,7 @@ export const App: React.FC<AppProps> = ({
   // Global keyboard shortcuts (Cmd+K, Herdr-style Split/Focus/Zoom, Esc, 1-4 tabs, I inbox, M .muho/)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (currentTip || e.isComposing) return;
+      if (currentTip || missionArchive || e.isComposing) return;
       const targetEl = e.target as HTMLElement | null;
       const inXterm = Boolean(targetEl?.classList?.contains('xterm-helper-textarea'));
       const mac = isMacPlatform();
@@ -2356,6 +2396,7 @@ export const App: React.FC<AppProps> = ({
     activeMission,
     activePane,
     currentTip,
+    missionArchive,
     spawnParentId,
     mirrorNodeId,
   ]);
@@ -2820,6 +2861,7 @@ export const App: React.FC<AppProps> = ({
       editTargetNodeId !== null ||
       editMissionId !== null ||
       deleteMissionId !== null ||
+      missionArchive !== null ||
       archiveTargetNodeId !== null ||
       restoreTargetArchive !== null ||
       deleteTargetNodeId !== null ||
@@ -6528,6 +6570,28 @@ export const App: React.FC<AppProps> = ({
     pushToast({ tone: 'success', title: tr('已更新 Mission「{0}」', missionId) });
   };
 
+  const handleMissionArchive = async (id: string, archived: boolean) => {
+    const request = Symbol();
+    archiveRequests.current.set(id, request);
+    try {
+      await daemonApi.setMissionArchived(id, archived);
+      // The system event usually arrives before the response. Also handle a disconnected socket.
+      if (archiveRequests.current.get(id) === request) syncMissionArchive(id, archived);
+    } finally {
+      if (archiveRequests.current.get(id) === request) archiveRequests.current.delete(id);
+    }
+    if (archived) {
+      pushToast({
+        tone: 'success',
+        title: tr('已归档 Mission「{0}」', id),
+        actionLabel: tr('查看归档'),
+        onAction: () => setMissionArchive('list'),
+      });
+    } else {
+      pushToast({ tone: 'success', title: tr('已恢复 Mission「{0}」', id) });
+    }
+  };
+
   const handleConfirmDeleteMission = async (missionId: string, options: DeleteMissionOptions) => {
     if (daemonConnected) {
       try {
@@ -6879,6 +6943,7 @@ export const App: React.FC<AppProps> = ({
             setSpawnParentId(null);
           }}
           onEditMission={(mid) => setEditMissionId(mid)}
+          onArchiveMission={daemonConnected && !isTourActive ? setMissionArchive : undefined}
           onDeleteMission={(mid) => setDeleteMissionId(mid)}
           onEditNode={(nid) => setEditTargetNodeId(nid)}
           onArchiveNode={(nid) => setArchiveTargetNodeId(nid)}
@@ -6999,6 +7064,7 @@ export const App: React.FC<AppProps> = ({
               missions={missions}
               onSelectMission={handleSelectMission}
               onEditMission={(mid) => setEditMissionId(mid)}
+              onArchiveMission={daemonConnected ? setMissionArchive : undefined}
               onDeleteMission={(mid) => setDeleteMissionId(mid)}
               onOpenWizard={() => setShowWizard(true)}
               onOpenOnboarding={handleOpenOnboardingWelcome}
@@ -7315,6 +7381,14 @@ export const App: React.FC<AppProps> = ({
       />
 
       {/* Modals & Drawers */}
+      {missionArchive && (
+        <MissionArchiveDialog
+          target={missionArchive}
+          onChange={handleMissionArchive}
+          onClose={() => setMissionArchive(null)}
+        />
+      )}
+
       {editMissionTarget && (
         <EditMissionModal
           mission={editMissionTarget}

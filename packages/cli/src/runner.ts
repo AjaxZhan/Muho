@@ -464,7 +464,8 @@ Group A (Operator Mode) [global: --server/-S <id>]:
   muho update [--check] [--force] [--restart]
   muho version
   muho mission create <id> [--name <name>] [--bg <text|->] [--from-file <mission.yaml>]
-  muho mission ls | show [-m <id>] | edit [-m <id>] ... | rm <id> [--keep-terminals] [--purge-files]
+  muho mission ls [--archived] | show [-m <id>] | edit [-m <id>] ... | rm <id> [--keep-terminals] [--purge-files]
+  muho mission archive <id> | restore <id>  (human Operator only)
   muho models ls | add <id> --client <c> --model <m> [--effort <lvl>] --desc <text> | rm <id>
   muho machine ls [--refresh] | add [target] [--via <cmd>] [--name <n>] [--install] | connect <m> | rename <m> <new> | rm <m> [--force] | info <m>
   muho skill ls [--refresh] | add <git-url|local-path> [--subpath <dir>] [--name <id>] [--no-sync]
@@ -809,7 +810,10 @@ Options:
   }
   if (cmd === 'mission' && !isNodeMode) {
     return `Usage:
-  muho mission ls
+  muho mission ls [--archived]
+  muho mission archive <id>    Hide Mission and pause scheduling and auto-resume. Terminals keep running.
+  muho mission restore <id>    Restore the Mission with its previous settings.
+                              Both commands require a human Operator.
   muho mission show [-m <id>]
   muho mission create <id> [--name <name>] [--bg <text|->] [--from-file <mission.yaml>]
   muho mission edit [-m <id>] [--name <name>] [--bg <text|->] [--scheduler-enabled true|false] [--max-concurrent <n>] [--max-rework <n>] [--recovery-auto-resume true|false] [--max-resume-attempts <n>] [--dispatcher-node <id>] [--notify-nodes]
@@ -2239,6 +2243,27 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 
     if (cmd === 'mission') {
       const sub = parsed.positionals[1];
+      if (sub === 'archive' || sub === 'restore') {
+        const mid = parsed.positionals[2] || requireMission();
+        const { data } = await apiRequest(ctx, 'POST', `/api/ui/missions/${encodeURIComponent(mid)}/${sub}`);
+        emitOutput(io, jsonMode, data, () =>
+          sub === 'archive' ? `Archived mission "${mid}". Running terminals stay active.` : `Restored mission "${mid}"`,
+        );
+        return CLI_EXIT_CODES.OK;
+      }
+      if (sub === 'ls' && boolFlag(parsed.flags, 'archived')) {
+        const { data } = await apiRequest(ctx, 'GET', '/api/ui/archived-missions');
+        emitOutput(io, jsonMode, data, (d) => {
+          const list = (d.missions ?? []) as Array<{
+            id: string; name: string; nodeCount: number; archivedAt: number;
+          }>;
+          if (!list.length) return 'No archived missions found.';
+          return list.map(m =>
+            `${m.id}\t${m.name}\t(${m.nodeCount} nodes)\t${new Date(m.archivedAt).toISOString()}`,
+          ).join('\n');
+        });
+        return CLI_EXIT_CODES.OK;
+      }
       if (sub === 'ls') {
         const { data } = await apiRequest(ctx, 'GET', '/api/ui/missions');
         emitOutput(io, jsonMode, data, (d) => {

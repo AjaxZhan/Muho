@@ -29,6 +29,7 @@ related_adrs: [0002]
 3. **动态 Schema 扩展**：用户经 Web UI 或 Agent 经 `muho kanban schema` 新增字段（如“所属审稿人”）后，原子更新 `_schema.yaml` 并广播前端动态渲染新列，已有卡片缺失该字段时自动回退默认值，无需数据迁移。
 
 ## 3. Mission 级看板自动调度、依赖链复用与分级验收（ADR-0007）
+- Mission 归档时沿用调度暂停流程，撤销未执行的自动派单、唤醒和自动续跑消息。归档期间暂停 Dispatcher 唤醒、新派单、临时节点自动归档及自动续跑。恢复后按原状态和配置参加后续调度，已撤销的自动派单按原流程重新送审。
 - **默认列扩展**：默认列为 `backlog | todo | running | review | done`（草稿停留在 `backlog` 不触发自动调度，移入 `todo` 表达计划，自动开工条件见下节）。
 - **一等调度字段**：卡片内置 `complexity`（`low | medium | high`，按改动规模与是否新增大型功能评估）、`t_machine`、`t_workspace`、`depends_on`（写入强制 DAG 环检测）、`acceptance_type`（`review_agent | ask_human | dispatcher_quick`）、`acceptance_criteria` 与 `lifecycle`（`ephemeral | normal`）。
 - **0 Token 守门与常驻 `dispatcher_node`**：Daemon 根据 `mission.yaml` 中的 `scheduler` 段实时统计本 Mission 活跃并发（**排除 `dispatcher_node`、纯终端节点及独立 Review Agent**），本版经独立审核和授权且满足并发与依赖条件时唤醒常驻 `dispatcher_node` 结合全局 `$MUHO_HOME/models.yaml` 选型并派发或复用节点。

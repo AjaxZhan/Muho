@@ -5,6 +5,7 @@ export const missions = sqliteTable('missions', {
   name: text('name').notNull(),
   rootPath: text('root_path').notNull(),
   status: text('status').notNull().default('active'),
+  archivedAt: integer('archived_at'),
   createdAt: integer('created_at').notNull(),
   updatedAt: integer('updated_at').notNull(),
 });

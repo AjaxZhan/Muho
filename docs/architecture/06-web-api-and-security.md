@@ -25,6 +25,14 @@ Desktop 冷启动使用系统语言。Web 界面挂载或切换语言时，通�
 
 ## 2. Web 工作台核心 REST & WebSocket 契约
 
+### Mission 归档与恢复
+
+- `GET /api/ui/missions` 和全局待办默认只显示未归档的 Mission。`GET /api/ui/archived-missions` 按归档时间倒序返回 `{missions: [{id, name, nodeCount, archivedAt}]}`，时间为 Unix 毫秒。
+- 人工 Operator 使用 `POST /api/ui/missions/:id/archive` 和 `POST /api/ui/missions/:id/restore`，返回 `{id, archivedAt}`，恢复后时间为 null。两个操作均可重复，状态变化时写入审计账本，并向 Mission 和系统事件流广播 `mission.archived` 或 `mission.restored`（含 missionId）。未知 ID 返回 404。SuperAgent 令牌调用变更接口返回 403。
+- 归档期间保留控制目录、节点绑定、会话及运行中的终端。相同 ID 无法覆盖创建。常规 `/missions/:id` 及下级工作台接口返回 409 `mission_archived`，恢复后重新开放。调度行为见 [Mission 看板调度](05-shared-and-kanban.md)。
+
+### 工作台接口
+
 Windows Desktop 在 `GET /api/ui/system/update/status` 的 `ready_to_restart` 状态提供可选的 `installerSha256`。Server 先核对 Release 的 SHA-256 清单。用户确认重启后，桌面端从本机已鉴权的 Server 读取摘要，在禁止写入和删除的文件句柄下重新核验固定位置的 NSIS 安装包，通过后启动安装程序并退出。Windows 独立版返回 `canSelfUpdate: false`，通过 ZIP 更新。
 | 端点 | 用途 |
 | :--- | :--- |

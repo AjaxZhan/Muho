@@ -22,7 +22,7 @@ import {
   patchMissionMetaInYaml,
   patchNodeRuntimeInYaml,
 } from '@muho/shared';
-import { and, desc, eq, gte, isNull, lt, ne, or, sql } from 'drizzle-orm';
+import { and, count, desc, eq, gte, isNotNull, isNull, lt, ne, or, sql } from 'drizzle-orm';
 import { parseDocument, stringify } from 'yaml';
 import { type CompletionIntent, newCompletionId } from '../daemon/completion-state.ts';
 import type { MuhoDb } from '../db/index.ts';
@@ -229,6 +229,8 @@ export function computeActivityScore(b: {
 
 export const GLOBAL_AGENTS_MD = `# Muho Global Agent Protocol
 
+Mission lifecycle commands are Operator-only. Human Operators use \`muho mission ls --archived\`, \`muho mission archive <id>\` and \`muho mission restore <id>\` for whole Missions.
+
 1. Start every task by running \`muho context\` to read mission background, \`knowledge[]\` paths, live node tree, and your identity. When an envelope references \`muho context --delivery <message_id>\`, read the full message before acting.
 2. Follow your node role and stay within your assigned workspace. Use \`muho <command> --help\` for exact CLI flags instead of probing commands with empty arguments or reading Muho internals.
 3. **Artifact & Kanban First (Silence by Default)**: Record progress by writing outputs to workspace/\`shared/\` and updating \`muho kanban upsert\`; finish turns quietly without chatty status messages.
@@ -252,6 +254,7 @@ Use \`muho\` CLI for all cross-node communication, task tracking, human escalati
 > **Managed Node Scope**: Inside a managed node (\`MUHO_NODE_TOKEN\` set), only the Node commands below (plus \`muho node archive\`) are available. Do **NOT** call Operator-only commands (\`status\`, \`node ls\`, \`hc\`, \`inbox\`, \`message\`, \`superagent\`, \`machine\`, \`skill\`, \`daemon\`, \`server\`, \`port\`, \`update\`), do **NOT** read \`$MUHO_HOME/daemon.json\` or \`$MUHO_HOME/servers.yaml\`, and always run \`muho context\` first (and \`muho <cmd> --help\` for full flags).
 
 ## Core Commands
+- **Mission archives (Operator only)**: \`muho mission ls --archived\` lists archived Missions. Human Operators can use \`muho mission archive <id>\` and \`muho mission restore <id>\`. Archiving preserves nodes and running terminals while pausing scheduling and automatic recovery.
 - **Context (Run First)**: \`muho context\` — inspect Mission background, \`knowledge[]\` paths, global model catalog (\`models\`), live node tree, \`effective_workspace_path\`, and your identity.
 - **Models**: \`muho models ls\` — view global model profiles (\`client + model + effort + description\`) inheriting user's native provider.
 - **Bot assignments**: Report results and evidence in your final response and mark the card review. Stop on a misroute and run \`muho kanban return ID --claim CLAIM --reason TEXT\` with any changes already made.
@@ -686,6 +689,9 @@ export class MissionStore {
     const yamlText = options?.rawYaml ?? stringify(missionFile);
     const parsed = parseMissionYaml(yamlText);
     const id = parsed.mission.id;
+    if (this.getMissionRow(id)?.archivedAt != null) {
+      throw new Error(`Mission "${id}" is archived. Restore it before reusing this ID.`);
+    }
     const rootPath = this.missionRoot(id);
     mkdirSync(join(rootPath, 'skills'), { recursive: true });
     mkdirSync(join(rootPath, 'sessions'), { recursive: true });
@@ -734,6 +740,56 @@ export class MissionStore {
 
   listMissions() {
     return this.db.select().from(schema.missions).all();
+  }
+
+  listVisibleMissions() {
+    return this.db.select().from(schema.missions).where(isNull(schema.missions.archivedAt)).all();
+  }
+
+  listArchivedMissions() {
+    const { missions, nodes } = schema;
+    return this.db
+      .select({
+        id: missions.id,
+        name: missions.name,
+        archivedAt: missions.archivedAt,
+        nodeCount: count(nodes.id),
+      })
+      .from(missions)
+      .leftJoin(nodes, eq(nodes.missionId, missions.id))
+      .where(isNotNull(missions.archivedAt))
+      .groupBy(missions.id)
+      .orderBy(desc(missions.archivedAt), missions.id)
+      .all();
+  }
+
+  isMissionActive(missionId: string) {
+    const row = this.getMissionRow(missionId);
+    return row?.status === 'active' && row.archivedAt === null;
+  }
+
+  // Preserve the active/paused setting and the entire node tree in place.
+  setMissionArchived(missionId: string, archived: boolean, actorNode: string) {
+    const now = Date.now();
+    const { missions } = schema;
+    const changed = this.db
+      .update(missions)
+      .set({ archivedAt: archived ? now : null, updatedAt: now })
+      .where(and(
+        eq(missions.id, missionId),
+        archived ? isNull(missions.archivedAt) : isNotNull(missions.archivedAt),
+      ))
+      .returning()
+      .get();
+    if (changed) {
+      this.appendEvent({
+        missionId,
+        actorNode,
+        kind: archived ? 'mission.archived' : 'mission.restored',
+        payload: { name: changed.name, archivedAt: changed.archivedAt },
+      });
+    }
+    return changed;
   }
 
   getMissionRow(missionId: string) {
@@ -1044,6 +1100,9 @@ export class MissionStore {
 
   /** Appends a new Node to `mission.yaml` (preserving existing comments) and syncs SQLite. */
   addNodeToMission(missionId: string, node: NodeConfig): MissionFile {
+    if (this.getMissionRow(missionId)?.archivedAt != null) {
+      throw new Error(`Restore archived Mission "${missionId}" before adding nodes`);
+    }
     const yamlPath = this.missionYamlPath(missionId);
     const current = readFileSync(yamlPath, 'utf8');
     const parsedBefore = parseMissionYaml(current);
@@ -1358,6 +1417,9 @@ export class MissionStore {
     const existingRow = this.getMissionRow(missionId);
     if (!existingRow) {
       throw new Error(`Mission "${missionId}" not found`);
+    }
+    if (existingRow.archivedAt != null) {
+      throw new Error(`Restore archived Mission "${missionId}" before editing`);
     }
     if (patch.status !== undefined && patch.status !== 'active' && patch.status !== 'paused') {
       throw new Error(`Invalid mission status "${patch.status}"; expected "active" or "paused"`);

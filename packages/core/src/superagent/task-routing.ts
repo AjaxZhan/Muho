@@ -221,7 +221,7 @@ export class TaskRoutingService {
       });
       this.runtime.changed(missionId);
     }
-    if (this.store.getMissionRow(missionId)?.status !== 'active')
+    if (!this.store.isMissionActive(missionId))
       throw new GateError('需要活动的 Mission');
     const cardId = input.cardId ?? target[0]?.cardId;
     const card = cardId ? this.board.getCard(missionId, cardId) : null;

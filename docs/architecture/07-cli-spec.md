@@ -66,7 +66,9 @@ muho version                                     # 查看 CLI / Daemon / hc-core
 
 # Mission 生命周期
 muho mission create <id> [--name <name>] [--bg <text | ->] [--from-file <mission.yaml>]
-muho mission ls
+muho mission ls [--archived]                     # 默认列出未归档 Mission，--archived 仅列出归档
+muho mission archive <id>                       # 人工 Operator，保留节点和运行中终端，暂停调度与自动续跑
+muho mission restore <id>                       # 人工 Operator，恢复原状态与配置
 muho mission show [-m <id>]
 muho mission edit [-m <id>] [--name <name>] [--bg <text | ->] [--scheduler-enabled true|false] \
   [--max-concurrent <n>] [--recovery-auto-resume true|false] [--max-resume-attempts <n>] [--notify-nodes]
