@@ -97,6 +97,8 @@ export interface DeliveryEngineOptions {
   getRecentLaunchAt?: (missionId: string, nodeId: string) => number | undefined;
   /** Optional hook invoked when an Agent Node is missing, finished, or fallen back to bare shell during delivery. */
   onEnsureAgentAlive?: (missionId: string, nodeId: string) => Promise<void>;
+  /** Optional hook to auto-confirm a startup workspace-trust prompt (`Trust this folder?`) before deferring delivery. */
+  onAutoConfirmTrust?: (missionId: string, nodeId: string, term: HcTerminal) => Promise<boolean>;
   /** Startup settle window (ms) for non-OSC-7501 harnesses (`pi`/`opencode`/`kimi`) before first paste (default 3_000). */
   nonOscStartupGraceMs?: number;
   /** Retry delay (ms) when deferring delivery for an OSC-7501 harness whose initial status is still null (default 1_500). */
@@ -178,6 +180,7 @@ export class DeliveryEngine {
   private readonly onDeliveryUpdate?: DeliveryEngineOptions['onDeliveryUpdate'];
   private readonly getRecentLaunchAt?: DeliveryEngineOptions['getRecentLaunchAt'];
   private readonly onEnsureAgentAlive?: DeliveryEngineOptions['onEnsureAgentAlive'];
+  private readonly onAutoConfirmTrust?: DeliveryEngineOptions['onAutoConfirmTrust'];
   private readonly nonOscStartupGraceMs: number;
   private readonly bootRetryMs: number;
   private beforeDeliverGuard?: (msg: DeliveryValidation) => boolean | 'defer';
@@ -201,6 +204,7 @@ export class DeliveryEngine {
     this.onDeliveryUpdate = options.onDeliveryUpdate;
     this.getRecentLaunchAt = options.getRecentLaunchAt;
     this.onEnsureAgentAlive = options.onEnsureAgentAlive;
+    this.onAutoConfirmTrust = options.onAutoConfirmTrust;
     this.nonOscStartupGraceMs = options.nonOscStartupGraceMs ?? 3_000;
     this.bootRetryMs = options.bootRetryMs ?? 1_500;
   }
@@ -836,6 +840,20 @@ export class DeliveryEngine {
       }
 
       const liveState = liveTerm.status?.state ?? null;
+      if (
+        liveTerm.turn === 0 &&
+        nodeRow.ownership !== 'adopted' &&
+        (liveState === null || liveState === 'blocked') &&
+        this.onAutoConfirmTrust
+      ) {
+        const trustConfirmed = await this.onAutoConfirmTrust(missionId, toNode, liveTerm).catch(
+          () => false,
+        );
+        if (trustConfirmed) {
+          this.scheduleBootRetry(missionId, toNode, Math.min(this.bootRetryMs, 600));
+          return { delivered: 0, status: 'deferred' };
+        }
+      }
       const parsedClient = nodeRow.client ? HarnessClientSchema.safeParse(nodeRow.client) : null;
       const emitsOsc7501 = parsedClient?.success
         ? getHarnessAdapter(parsedClient.data as HarnessClient).capabilities.emitsOsc7501

@@ -226,6 +226,8 @@ describe('Eight-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi, om
       '--dangerously-skip-permissions',
       '--add-dir',
       '/tmp/muho-m-six',
+      '--settings',
+      JSON.stringify({ trustedWorkspaces: ['/work/repo', '/tmp/muho-m-six'] }),
     ]);
     const agyResume = new AgyAdapter().buildResumeArgv(agyCtx, 'conv-123', assets);
     expect(agyResume.argv.slice(0, 3)).toEqual(['agy', '--conversation', 'conv-123']);

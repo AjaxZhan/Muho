@@ -1,3 +1,4 @@
+import { realpathSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { HcClient } from '@muho/hc-client';
 import type { ArchivedSession, HarnessClient, NodeConfig } from '@muho/shared';
@@ -131,6 +132,28 @@ function sockDirOf(hubSock?: string): string | null {
   if (!hubSock) return null;
   const idx = hubSock.lastIndexOf('/');
   return idx > 0 ? hubSock.slice(0, idx) : null;
+}
+
+function resolveWorkspaceTrustPaths(
+  ctx: NodeLaunchContext,
+  extraDirs: Array<string | null | undefined> = [],
+): string[] {
+  const seen = new Set<string>();
+  const addPath = (raw: string | null | undefined) => {
+    if (!raw || !isAbsolute(raw)) return;
+    seen.add(raw);
+    if (ctx.node.hc.machine === 'local') {
+      try {
+        const real = realpathSync(raw);
+        if (real && isAbsolute(real)) seen.add(real);
+      } catch {
+        // Path may not exist locally in synthetic unit tests or remote mounts
+      }
+    }
+  };
+  addPath(ctx.effectiveWorkspacePath);
+  for (const dir of extraDirs) addPath(dir);
+  return [...seen];
 }
 
 function extractTextContent(content: unknown): string {
@@ -389,6 +412,9 @@ export class CodexAdapter implements HarnessAdapter {
     const flags: string[] = ['--no-daemon', '--dangerously-bypass-hook-trust'];
     // Pin the root on resume as well. Relative paths are already resolved by terminal.run.
     if (isAbsolute(ctx.effectiveWorkspacePath)) flags.push('--cd', ctx.effectiveWorkspacePath);
+    for (const trustPath of resolveWorkspaceTrustPaths(ctx)) {
+      flags.push('-c', `projects.${tomlQuote(trustPath)}.trust_level="trusted"`);
+    }
     const cfg = ctx.node.agent?.config;
     if (cfg?.model) flags.push('-c', `model=${tomlQuote(cfg.model)}`);
     if (cfg?.effort) flags.push('-c', `model_reasoning_effort=${tomlQuote(cfg.effort)}`);
@@ -714,6 +740,10 @@ export class AgyAdapter implements HarnessAdapter {
     }
     const sockDir = sockDirOf(ctx.hubSock);
     if (sockDir) flags.push('--add-dir', sockDir);
+    const trustedWorkspaces = resolveWorkspaceTrustPaths(ctx, [sockDir]);
+    if (trustedWorkspaces.length > 0) {
+      flags.push('--settings', JSON.stringify({ trustedWorkspaces }));
+    }
     return flags;
   }
 
