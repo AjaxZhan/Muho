@@ -111,6 +111,7 @@
         "@larksuiteoapi/node-sdk": "1.78.0",
         "@muho/hc-client": "workspace:*",
         "@muho/shared": "workspace:*",
+        "adm-zip": "0.6.3",
         "drizzle-orm": "^0.41.0",
         "hono": "^4.7.0",
         "yaml": "^2.7.0",

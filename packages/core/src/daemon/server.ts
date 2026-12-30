@@ -183,6 +183,7 @@ import {
   writeAtomicFile,
 } from '../storage/mission-store.ts';
 import { ModelCatalogService } from '../storage/model-catalog.ts';
+import { BindingConflict, OverleafBindings } from './overleaf-binding.ts';
 import { type RestorePlanResult, SessionArchiveService } from '../storage/session-archive.ts';
 import {
   HARNESS_CLIENTS,
@@ -999,6 +1000,7 @@ export class MuhoDaemon {
   readonly identity: ServerIdentity;
   readonly dbHandle: MuhoDatabaseHandle;
   readonly store: MissionStore;
+  private readonly overleafBindings: OverleafBindings;
   readonly sharedSpace: SharedSpaceService;
   readonly kanban: KanbanService;
   readonly delivery: DeliveryEngine;
@@ -1191,6 +1193,29 @@ export class MuhoDaemon {
     this.initialPort = initialPort;
     this.dbHandle = openMuhoDatabase(join(this.muhoHome, 'muho.db'));
     this.store = new MissionStore({ muhoHome: this.muhoHome, db: this.dbHandle.db });
+    this.overleafBindings = new OverleafBindings({
+      store: this.store,
+      maxNodes: this.maxNodesPerMission,
+      defaultClient: () => this.modelCatalog.getDispatcherDefaults().client,
+      startNode: async (id, binding, moved) => {
+        const { nodeId, directory } = binding;
+        const result = await this.ensureAgentNodeAlive(id, nodeId);
+        if (!result.ok || !result.address) throw new Error('Maintainer unavailable.');
+        const terminal = await this.hc.terminalGet(result.address);
+        if (terminal.state !== 'live' || terminal.labels['muho.mission'] !== id ||
+            terminal.labels['muho.node'] !== nodeId) {
+          throw new Error('Maintainer terminal mismatch.');
+        }
+        if (terminal.cwd !== directory) {
+          const active = this.store.readMissionYaml(id).mission.overleaf;
+          if (!moved || active?.generation !== binding.generation || active.state !== 'pending') {
+            throw new Error('Maintainer workspace mismatch.');
+          }
+          const client = this.store.getNodeRow(id, nodeId)?.client;
+          await this.restartOrResumeNode(id, nodeId, { forceFresh: client === 'omp' || client === 'mcode' });
+        }
+      },
+    });
     this.sharedSpace = new SharedSpaceService(this.store);
     this.kanban = new KanbanService(this.store);
     this.auth = new DaemonAuthManager({
@@ -1962,6 +1987,7 @@ export class MuhoDaemon {
         id: row.id,
         name: row.name,
         template: missionFile?.mission.template ?? normalizeMissionTemplate(row.template),
+        overleaf: missionFile?.mission.overleaf ?? null,
         rootPath: row.rootPath,
         status: row.status,
         background: missionFile?.mission.background ?? '',
@@ -6253,11 +6279,18 @@ export class MuhoDaemon {
           yaml?: string;
           mission?: MissionFile;
           agentsMd?: string;
+          overleaf?: unknown;
         };
         try {
           const parsed = body.yaml
             ? parseMissionYaml(body.yaml)
             : MissionFileSchema.parse(body.mission ?? body);
+          if (parsed.mission.overleaf) {
+            throw new Error('Supply Overleaf configuration separately from the Mission file.');
+          }
+          if (body.overleaf != null && isSuperAgentRequest(c)) {
+            return c.json({ error: { kind: 'forbidden', message: 'Operator access required' } }, 403);
+          }
           const existing = this.store.getMissionRow(parsed.mission.id);
           if (existing) {
             if (existing.archivedAt != null) {
@@ -6281,28 +6314,38 @@ export class MuhoDaemon {
               409,
             );
           }
-          const created = this.store.createMission(parsed, {
-            rawYaml: body.yaml,
-            agentsMd: body.agentsMd,
-          });
-          this.kanban.ensureKanbanLayout(created.mission.mission.id);
+          const id = parsed.mission.id;
+          let different: string[] | undefined;
+          if (body.overleaf != null) {
+            different = await this.overleafBindings.create(
+              parsed, body.overleaf, c.req.raw.signal, body.yaml, body.agentsMd,
+            );
+          } else {
+            this.store.createMission(parsed, { rawYaml: body.yaml, agentsMd: body.agentsMd });
+          }
+          if (!this.store.getMissionRow(id)) throw new BindingConflict('Mission removed during binding.');
+          this.kanban.ensureKanbanLayout(id);
           if (this.enableBackgroundLoops) this.startKanbanWatchers();
           this.store.appendEvent({
-            missionId: created.mission.mission.id,
+            missionId: id,
             actorNode: 'operator:web',
             kind: 'mission.created',
             payload: {
-              name: created.mission.mission.name,
-              template: created.mission.mission.template,
-              nodeCount: created.mission.nodes.length,
+              name: parsed.mission.name,
+              template: parsed.mission.template,
+              nodeCount: this.store.listNodeRows(id).length,
             },
           });
           this.broadcastSystemEvent({
             type: 'mission.changed',
-            missionId: created.mission.mission.id,
+            missionId: id,
           });
-          return c.json(this.buildMissionSnapshot(created.mission.mission.id), 201);
+          const snap = this.buildMissionSnapshot(id);
+          return c.json(different?.length ? { ...snap, overleafDifferences: different } : snap, 201);
         } catch (err) {
+          if (err instanceof BindingConflict) {
+            return c.json({ error: { kind: 'conflict', message: err.message } }, 409);
+          }
           return c.json(
             {
               error: {
@@ -6343,6 +6386,7 @@ export class MuhoDaemon {
         const body = (await c.req.json()) as {
           name?: string;
           template?: MissionTemplate;
+          overleaf?: unknown;
           status?: string;
           background?: string;
           knowledge?: KnowledgeRef[];
@@ -6370,19 +6414,24 @@ export class MuhoDaemon {
             }
             validatedTemplate = parsedTemplate.data;
           }
-          this.store.updateMissionMeta(
-            id,
-            {
-              name: body.name,
-              template: validatedTemplate,
-              status: body.status,
-              background: body.background,
-              knowledge: body.knowledge,
-              scheduler: body.scheduler,
-              recovery: body.recovery,
-            },
-            'user:web',
-          );
+          if (body.overleaf !== undefined && isSuperAgentRequest(c)) {
+            return c.json({ error: { kind: 'forbidden', message: 'Operator access required' } }, 403);
+          }
+          const patch = {
+            name: body.name,
+            template: validatedTemplate,
+            status: body.status,
+            background: body.background,
+            knowledge: body.knowledge,
+            scheduler: body.scheduler,
+            recovery: body.recovery,
+          };
+          let different: string[] | undefined;
+          if (body.overleaf != null) {
+            different = await this.overleafBindings.edit(id, patch, body.overleaf, c.req.raw.signal);
+          } else {
+            this.store.updateMissionMeta(id, { ...patch, overleaf: body.overleaf }, 'user:web');
+          }
           if (
             body.notify_nodes &&
             (body.background !== undefined || body.knowledge !== undefined)
@@ -6424,8 +6473,11 @@ export class MuhoDaemon {
           const liveTerms = await this.listMissionTerminals(id).catch(() => []);
           const snap = this.buildMissionSnapshot(id, liveTerms);
           this.broadcastMissionEvent(id, { type: 'mission.updated', mission: snap?.mission });
-          return c.json(snap);
+          return c.json(different?.length ? { ...snap, overleafDifferences: different } : snap);
         } catch (err) {
+          if (err instanceof BindingConflict) {
+            return c.json({ error: { kind: 'conflict', message: err.message } }, 409);
+          }
           return c.json(
             {
               error: {

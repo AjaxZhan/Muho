@@ -24,6 +24,13 @@ $MUHO_HOME/
 ├── auth.json                       # Web UI 高熵 Session 密钥 (0600)
 ├── feishu.json                     # 可选的 Server 私有飞书绑定与应用密钥 (0600，ADR-0015)
 ├── openviking.json                 # 可选的长期记忆连接、密钥、作用范围与修订 ID（0600）
+├── overleaf/                       # 执行机本地私有目录（0700）
+│   ├── credentials.json            # 按执行机、实例和账号隔离的凭据（0600）
+│   └── projects/<mission-id>/<generation>/
+│       ├── account                 # 校验过的账号指纹
+│       ├── base.sha256             # 首次下载的文件路径与内容摘要，激活和重试时校验
+│       ├── base/                   # 首次拉取、核验后原子发布的逐文件基线
+│       └── installed               # 初次落盘完成标记，节点启动重试保留本地删除
 ├── identity.json                   # 本机/Server 规范身份 (server_id / machine_id / display_name, ADR-0010)
 ├── servers.yaml                    # 客户端 Server Profile 登记表（Desktop 与 CLI 共享, ADR-0010）
 ├── server-credentials.json         # 各远端 Server 可吊销 client_token 凭据库 (0600, ADR-0010)
@@ -56,6 +63,22 @@ $MUHO_HOME/
 - ADR-0015 的显式接管保存在 SQLite `nodes.delivery_hold`。旧记录默认为空。接管标识绑定当前终端、会话和工作区，跨 Server 重启生效，节点移除时随行清理。
 - `hc.address` 为规范字段名（对应 `hc-core` 的 `t58` / `gpu-box/t1r`），YAML 解析器同时向后兼容 `hc.pane_id` 别名。
 - `mission.yaml` 写回（如回填 `address`、`session_id` 或新增委托子节点）必须采用 **`eemeli/yaml` `parseDocument`（保留用户注释与排版）+ 原子 `rename` + 内存 `lastWrittenHash` 防 `fs.watch` 自触发回环**。
+
+### 科研 Mission 的本机 Overleaf 绑定（KB-120）
+
+`mission.yaml` 的 `mission.overleaf` 可缺省或为空。科研模板的创建和编辑请求在顶层传配置，省略保留当前绑定，传 `null` 解绑。Server 校验标准项目链接、执行机、独立授权、编辑权限、目录和节点归属，分配代次，并将下列字段随 Mission 快照返回。
+
+| 字段 | 含义 |
+| --- | --- |
+| `projectUrl`、`machine`、`directory` | 标准化项目链接、执行机和独立论文目录的绝对路径。本机流程使用 `local` 和该实例的 `default` 账号。 |
+| `nodeId`、`generation` | 引用普通 Agent Node 的稳定 ID（默认 `ol-maintainer`）与 Server 生成的代次。显式指定 ID 可复用相同目录内的普通受管 Agent。 |
+| `intervalMinutes`、`autoSync` | 检查间隔为 5、15、30 或 60 分钟，默认 15。自动检查开关默认关闭。发布授权由同步流程单独核验。 |
+| `state`、`error?` | `pending` 准备中、`ready` 可用、`error` 可重试或 `paused` 等待重新验证。错误仅记录失败步骤。 |
+| `projectName?`、`rootDoc?` | 经核验的项目名和主文档相对路径。 |
+
+同一项目串行处理。拉取阶段和维护节点启动阶段写入事件账本。仅接受项目清单匹配的 ZIP，限制为 5000 个条目和 128 MiB，拒绝软链、越界路径及重名文件。保留非空目录的已有稿件，以原子独占方式补齐缺失文件。基线核验、落盘和维护节点启动成功后才进入 `ready`。失败或中断后可提交相同配置继续，重用同代基线和节点。凭据隔离见 [08 · 运行时适配](08-overleaf-olcli-adapter.md)。
+
+改绑生成新代次。维护节点更改工作区或被移除、Mission 暂停或归档时，绑定切换为 `paused` 并废止旧代次。恢复后须重新验证。切回通用模板或解绑时清除绑定，保留节点、稿件和各代基线。显示名、角色、模型和权限沿用节点编辑流程。
 
 ## 3. SQLite 核心表结构（Drizzle Schema v1.0）
 位于 `$MUHO_HOME/muho.db`（WAL 模式 + 外键开启）：

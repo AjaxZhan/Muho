@@ -1466,6 +1466,7 @@ export class MissionFilesService {
       'auth.json',
       'daemon.json',
       'openviking.json',
+      'overleaf/credentials.json',
       'server-credentials.json',
       'servers.yaml',
       'muho.db',

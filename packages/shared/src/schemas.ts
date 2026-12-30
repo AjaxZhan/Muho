@@ -283,6 +283,26 @@ export function normalizeMissionTemplate(value: unknown): MissionTemplate {
   return value === 'research' ? 'research' : 'general';
 }
 
+export const OverleafConfigSchema = z.object({
+  projectUrl: z.string().trim().min(1),
+  machine: z.string().trim().min(1),
+  directory: z.string().trim().min(1),
+  nodeId: NodeConfigSchema.shape.id.optional(),
+  intervalMinutes: z.number().int().refine(value => [5, 15, 30, 60].includes(value)).default(15),
+  autoSync: z.boolean().default(false),
+}).strict();
+export type OverleafConfig = z.infer<typeof OverleafConfigSchema>;
+
+export const OverleafBindingSchema = OverleafConfigSchema.extend({
+  nodeId: NodeConfigSchema.shape.id,
+  generation: z.string().regex(/^[a-zA-Z0-9_-]+$/),
+  state: z.enum(['ready', 'paused', 'error', 'pending']),
+  projectName: z.string().optional(),
+  error: z.string().optional(),
+  rootDoc: z.string().optional(),
+});
+export type OverleafBinding = z.infer<typeof OverleafBindingSchema>;
+
 export const MissionFileSchema = z.object({
   version: z.literal(1).default(1),
   mission: z.object({
@@ -292,6 +312,7 @@ export const MissionFileSchema = z.object({
       .regex(/^[a-zA-Z0-9_-]+$/, 'Mission ID must be slug-safe'),
     name: z.string().min(1),
     template: MissionTemplateSchema.default('general'),
+    overleaf: OverleafBindingSchema.nullish(),
     background: z.string().default(''),
     knowledge: z.array(KnowledgeRefSchema).optional(),
   }),

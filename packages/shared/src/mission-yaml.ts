@@ -7,6 +7,7 @@ import {
   type MissionSchedulerConfig,
   type MissionTemplate,
   MissionTemplateSchema,
+  type OverleafBinding,
 } from './schemas.ts';
 
 /**
@@ -34,6 +35,20 @@ export function parseMissionYaml(yamlText: string): MissionFile {
       if (!ids.has(node.parent)) {
         throw new Error(`Node "${node.id}" references unknown parent "${node.parent}"`);
       }
+    }
+  }
+  const binding = parsed.mission.overleaf;
+  if (binding && parsed.mission.template !== 'research') {
+    throw new Error('Overleaf requires a research Mission');
+  }
+  if (binding?.state === 'ready') {
+    const node = parsed.nodes.find(item => item.id === binding.nodeId);
+    if (
+      !node?.agent || node.hc.machine !== binding.machine ||
+      node.workspace.path !== binding.directory || node.workspace.isolation !== 'none' ||
+      node.workspace.inherit_from
+    ) {
+      throw new Error('Ready Overleaf binding must match its maintainer workspace');
     }
   }
   return parsed;
@@ -86,6 +101,7 @@ export function patchMissionMetaInYaml(
   patch: {
     name?: string;
     template?: MissionTemplate;
+    overleaf?: OverleafBinding | null;
     background?: string;
     knowledge?: KnowledgeRef[];
     scheduler?: Partial<MissionSchedulerConfig>;
@@ -101,6 +117,11 @@ export function patchMissionMetaInYaml(
   if (patch.template !== undefined) {
     const validTemplate = MissionTemplateSchema.parse(patch.template);
     doc.setIn(['mission', 'template'], validTemplate);
+  }
+  if (patch.overleaf === null || patch.template === 'general') {
+    doc.deleteIn(['mission', 'overleaf']);
+  } else if (patch.overleaf !== undefined) {
+    doc.setIn(['mission', 'overleaf'], doc.createNode(patch.overleaf));
   }
   if (patch.background !== undefined) {
     doc.setIn(['mission', 'background'], patch.background);

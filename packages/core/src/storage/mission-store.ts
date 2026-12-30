@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   appendFileSync,
   chmodSync,
@@ -21,6 +21,7 @@ import {
   type MissionSchedulerConfig,
   type MissionTemplate,
   type NodeConfig,
+  type OverleafBinding,
   parseMissionYaml,
   patchMissionMetaInYaml,
   patchNodeRuntimeInYaml,
@@ -34,6 +35,10 @@ import { redactSecrets } from './redact.ts';
 
 export const GLOBAL_ACTIVITY_MISSION_ID = '_global';
 export const ACTIVITY_HOUR_MS = 3_600_000;
+
+function pauseOverleaf(binding: OverleafBinding, reason: string): OverleafBinding {
+  return { ...binding, state: 'paused', generation: randomUUID(), error: reason };
+}
 
 export function nodeWorkspaceChanged(previous: typeof schema.nodes.$inferSelect, node: NodeConfig) {
   return (
@@ -826,6 +831,15 @@ export class MissionStore {
 
   // Preserve the active/paused setting and the entire node tree in place.
   setMissionArchived(missionId: string, archived: boolean, actorNode: string) {
+    const row = archived ? this.getMissionRow(missionId) : undefined;
+    if (row?.template === 'research' && row.archivedAt === null) {
+      const binding = this.readMissionYaml(missionId).mission.overleaf;
+      if (binding && binding.state !== 'paused') {
+        this.updateMissionMeta(missionId, {
+          overleaf: pauseOverleaf(binding, 'Mission archived. Verify the binding after restore.'),
+        }, actorNode);
+      }
+    }
     const now = Date.now();
     const { missions } = schema;
     const changed = this.db
@@ -1416,6 +1430,16 @@ export class MissionStore {
       }
     }
 
+    const binding = parsedBefore.mission.overleaf;
+    if (binding?.nodeId === nodeId && binding.state !== 'paused' && (
+      merged.workspace.path !== binding.directory || merged.hc.machine !== binding.machine ||
+      merged.workspace.isolation !== 'none' || merged.workspace.inherit_from
+    )) {
+      doc.setIn(['mission', 'overleaf'], doc.createNode(
+        pauseOverleaf(binding, 'Maintainer workspace changed. Verify the binding again.'),
+      ));
+    }
+
     const updatedYaml = doc.toString();
     const parsedAfter = parseMissionYaml(updatedYaml);
     this.recordWrittenHash(yamlPath, writeAtomicFile(yamlPath, updatedYaml));
@@ -1431,7 +1455,7 @@ export class MissionStore {
   removeNodeAndPromoteChildren(missionId: string, nodeId: string) {
     const yamlPath = this.missionYamlPath(missionId);
     const current = readFileSync(yamlPath, 'utf8');
-    const { nodes } = parseMissionYaml(current);
+    const { nodes, mission: { overleaf } } = parseMissionYaml(current);
     const index = nodes.findIndex((node) => node.id === nodeId);
     const removed = nodes[index];
     if (!removed) {
@@ -1446,6 +1470,11 @@ export class MissionStore {
       promoted.add(node.id);
     });
     doc.deleteIn(['nodes', index]);
+    if (overleaf?.nodeId === nodeId) {
+      doc.setIn(['mission', 'overleaf'], doc.createNode(
+        pauseOverleaf(overleaf, 'Maintainer removed. Verify the binding to recreate it.'),
+      ));
+    }
     const updatedYaml = doc.toString();
     const mission = parseMissionYaml(updatedYaml);
     this.db.transaction(() => {
@@ -1522,6 +1551,7 @@ export class MissionStore {
     patch: {
       name?: string;
       template?: MissionTemplate;
+      overleaf?: OverleafBinding | null;
       status?: string;
       background?: string;
       knowledge?: KnowledgeRef[];
@@ -1542,9 +1572,17 @@ export class MissionStore {
     }
     const yamlPath = this.missionYamlPath(missionId);
     const current = readFileSync(yamlPath, 'utf8');
+    let overleaf = patch.overleaf;
+    if ((patch.status ?? existingRow.status) !== 'active' && overleaf !== null) {
+      const binding = overleaf ?? parseMissionYaml(current).mission.overleaf;
+      if (binding && binding.state !== 'paused') {
+        overleaf = pauseOverleaf(binding, 'Mission paused. Verify the binding after resuming.');
+      }
+    }
     const updatedYaml = patchMissionMetaInYaml(current, {
       name: patch.name,
       template: patch.template,
+      overleaf,
       background: patch.background,
       knowledge: patch.knowledge,
       scheduler: patch.scheduler,
@@ -1680,6 +1718,14 @@ export class MissionStore {
       .orderBy(desc(schema.events.ts))
       .limit(limit)
       .all();
+  }
+
+  /** Recover the former maintainer after an unlink, even if its display name changed. */
+  lastOverleafMaintainer(missionId: string) {
+    const { events } = schema;
+    return this.db.select({ nodeId: events.targetNode }).from(events)
+      .where(and(eq(events.missionId, missionId), eq(events.kind, 'overleaf.ready')))
+      .orderBy(desc(events.ts)).limit(1).get()?.nodeId;
   }
 
   // ---- Hourly Activity Rollup Ledger (Last 24 Hours) ----
