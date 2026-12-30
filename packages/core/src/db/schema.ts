@@ -3,6 +3,7 @@ import { integer, primaryKey, sqliteTable, text, uniqueIndex } from 'drizzle-orm
 export const missions = sqliteTable('missions', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
+  template: text('template').notNull().default('general'),
   rootPath: text('root_path').notNull(),
   status: text('status').notNull().default('active'),
   archivedAt: integer('archived_at'),

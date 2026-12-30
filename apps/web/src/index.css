@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "./frost.css";
+@import "./mission-create.css";
 @import "@xyflow/react/dist/style.css";
 @import "@xterm/xterm/css/xterm.css";
 

@@ -65,12 +65,13 @@ muho update [--check] [--force] [--restart]      # 检测或从 AjaxZhan/muho Gi
 muho version                                     # 查看 CLI / Daemon / hc-core 版本信息
 
 # Mission 生命周期
-muho mission create <id> [--name <name>] [--bg <text | ->] [--from-file <mission.yaml>]
+muho mission create <id> [--name <name>] [--template general|research] [--bg <text | ->]
+muho mission create --from-file <mission.yaml>    # 从文件读取 mission.template，缺省 general。与 --template 互斥
 muho mission ls [--archived]                     # 默认列出未归档 Mission，--archived 仅列出归档
 muho mission archive <id>                       # 人工 Operator，保留节点和运行中终端，暂停调度与自动续跑
 muho mission restore <id>                       # 人工 Operator，恢复原状态与配置
 muho mission show [-m <id>]
-muho mission edit [-m <id>] [--name <name>] [--bg <text | ->] [--scheduler-enabled true|false] \
+muho mission edit [-m <id>] [--name <name>] [--template general|research] [--bg <text | ->] [--scheduler-enabled true|false] \
   [--max-concurrent <n>] [--recovery-auto-resume true|false] [--max-resume-attempts <n>] [--notify-nodes]
 muho mission rm <id> [--keep-terminals] [--no-archive-sessions] [--purge-files]
 

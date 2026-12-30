@@ -387,7 +387,24 @@ export function mergePolledMissions(
         }
         return stable;
       });
-      resolved = nodesChanged ? { ...existing, nodes: nextNodes } : existing;
+      const metaChanged =
+        existing.name !== fresh.name ||
+        (existing.template ?? 'general') !== (fresh.template ?? 'general') ||
+        existing.background !== fresh.background ||
+        !areValuesStructurallyEqual(existing.knowledge, fresh.knowledge);
+      resolved =
+        nodesChanged || metaChanged
+          ? {
+              ...existing,
+              name: fresh.name,
+              template: fresh.template,
+              background: fresh.background,
+              knowledge: areValuesStructurallyEqual(existing.knowledge, fresh.knowledge)
+                ? existing.knowledge
+                : fresh.knowledge,
+              nodes: nodesChanged ? nextNodes : existing.nodes,
+            }
+          : existing;
     } else {
       const baseNodes =
         existing && opts.savingOrder.has(fresh.id)
@@ -2667,47 +2684,50 @@ export const App: React.FC<AppProps> = ({
     [missions, activeMissionId, closeAllOverlays, resetPaneTree]
   );
 
-  const handleCreateMission = (newMission: Mission) => {
-    closeAllOverlays();
+  const handleCreateMission = async (newMission: Mission) => {
     if (daemonConnected) {
-      void (async () => {
-        let created: Mission | null = null;
-        try {
-          created = await daemonApi.createMission(newMission);
-          if (newMission.nodes.length > 0) {
-            await daemonApi.reconcileMission(created.id, { dryRun: false, respawnStopped: true });
-          }
-          const { mission: synced } = await daemonApi.getMission(created.id);
-          setMissions((prev) => [synced, ...prev.filter((m) => m.id !== synced.id)]);
-          setActiveMissionId(synced.id);
+      let created: Mission | null = null;
+      try {
+        created = await daemonApi.createMission(newMission);
+        missionListVersion.current++;
+        missionSync.current = undefined;
+        closeAllOverlays();
+        if (newMission.nodes.length > 0) {
+          await daemonApi.reconcileMission(created.id, { dryRun: false, respawnStopped: true });
+        }
+        const { mission: synced } = await daemonApi.getMission(created.id);
+        setMissions((prev) => [synced, ...prev.filter((m) => m.id !== synced.id)]);
+        setActiveMissionId(synced.id);
+        setActiveView('console');
+        setActiveTab('topology');
+        resetPaneTree({ kind: 'topology' });
+        setOpenNodeTabs([]);
+        setSelectedNodeId(synced.nodes[0]?.id ?? '');
+        pushToast({
+          tone: 'success',
+          title: tr('Mission {0} 已创建', synced.id),
+          description:
+            synced.nodes.length > 0
+              ? tr('已启动 {0} 个受管节点', synced.nodes.length)
+              : tr('可在拓扑画布中添加首个节点'),
+        });
+      } catch (err) {
+        if (created) {
+          await refreshActiveMissionFromDaemon(created.id);
+          setActiveMissionId(created.id);
           setActiveView('console');
-          setActiveTab('topology');
-          resetPaneTree({ kind: 'topology' });
-          setOpenNodeTabs([]);
-          setSelectedNodeId(synced.nodes[0]?.id ?? '');
-          pushToast({
-            tone: 'success',
-            title: tr('Mission {0} 已创建', synced.id),
-            description:
-              synced.nodes.length > 0
-                ? tr('已启动 {0} 个受管节点', synced.nodes.length)
-                : tr('可在拓扑画布中添加首个节点'),
-          });
-        } catch (err) {
-          if (created) {
-            await refreshActiveMissionFromDaemon(created.id);
-            setActiveMissionId(created.id);
-            setActiveView('console');
-          }
           pushToast({
             tone: 'warning',
-            title: created ? tr('Mission {0} 已创建，但 Reconcile 部分失败', created.id) : tr('创建 Mission 失败'),
+            title: tr('Mission {0} 已创建，但 Reconcile 部分失败', created.id),
             description: err instanceof Error ? err.message : String(err),
           });
+          return;
         }
-      })();
+        throw err;
+      }
       return;
     }
+    closeAllOverlays();
     setMissions((prev) => [newMission, ...prev]);
     setActiveMissionId(newMission.id);
     setActiveView('console');
@@ -6769,6 +6789,8 @@ export const App: React.FC<AppProps> = ({
     if (daemonConnected) {
       try {
         const updated = await daemonApi.updateMission(missionId, payload, existing);
+        missionListVersion.current++;
+        missionSync.current = undefined;
         setMissions((prev) => prev.map((m) => (m.id === missionId ? updated : m)));
         const dispatcherId = payload.scheduler.dispatcher_node || 'dispatcher';
         const dispatcherNewlyCreated =
@@ -6796,6 +6818,7 @@ export const App: React.FC<AppProps> = ({
     updateMissionById(missionId, (m) => ({
       ...m,
       name: payload.name,
+      template: payload.template,
       background: payload.background,
       knowledge: payload.knowledge,
       scheduler: payload.scheduler,

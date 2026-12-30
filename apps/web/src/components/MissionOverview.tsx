@@ -7,6 +7,7 @@ import {
   ArrowRight,
   Compass,
   Cpu,
+  GraduationCap,
   Inbox,
   Kanban,
   Layers,
@@ -351,6 +352,12 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
                             </div>
                             <div className="mt-0.5 flex items-center gap-2 text-[11.5px] text-muted">
                               <span className="font-mono-code truncate">{mission.id}</span>
+                              {mission.template === 'research' && (
+                                <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/12 px-1.5 py-0.2 text-[10.5px] font-medium text-amber-700 dark:text-amber-300 shrink-0">
+                                  <GraduationCap className="h-2.5 w-2.5" />
+                                  {tr('科研')}
+                                </span>
+                              )}
                               {mission.scheduler?.enabled && (
                                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/12 px-1.5 py-0.2 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300 shrink-0">
                                   <Zap className="h-2.5 w-2.5" />

@@ -15,8 +15,11 @@ import { dirname, join, resolve } from 'node:path';
 import {
   type KnowledgeRef,
   type MissionFile,
+  type MissionFileInput,
+  MissionFileSchema,
   type MissionRecoveryConfig,
   type MissionSchedulerConfig,
+  type MissionTemplate,
   type NodeConfig,
   parseMissionYaml,
   patchMissionMetaInYaml,
@@ -278,7 +281,7 @@ export function computeActivityScore(b: {
 
 export const GLOBAL_AGENTS_MD = `# Muho Global Agent Protocol
 
-Mission lifecycle commands are Operator-only. Human Operators use \`muho mission ls --archived\`, \`muho mission archive <id>\` and \`muho mission restore <id>\` for whole Missions.
+Mission lifecycle commands are Operator-only. Operators can set \`--template general|research\` on mission create or edit. Human Operators use \`muho mission ls --archived\`, \`muho mission archive <id>\` and \`muho mission restore <id>\` for whole Missions.
 
 1. Start every task by running \`muho context\` to read mission background, \`knowledge[]\` paths, live node tree, and your identity. When an envelope references \`muho context --delivery <message_id>\`, read the full message before acting.
 2. Follow your node role and stay within your assigned workspace. Use \`muho <command> --help\` for exact CLI flags instead of probing commands with empty arguments or reading Muho internals.
@@ -303,6 +306,7 @@ Use \`muho\` CLI for all cross-node communication, task tracking, human escalati
 > **Managed Node Scope**: Inside a managed node (\`MUHO_NODE_TOKEN\` set), only the Node commands below (plus \`muho node archive\`) are available. Do **NOT** call Operator-only commands (\`status\`, \`node ls\`, \`hc\`, \`inbox\`, \`message\`, \`superagent\`, \`machine\`, \`skill\`, \`daemon\`, \`server\`, \`port\`, \`update\`), do **NOT** read \`$MUHO_HOME/daemon.json\` or \`$MUHO_HOME/servers.yaml\`, and always run \`muho context\` first (and \`muho <cmd> --help\` for full flags).
 
 ## Core Commands
+- **Mission templates (Operator only)**: Use \`--template general|research\` with \`muho mission create\` or \`muho mission edit\`. Creation defaults to general. With \`--from-file\`, set \`mission.template\` in YAML.
 - **Mission archives (Operator only)**: \`muho mission ls --archived\` lists archived Missions. Human Operators can use \`muho mission archive <id>\` and \`muho mission restore <id>\`. Archiving preserves nodes and running terminals while pausing scheduling and automatic recovery.
 - **Context (Run First)**: \`muho context\` — inspect Mission background, \`knowledge[]\` paths, global model catalog (\`models\`), live node tree, \`effective_workspace_path\`, and your identity.
 - **Models**: \`muho models ls\` — view global model profiles (\`client + model + effort + description\`) inheriting user's native provider.
@@ -413,7 +417,7 @@ muho hc ls --space <space_name> --tag <title_or_tag_substring> --unmanaged
 \`\`\`sh
 muho mission ls
 # If needed:
-muho mission create <mission_id> --name "<Mission Name>" [--bg "<background>"]
+muho mission create <mission_id> --name "<Mission Name>" [--template general|research] [--bg "<background>"]
 \`\`\`
 
 ## Step 3 · Adopt with Zero Restart
@@ -729,13 +733,14 @@ export class MissionStore {
 
   /** Creates a Mission directory tree, writes `mission.yaml`, and registers it in SQLite. */
   createMission(
-    missionFile: MissionFile,
+    missionFile: MissionFileInput,
     options?: { rawYaml?: string; agentsMd?: string },
   ): {
     mission: MissionFile;
     rootPath: string;
   } {
-    const yamlText = options?.rawYaml ?? stringify(missionFile);
+    const normalized = options?.rawYaml ? null : MissionFileSchema.parse(missionFile);
+    const yamlText = options?.rawYaml ?? stringify(normalized);
     const parsed = parseMissionYaml(yamlText);
     const id = parsed.mission.id;
     if (this.getMissionRow(id)?.archivedAt != null) {
@@ -763,6 +768,7 @@ export class MissionStore {
       .values({
         id,
         name: parsed.mission.name,
+        template: parsed.mission.template,
         rootPath,
         status: 'active',
         createdAt: now,
@@ -772,6 +778,7 @@ export class MissionStore {
         target: schema.missions.id,
         set: {
           name: parsed.mission.name,
+          template: parsed.mission.template,
           rootPath,
           updatedAt: now,
         },
@@ -1514,6 +1521,7 @@ export class MissionStore {
     missionId: string,
     patch: {
       name?: string;
+      template?: MissionTemplate;
       status?: string;
       background?: string;
       knowledge?: KnowledgeRef[];
@@ -1536,6 +1544,7 @@ export class MissionStore {
     const current = readFileSync(yamlPath, 'utf8');
     const updatedYaml = patchMissionMetaInYaml(current, {
       name: patch.name,
+      template: patch.template,
       background: patch.background,
       knowledge: patch.knowledge,
       scheduler: patch.scheduler,
@@ -1549,6 +1558,7 @@ export class MissionStore {
       .update(schema.missions)
       .set({
         name: parsedAfter.mission.name,
+        template: parsedAfter.mission.template,
         status: patch.status ?? existingRow.status,
         updatedAt: now,
       })
@@ -1561,7 +1571,9 @@ export class MissionStore {
       kind: 'mission.updated',
       payload: {
         name: parsedAfter.mission.name,
+        template: parsedAfter.mission.template,
         status: patch.status ?? existingRow.status,
+        templateUpdated: patch.template !== undefined,
         schedulerUpdated: patch.scheduler !== undefined,
         recoveryUpdated: patch.recovery !== undefined,
         backgroundUpdated: patch.background !== undefined,

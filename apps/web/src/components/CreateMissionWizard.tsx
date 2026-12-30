@@ -1,23 +1,30 @@
 import { tr } from '../i18n';
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  X,
-  Plus,
-  Trash2,
-  ChevronDown,
   AlertCircle,
-  Sparkles,
   ArrowRight,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Plus,
+  Settings2,
+  Sparkles,
+  Trash2,
+  X,
 } from 'lucide-react';
-import { KnowledgeLink, Mission } from '../types/muho';
+import { KnowledgeLink, Mission, MissionTemplate } from '../types/muho';
+import { isValidMissionId, suggestMissionId } from '../utils/missionId';
 import { nowTimeStr } from '../utils/missionYaml';
 
 interface CreateMissionWizardProps {
   existingMissionIds: string[];
   onClose: () => void;
-  onCreate: (mission: Mission) => void;
+  onCreate: (mission: Mission) => Promise<void> | void;
   onOpenOperator?: () => void;
 }
+
+const FOCUSABLE_SELECTOR =
+  'button:not(:disabled), input:not(:disabled):not([type="radio"]), input[type="radio"]:checked:not(:disabled), textarea:not(:disabled), select:not(:disabled), [href]';
 
 export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
   existingMissionIds,
@@ -25,19 +32,47 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
   onCreate,
   onOpenOperator,
 }) => {
-  const [showKnowledge, setShowKnowledge] = useState(false);
-
-  // Lightweight 1-step Mission form (nodes are created visually on the Topology canvas afterwards)
-  const [missionId, setMissionId] = useState('');
+  const [template, setTemplate] = useState<MissionTemplate>('general');
   const [missionName, setMissionName] = useState('');
+  const [customId, setCustomId] = useState('');
+  const [idTouched, setIdTouched] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
   const [background, setBackground] = useState('');
   const [knowledge, setKnowledge] = useState<KnowledgeLink[]>([]);
   const [newKnowName, setNewKnowName] = useState('');
   const [newKnowLoc, setNewKnowLoc] = useState('');
+  const [error, setError] = useState('');
+  const [submitting, setSubmitting] = useState(false);
 
-  const sanitizedId = missionId.trim().replace(/[^a-zA-Z0-9_-]/g, '-');
-  const missionIdDuplicate = Boolean(sanitizedId) && existingMissionIds.includes(sanitizedId);
-  const missionIdInvalid = !sanitizedId || missionIdDuplicate;
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const idInputRef = useRef<HTMLInputElement | null>(null);
+
+  const suggestedId = useMemo(
+    () => suggestMissionId(missionName, existingMissionIds, template),
+    [missionName, existingMissionIds, template],
+  );
+
+  const effectiveId = (idTouched ? customId : suggestedId).trim();
+  const idFormatInvalid = Boolean(effectiveId) && !isValidMissionId(effectiveId);
+  const idDuplicate = Boolean(effectiveId) && existingMissionIds.includes(effectiveId);
+
+  useEffect(() => {
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    if (typeof window !== 'undefined' && window.innerWidth > 700) {
+      nameInputRef.current?.focus();
+    } else {
+      dialogRef.current?.focus();
+    }
+    return () => {
+      previous?.focus();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!error) return;
+    dialogRef.current?.querySelector('[role="alert"]')?.scrollIntoView({ block: 'nearest' });
+  }, [error]);
 
   const addKnowledge = () => {
     if (!newKnowName.trim() || !newKnowLoc.trim()) return;
@@ -46,17 +81,46 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
     setNewKnowLoc('');
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (missionIdInvalid) return;
+  const submitForm = async () => {
+    if (submitting) return;
+    const trimmedName = missionName.trim();
+    const resolvedId = effectiveId;
+
+    if (!trimmedName && !resolvedId) {
+      setError(tr('请填写 Mission 名称'));
+      nameInputRef.current?.focus();
+      return;
+    }
+
+    if (!resolvedId || !isValidMissionId(resolvedId)) {
+      setShowDetails(true);
+      setError(tr('Mission ID 仅支持字母、数字、下划线和连字符'));
+      requestAnimationFrame(() => idInputRef.current?.focus());
+      return;
+    }
+
+    if (existingMissionIds.includes(resolvedId)) {
+      setShowDetails(true);
+      setError(tr('ID「{0}」已存在', resolvedId));
+      requestAnimationFrame(() => idInputRef.current?.focus());
+      return;
+    }
+
+    const finalKnowledge = [...knowledge];
+    if (newKnowName.trim() && newKnowLoc.trim()) {
+      finalKnowledge.push({ name: newKnowName.trim(), location: newKnowLoc.trim() });
+    }
+
+    const displayName = trimmedName || resolvedId;
     const t = nowTimeStr();
     const today = new Date().toISOString().slice(0, 10);
     const newMission: Mission = {
-      id: sanitizedId,
-      name: missionName.trim() || sanitizedId,
-      background: background.trim() || tr('{0} 协同任务', missionName.trim() || sanitizedId),
+      id: resolvedId,
+      name: displayName,
+      template,
+      background: background.trim() || tr('{0} 协同任务', displayName),
       agentsMd: `## Mission 专属规则\n1. 所有公共状态与任务进展及时回填至 \`shared/kanban/\`。\n2. 遇阻超出权限时向父节点汇报，或执行 \`muho ask-human\` 推送至 Priority Inbox。`,
-      knowledge,
+      knowledge: finalKnowledge,
       nodes: [],
       kanbanFields: [],
       kanbanCards: [],
@@ -64,189 +128,334 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
       inboxItems: [],
       createdAt: `${today} ${t.slice(0, 5)}`,
     };
-    onCreate(newMission);
+
+    setError('');
+    setSubmitting(true);
+    try {
+      await onCreate(newMission);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (/already exists|archived|invalid mission id/i.test(msg)) {
+        setShowDetails(true);
+      }
+      setError(msg || tr('创建 Mission 失败'));
+    } finally {
+      setSubmitting(false);
+    }
   };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    void submitForm();
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (!submitting) onClose();
+      return;
+    }
+    if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      void submitForm();
+      return;
+    }
+    if (e.key === 'Tab') {
+      const dialog = dialogRef.current;
+      if (!dialog) return;
+      const fields = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+        (el) => el.tabIndex !== -1,
+      );
+      const first = fields[0];
+      const last = fields[fields.length - 1];
+      if (!first || !last) return;
+      if (e.shiftKey && (document.activeElement === first || document.activeElement === dialog)) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    }
+  };
+
+  const templates: Array<{ id: MissionTemplate; label: string; detail: string }> = [
+    {
+      id: 'general',
+      label: tr('通用'),
+      detail: tr('日常任务与多智能体协作'),
+    },
+    {
+      id: 'research',
+      label: tr('科研'),
+      detail: tr('实验协作与论文写作'),
+    },
+  ];
 
   return (
     <div
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (e.target === e.currentTarget && !submitting) onClose();
       }}
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-xs p-4"
+      onKeyDown={handleKeyDown}
+      className="muho-launch-overlay"
     >
-      <div className="flex max-h-[86vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-strong bg-surface shadow-2xl">
-        {/* Clean Header */}
-        <div className="flex items-center justify-between border-b border-hairline px-6 py-4">
-          <div className="flex items-center gap-2.5">
-            <h2 className="text-[16px] font-semibold text-primary">{tr('新建 Mission')}</h2>
-          </div>
-
+      <div
+        ref={dialogRef}
+        role="dialog"
+        tabIndex={-1}
+        aria-modal="true"
+        aria-label={tr('新建 Mission')}
+        className="muho-launch-dialog"
+      >
+        <div className="muho-launch-heading">
+          <h2>{tr('新建 Mission')}</h2>
           <button
             type="button"
+            aria-label={tr('关闭')}
+            title={tr('关闭')}
+            disabled={submitting}
             onClick={onClose}
-            className="rounded-lg p-1.5 text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
+            className="muho-launch-close"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Form Body */}
-        <form onSubmit={handleSubmit} className="flex flex-1 flex-col min-h-0">
-          <div className="flex-1 overflow-y-auto px-5 py-4 space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-              <div>
-                <label className="block text-[12px] font-medium text-secondary mb-1.5">
-                  Mission ID <span className="text-rose-500">*</span>
-                </label>
-                <input
-                  autoFocus
-                  value={missionId}
-                  onChange={(e) => setMissionId(e.target.value)}
-                  placeholder={tr('例如：acl-rebuttal')}
-                  className={`w-full rounded-lg border bg-canvas px-3 py-2 font-mono-code text-[12.5px] text-primary placeholder:text-muted focus:outline-none ${
-                    missionIdDuplicate
-                      ? 'border-rose-500 focus:border-rose-500'
-                      : 'border-hairline focus:border-accent'
-                  }`}
-                />
-                {missionIdDuplicate && (
-                  <div className="mt-1 flex items-center gap-1 text-[11px] text-rose-600 dark:text-rose-400">
-                    <AlertCircle className="h-3 w-3" />
-                    {tr('ID「{0}」已存在', sanitizedId)}
-                  </div>
-                )}
-              </div>
-              <div>
-                <label className="block text-[12px] font-medium text-secondary mb-1.5">
-                  {tr('显示名称')}
-                </label>
-                <input
-                  value={missionName}
-                  onChange={(e) => setMissionName(e.target.value)}
-                  placeholder={tr('可选，默认同 ID')}
-                  className="w-full rounded-lg border border-hairline bg-canvas px-3 py-2 text-[12.5px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-[12px] font-medium text-secondary mb-1.5">
-                {tr('任务背景')}
-              </label>
-              <textarea
-                rows={2}
-                value={background}
-                onChange={(e) => setBackground(e.target.value)}
-                placeholder={tr('可选，简述目标与分工，将共享给所有节点')}
-                className="w-full rounded-lg border border-hairline bg-canvas px-3 py-2 text-[12.5px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
-              />
-            </div>
-
-            {/* Collapsible optional Knowledge links */}
-            <div className="rounded-xl border border-hairline bg-elevated/30 overflow-hidden">
-              <button
-                type="button"
-                onClick={() => setShowKnowledge((v) => !v)}
-                className="flex w-full items-center justify-between px-3.5 py-2.5 text-[12px] font-medium text-secondary hover:text-primary cursor-pointer"
-              >
-                <span>
-                  {tr('参考资料')}{knowledge.length > 0 ? ` (${knowledge.length})` : tr('（可选）')}
-                </span>
-                <ChevronDown
-                  className={`h-3.5 w-3.5 transition-transform ${
-                    showKnowledge ? 'rotate-180' : ''
-                  }`}
-                />
-              </button>
-
-              {showKnowledge && (
-                <div className="border-t border-hairline px-3.5 py-3 space-y-2">
-                  {knowledge.map((k, idx) => (
-                    <div
-                      key={`${k.name}-${idx}`}
-                      className="flex items-center justify-between gap-3 rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px]"
-                    >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="font-medium text-primary shrink-0">{k.name}</span>
-                        <span className="truncate font-mono-code text-[11.5px] text-secondary">
-                          {k.location}
-                        </span>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => setKnowledge((prev) => prev.filter((_, i) => i !== idx))}
-                        className="text-muted hover:text-rose-500 cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+        <form onSubmit={handleSubmit} className="muho-launch-form" noValidate>
+          <div className="muho-launch-body">
+            <fieldset className="muho-launch-templates">
+              <legend>{tr('Mission 模板')}</legend>
+              {templates.map((item) => {
+                const selected = template === item.id;
+                return (
+                  <label key={item.id} className="muho-launch-card">
+                    <input
+                      type="radio"
+                      name="mission-template"
+                      value={item.id}
+                      aria-label={item.label}
+                      checked={selected}
+                      onChange={() => {
+                        setTemplate(item.id);
+                        setError('');
+                      }}
+                    />
+                    <div className={`muho-launch-art ${item.id}`} aria-hidden="true">
+                      <img src="/mission-templates.webp" alt="" draggable={false} />
                     </div>
-                  ))}
+                    <div className="muho-launch-card-head">
+                      <b>{item.label}</b>
+                      <span className="muho-launch-choice" aria-hidden="true">
+                        {selected && <Check />}
+                      </span>
+                    </div>
+                    <span className="muho-launch-detail">{item.detail}</span>
+                  </label>
+                );
+              })}
+            </fieldset>
+
+            <label className="muho-launch-field">
+              {tr('Mission 名称')}
+              <input
+                ref={nameInputRef}
+                name="mission-name"
+                value={missionName}
+                autoComplete="off"
+                placeholder={
+                  template === 'research' ? tr('例如，ICSE 论文修订') : tr('例如，下一版发布计划')
+                }
+                onChange={(e) => {
+                  setMissionName(e.target.value);
+                  setError('');
+                }}
+                className="muho-launch-input"
+              />
+            </label>
+
+            <button
+              type="button"
+              aria-expanded={showDetails}
+              onClick={() => setShowDetails((prev) => !prev)}
+              className="muho-launch-disclosure"
+            >
+              <Settings2 className="h-3.5 w-3.5 shrink-0 opacity-75" />
+              <span>{tr('Mission ID 与更多设置')}</span>
+              <span className="muho-launch-disclosure-spacer" />
+              {effectiveId && (
+                <span className="muho-launch-id-pill font-mono-code">{effectiveId}</span>
+              )}
+              {showDetails ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 opacity-70" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />
+              )}
+            </button>
+
+            {showDetails && (
+              <div className="muho-launch-details">
+                <label className="muho-launch-field">
+                  Mission ID
+                  <input
+                    ref={idInputRef}
+                    name="mission-id"
+                    value={idTouched ? customId : suggestedId}
+                    autoComplete="off"
+                    placeholder={tr('例如：acl-rebuttal')}
+                    onChange={(e) => {
+                      const next = e.target.value;
+                      if (next.trim() === '') {
+                        setIdTouched(false);
+                        setCustomId('');
+                      } else {
+                        setIdTouched(true);
+                        setCustomId(next);
+                      }
+                      setError('');
+                    }}
+                    className={`muho-launch-input font-mono-code ${
+                      idDuplicate || idFormatInvalid ? 'invalid' : ''
+                    }`}
+                  />
+                  <div className="muho-launch-hint">
+                    {idDuplicate
+                      ? tr('ID「{0}」已存在', effectiveId)
+                      : idFormatInvalid
+                        ? tr('Mission ID 仅支持字母、数字、下划线和连字符')
+                        : tr('已根据名称自动建议唯一 ID，可自由修改；创建后不可变更')}
+                  </div>
+                </label>
+
+                <label className="muho-launch-field">
+                  {tr('任务背景')}
+                  <textarea
+                    name="mission-background"
+                    rows={2}
+                    value={background}
+                    onChange={(e) => setBackground(e.target.value)}
+                    placeholder={tr('可选，简述目标与分工，将共享给所有节点')}
+                    className="muho-launch-textarea"
+                  />
+                </label>
+
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <span className="muho-launch-field">
+                      {tr('参考资料')}
+                      {knowledge.length > 0 ? ` (${knowledge.length})` : tr('（可选）')}
+                    </span>
+                  </div>
+
+                  {knowledge.length > 0 && (
+                    <div className="space-y-1.5 mb-2">
+                      {knowledge.map((k, idx) => (
+                        <div
+                          key={`${k.name}-${idx}`}
+                          className="flex items-center justify-between gap-2 rounded-lg border border-hairline px-2.5 py-1.5 text-[12px]"
+                          style={{ background: 'var(--launch-input-bg)' }}
+                        >
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="font-medium shrink-0">{k.name}</span>
+                            <span className="truncate font-mono-code text-[11.5px] opacity-70">
+                              {k.location}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            aria-label={tr('移除')}
+                            onClick={() => setKnowledge((prev) => prev.filter((_, i) => i !== idx))}
+                            className="p-1 opacity-60 hover:opacity-100 cursor-pointer"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
 
                   <div className="flex flex-col sm:flex-row gap-2">
                     <input
                       value={newKnowName}
                       onChange={(e) => setNewKnowName(e.target.value)}
                       placeholder={tr('名称')}
-                      className="flex-1 rounded-lg border border-hairline bg-surface px-2.5 py-1.5 text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
+                      className="muho-launch-input muho-launch-input-compact flex-1"
                     />
                     <input
                       value={newKnowLoc}
                       onChange={(e) => setNewKnowLoc(e.target.value)}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter') {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
                           e.preventDefault();
                           addKnowledge();
                         }
                       }}
                       placeholder={tr('路径或 URL')}
-                      className="flex-1 rounded-lg border border-hairline bg-surface px-2.5 py-1.5 font-mono-code text-[12px] text-primary placeholder:text-muted focus:border-accent focus:outline-none"
+                      className="muho-launch-input muho-launch-input-compact font-mono-code flex-1"
                     />
                     <button
                       type="button"
                       onClick={addKnowledge}
                       disabled={!newKnowName.trim() || !newKnowLoc.trim()}
-                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] font-medium text-primary hover:bg-elevated disabled:opacity-40 cursor-pointer"
+                      className="inline-flex h-9 shrink-0 items-center justify-center gap-1 rounded-lg border px-3 text-[12px] font-medium disabled:opacity-40 cursor-pointer"
+                      style={{
+                        borderColor: 'var(--launch-input-border)',
+                        background: 'var(--launch-input-bg)',
+                        color: 'var(--launch-ink)',
+                      }}
                     >
                       <Plus className="h-3.5 w-3.5" />
                       {tr('添加')}
                     </button>
                   </div>
+                  <div className="muho-launch-hint">
+                    {tr('知识库中的链接仅作参考，不会自动绑定外部项目')}
+                  </div>
                 </div>
-              )}
-            </div>
+              </div>
+            )}
+
+            {error && (
+              <p role="alert" className="muho-launch-alert">
+                <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                <span>{error}</span>
+              </p>
+            )}
           </div>
 
-          <div className="flex items-center justify-between gap-2 border-t border-hairline bg-elevated/40 px-5 py-3">
+          <div className="muho-launch-actions">
             {onOpenOperator ? (
               <button
                 type="button"
+                disabled={submitting}
+                title={tr('或直接去 Muho Bot 让 Agent 帮你创建')}
                 onClick={() => {
                   onClose();
                   onOpenOperator();
                 }}
-                className="inline-flex items-center gap-1.5 text-[12px] text-secondary hover:text-primary transition-colors cursor-pointer"
+                className="muho-launch-bot-link"
               >
-                <Sparkles className="h-3.5 w-3.5 text-accent" />
-                <span>{tr('或直接去 Muho Bot 让 Agent 帮你创建')}</span>
+                <Sparkles className="h-3.5 w-3.5" />
+                <span className="muho-launch-bot-long">{tr('由 Muho Bot 协助')}</span>
+                <span className="muho-launch-bot-short">Muho Bot</span>
               </button>
             ) : (
-              <span className="text-[11.5px] text-muted">{tr('创建后在拓扑画布中可视化添加节点')}</span>
+              <span />
             )}
-            <div className="flex items-center gap-2 shrink-0">
+
+            <div className="muho-launch-action-group">
               <button
                 type="button"
+                disabled={submitting}
                 onClick={onClose}
-                className="rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] text-secondary hover:text-primary cursor-pointer"
+                className="muho-launch-cancel"
               >
                 {tr('取消')}
               </button>
-              <button
-                type="submit"
-                disabled={missionIdInvalid}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 text-[13.5px] font-medium hover:opacity-90 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-              >
-                {tr('创建并进入画布')}
-                <ArrowRight className="h-4 w-4" />
+              <button type="submit" disabled={submitting} className="muho-launch-primary">
+                <span>{submitting ? tr('创建中…') : tr('创建 Mission')}</span>
+                <ArrowRight className="h-4 w-4 shrink-0" />
               </button>
             </div>
           </div>

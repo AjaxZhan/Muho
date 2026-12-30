@@ -55,6 +55,9 @@ import {
   MissionFileSchema,
   type MissionRecoveryConfig,
   type MissionSchedulerConfig,
+  type MissionTemplate,
+  MissionTemplateSchema,
+  normalizeMissionTemplate,
   type NodeConfig,
   NodeConfigSchema,
   type NodeLifecycle,
@@ -1957,6 +1960,7 @@ export class MuhoDaemon {
       mission: {
         id: row.id,
         name: row.name,
+        template: missionFile?.mission.template ?? normalizeMissionTemplate(row.template),
         rootPath: row.rootPath,
         status: row.status,
         background: missionFile?.mission.background ?? '',
@@ -6250,6 +6254,29 @@ export class MuhoDaemon {
           const parsed = body.yaml
             ? parseMissionYaml(body.yaml)
             : MissionFileSchema.parse(body.mission ?? body);
+          const existing = this.store.getMissionRow(parsed.mission.id);
+          if (existing) {
+            if (existing.archivedAt != null) {
+              return c.json(
+                {
+                  error: {
+                    kind: 'mission_archived',
+                    message: `Mission "${parsed.mission.id}" is archived. Restore it before reusing this ID.`,
+                  },
+                },
+                409,
+              );
+            }
+            return c.json(
+              {
+                error: {
+                  kind: 'conflict',
+                  message: `Mission "${parsed.mission.id}" already exists`,
+                },
+              },
+              409,
+            );
+          }
           const created = this.store.createMission(parsed, {
             rawYaml: body.yaml,
             agentsMd: body.agentsMd,
@@ -6262,8 +6289,13 @@ export class MuhoDaemon {
             kind: 'mission.created',
             payload: {
               name: created.mission.mission.name,
+              template: created.mission.mission.template,
               nodeCount: created.mission.nodes.length,
             },
+          });
+          this.broadcastSystemEvent({
+            type: 'mission.changed',
+            missionId: created.mission.mission.id,
           });
           return c.json(this.buildMissionSnapshot(created.mission.mission.id), 201);
         } catch (err) {
@@ -6306,6 +6338,7 @@ export class MuhoDaemon {
         }
         const body = (await c.req.json()) as {
           name?: string;
+          template?: MissionTemplate;
           status?: string;
           background?: string;
           knowledge?: KnowledgeRef[];
@@ -6317,10 +6350,27 @@ export class MuhoDaemon {
           dispatcher_effort?: EffortLevel;
         };
         try {
+          let validatedTemplate: MissionTemplate | undefined;
+          if (body.template !== undefined) {
+            const parsedTemplate = MissionTemplateSchema.safeParse(body.template);
+            if (!parsedTemplate.success) {
+              return c.json(
+                {
+                  error: {
+                    kind: 'invalid_params',
+                    message: `Invalid mission template "${String(body.template)}"; expected "general" or "research"`,
+                  },
+                },
+                400,
+              );
+            }
+            validatedTemplate = parsedTemplate.data;
+          }
           this.store.updateMissionMeta(
             id,
             {
               name: body.name,
+              template: validatedTemplate,
               status: body.status,
               background: body.background,
               knowledge: body.knowledge,

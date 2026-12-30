@@ -1,6 +1,15 @@
 import { tr } from '../i18n';
 import React, { useEffect, useState } from 'react';
-import { X, Plus, Trash2, SlidersHorizontal, FileText } from 'lucide-react';
+import {
+  Check,
+  FileText,
+  GraduationCap,
+  Layers,
+  Plus,
+  SlidersHorizontal,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { HARNESS_CLIENTS, HARNESS_UI_META } from '../config/harnesses';
 import {
   GlobalModelProfile,
@@ -9,12 +18,15 @@ import {
   Mission,
   MissionRecoveryConfig,
   MissionSchedulerConfig,
+  MissionTemplate,
+  normalizeMissionTemplate,
 } from '../types/muho';
 import { daemonApi } from '../api/daemonClient';
 import { ModelEffortFields } from './ModelEffortPicker';
 
 export interface EditMissionPayload {
   name: string;
+  template: MissionTemplate;
   status: 'active' | 'paused';
   background: string;
   knowledge: KnowledgeLink[];
@@ -41,6 +53,9 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
 }) => {
   const [tab, setTab] = useState<'basic' | 'automation'>('basic');
   const [name, setName] = useState(mission.name);
+  const [template, setTemplate] = useState<MissionTemplate>(
+    normalizeMissionTemplate(mission.template),
+  );
   const [status, setStatus] = useState<'active' | 'paused'>('active');
   const [background, setBackground] = useState(mission.background);
   const [knowledge, setKnowledge] = useState<KnowledgeLink[]>(mission.knowledge ?? []);
@@ -100,6 +115,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
     try {
       await onSave({
         name: name.trim(),
+        template,
         status,
         background,
         knowledge: knowledge.filter((k) => k.name.trim() && k.location.trim()),
@@ -130,9 +146,24 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget && !saving) onClose();
+      }}
+      onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return;
+        if (e.key === 'Escape' && !saving) {
+          e.preventDefault();
+          onClose();
+        }
+      }}
+      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/50 p-4 backdrop-blur-[2px]"
     >
-      <div className="flex w-full max-w-2xl flex-col rounded-xl border border-strong bg-surface shadow-xl overflow-hidden">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={tr('编辑 Mission')}
+        className="flex w-full max-w-2xl flex-col rounded-xl border border-strong bg-surface shadow-xl overflow-hidden"
+      >
         <div className="flex items-center justify-between border-b border-hairline px-5 py-3.5">
           <div>
             <h2 className="text-[15.5px] font-semibold text-primary">
@@ -183,6 +214,51 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
           <div className="flex-1 overflow-y-auto p-5 space-y-4">
             {tab === 'basic' ? (
               <>
+                <fieldset className="muho-template-compact">
+                  <legend>{tr('Mission 模板')}</legend>
+                  {(
+                    [
+                      {
+                        id: 'general',
+                        label: tr('通用'),
+                        detail: tr('日常任务与多智能体协作'),
+                        Icon: Layers,
+                      },
+                      {
+                        id: 'research',
+                        label: tr('科研'),
+                        detail: tr('实验协作与论文写作'),
+                        Icon: GraduationCap,
+                      },
+                    ] as const
+                  ).map(({ id, label, detail, Icon }) => {
+                    const checked = template === id;
+                    return (
+                      <label key={id} className="muho-template-compact-card">
+                        <input
+                          type="radio"
+                          name="edit-mission-template"
+                          value={id}
+                          aria-label={label}
+                          checked={checked}
+                          onChange={() => setTemplate(id)}
+                        />
+                        <div className="flex items-center gap-2">
+                          <Icon className="h-4 w-4 shrink-0 text-secondary" />
+                          <span className="text-[13.5px] font-semibold text-primary">{label}</span>
+                          <span className="flex-1" />
+                          <span className="muho-template-compact-check" aria-hidden="true">
+                            {checked && <Check className="h-2.5 w-2.5 stroke-[3]" />}
+                          </span>
+                        </div>
+                        <span className="mt-1.5 block text-[11.5px] leading-snug text-muted">
+                          {detail}
+                        </span>
+                      </label>
+                    );
+                  })}
+                </fieldset>
+
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="sm:col-span-2">
                     <label className="block text-[12.5px] font-medium text-secondary mb-1.5">

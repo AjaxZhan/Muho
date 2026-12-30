@@ -5,7 +5,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { HARNESS_CLIENTS, HARNESS_UI_META, resolveWebHarnessAlias } from './config/harnesses';
 import { NodeAppIcon } from './components/NodeAppIcon';
-import { App } from './App';
+import { App, mergePolledMissions } from './App';
 import { parsePreference, resolveLocale, setLanguage, tr } from './i18n';
 import { english, singular } from './i18n/en';
 import { WorkbenchTips } from './components/WorkbenchTips';
@@ -16,6 +16,7 @@ import { SwarmView } from './components/topology/SwarmView';
 import { FlightDeckView } from './components/topology/FlightDeckView';
 import { ConsoleHeader } from './components/ConsoleHeader';
 import { CreateMissionWizard } from './components/CreateMissionWizard';
+import { EditMissionModal } from './components/EditMissionModal';
 import { KanbanTab } from './components/KanbanTab';
 import { LeftRail } from './components/LeftRail';
 import { RemoteConnectionStats, trafficRates } from './components/RemoteConnectionStats';
@@ -498,7 +499,7 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(ONBOARDING_MISSION.kanbanCards.length).toBeGreaterThanOrEqual(3);
     expect(ONBOARDING_MISSION.auditEvents.length).toBeGreaterThanOrEqual(3);
 
-    // Verify CreateMissionWizard no longer contains the legacy "让 Agent 创建" mode
+    // Verify CreateMissionWizard uses the illustrated template launch dialog without Overleaf binding toggle
     const wizardHtml = renderToStaticMarkup(
       React.createElement(CreateMissionWizard, {
         existingMissionIds: [],
@@ -507,10 +508,72 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
         onOpenOperator: noop,
       }),
     );
+    expect(wizardHtml).toContain('muho-launch-dialog');
+    expect(wizardHtml).toContain('/mission-templates.webp');
+    expect(wizardHtml).toContain('通用');
+    expect(wizardHtml).toContain('科研');
     expect(wizardHtml).toContain('Mission ID');
     expect(wizardHtml).toContain('Muho Bot');
+    expect(wizardHtml).not.toContain('Overleaf');
     expect(wizardHtml).not.toContain('让 Agent 创建');
     expect(wizardHtml).not.toContain('客户端配置引导');
+
+    // Verify EditMissionModal renders template selector (defaulting legacy missions to general) without Overleaf toggle
+    const editLegacyHtml = renderToStaticMarkup(
+      React.createElement(EditMissionModal, {
+        mission: makeEmptyMission('legacy-edit'),
+        onSave: noop,
+        onClose: noop,
+      }),
+    );
+    expect(editLegacyHtml).toContain('legacy-edit');
+    expect(editLegacyHtml).toContain('Mission 模板');
+    expect(editLegacyHtml).toContain('value="general"');
+    expect(editLegacyHtml).toContain('value="research"');
+    expect(editLegacyHtml).not.toContain('Overleaf');
+
+    // Verify CreateMissionWizard and EditMissionModal render cleanly in English
+    try {
+      setLanguage('en');
+      const enWizardHtml = renderToStaticMarkup(
+        React.createElement(CreateMissionWizard, {
+          existingMissionIds: [],
+          onClose: noop,
+          onCreate: noop,
+          onOpenOperator: noop,
+        }),
+      );
+      expect(enWizardHtml).toContain('New Mission');
+      expect(enWizardHtml).toContain('General');
+      expect(enWizardHtml).toContain('Research');
+      expect(enWizardHtml).toContain('Mission ID &amp; More Options');
+      expect(enWizardHtml).not.toContain('Overleaf');
+
+      const enEditHtml = renderToStaticMarkup(
+        React.createElement(EditMissionModal, {
+          mission: { ...makeEmptyMission('research-edit'), template: 'research' },
+          onSave: noop,
+          onClose: noop,
+        }),
+      );
+      expect(enEditHtml).toContain('Mission Template');
+      expect(enEditHtml).toContain('Research');
+      expect(enEditHtml).not.toContain('Overleaf');
+    } finally {
+      setLanguage('system');
+    }
+
+    // Verify incremental polling merges template changes even on the active Mission
+    const prevActive = makeEmptyMission('active-m');
+    const freshActive: Mission = { ...prevActive, template: 'research', name: '科研项目' };
+    const merged = mergePolledMissions([prevActive], [freshActive], {
+      activeMissionId: 'active-m',
+      savingOrder: new Set(),
+      optimisticSeenIds: new Set(),
+      serverId: null,
+    });
+    expect(merged[0]?.template).toBe('research');
+    expect(merged[0]?.name).toBe('科研项目');
   });
 
   test('LeftRail prioritizes node titles by hiding local host label, keeping remote host tags, and supporting custom width', () => {

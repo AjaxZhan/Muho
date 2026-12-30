@@ -3,6 +3,7 @@ import {
   formatDeliveryPayload,
   formatSingleMessage,
   parseMissionYaml,
+  patchMissionMetaInYaml,
   patchNodeRuntimeInYaml,
   sanitizeMessageBody,
 } from '../src/index.ts';
@@ -48,10 +49,46 @@ describe('@muho/shared mission.yaml & envelope', () => {
   test('parses flat node tree with pure terminal and pane_id alias', () => {
     const parsed = parseMissionYaml(SAMPLE_YAML);
     expect(parsed.mission.id).toBe('icse27-rebuttal');
+    expect(parsed.mission.template).toBe('general');
     expect(parsed.nodes).toHaveLength(2);
     expect(parsed.nodes[0].hc.address).toBeNull();
     expect(parsed.nodes[1].agent).toBeNull();
     expect(parsed.nodes[1].parent).toBe('exp_manager');
+  });
+
+  test('validates mission.template and patches it while preserving YAML comments', () => {
+    const withResearch = parseMissionYaml(
+      SAMPLE_YAML.replace('name: my-icse27-rebuttal', 'name: my-icse27-rebuttal\n  template: research'),
+    );
+    expect(withResearch.mission.template).toBe('research');
+
+    const invalid = SAMPLE_YAML.replace('name: my-icse27-rebuttal', 'name: my-icse27-rebuttal\n  template: invalid');
+    expect(() => parseMissionYaml(invalid)).toThrow();
+
+    // Editing other metadata on a legacy YAML without template leaves template key omitted
+    const nameOnly = patchMissionMetaInYaml(SAMPLE_YAML, { name: 'ICSE 2027 论文修订' });
+    expect(nameOnly).toContain('# Top-level comment must survive AST patching');
+    expect(nameOnly).toContain('# backward-compatible alias');
+    expect(nameOnly).not.toContain('template:');
+    expect(parseMissionYaml(nameOnly).mission.template).toBe('general');
+
+    // Explicitly patching template writes it while keeping comments and immutable ID
+    const patchedResearch = patchMissionMetaInYaml(SAMPLE_YAML, {
+      name: 'ICSE 2027 论文修订',
+      template: 'research',
+    });
+    expect(patchedResearch).toContain('# Top-level comment must survive AST patching');
+    expect(patchedResearch).toContain('# backward-compatible alias');
+    expect(patchedResearch).toContain('template: research');
+    expect(parseMissionYaml(patchedResearch).mission).toMatchObject({
+      id: 'icse27-rebuttal',
+      name: 'ICSE 2027 论文修订',
+      template: 'research',
+    });
+
+    const patchedBack = patchMissionMetaInYaml(patchedResearch, { template: 'general' });
+    expect(patchedBack).toContain('# Top-level comment must survive AST patching');
+    expect(parseMissionYaml(patchedBack).mission.template).toBe('general');
   });
 
   test('rejects unknown parent reference', () => {

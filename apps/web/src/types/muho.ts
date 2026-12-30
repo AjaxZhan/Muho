@@ -554,11 +554,18 @@ export function getNodeDisplayStatus(
   return node.status;
 }
 
+export type MissionTemplate = 'general' | 'research';
+
+export function normalizeMissionTemplate(value: unknown): MissionTemplate {
+  return value === 'research' ? 'research' : 'general';
+}
+
 export interface Mission {
   /** Process-instance ID of the Daemon that produced this snapshot. */
   daemonInstanceId?: string | null;
   id: string;
   name: string;
+  template?: MissionTemplate;
   background: string;
   agentsMd: string;
   knowledge: KnowledgeLink[];

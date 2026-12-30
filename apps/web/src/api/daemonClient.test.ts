@@ -21,6 +21,7 @@ import {
 import { extractMentionsFromText } from '../components/superagent/MentionComposer';
 import { buildLocalhostForwardUrl, parseLoopbackHttpUrl } from '../utils/desktopBridge';
 import { Mission } from '../types/muho';
+import { generateMissionYaml } from '../utils/missionYaml';
 
 test('Mission sync keeps omitted sections, removes archived positions and accepts legacy lists', async () => {
   const request = spyOn(globalThis, 'fetch');
@@ -205,6 +206,7 @@ describe('daemonClient defensive mapping & malformed payload resilience', () => 
 
     const mapped = mapDaemonSnapshotToMission(partialSnap);
     expect(mapped.id).toBe('legacy-m1');
+    expect(mapped.template).toBe('general');
     expect(mapped.nodes).toEqual([]);
     expect(mapped.kanbanFields).toEqual([]);
     expect(mapped.kanbanCards).toEqual([]);
@@ -655,5 +657,94 @@ describe('daemonClient defensive mapping & malformed payload resilience', () => 
     expect(updated.lastActiveAt).toBe(
       updated.nodes.find((n) => n.id === 'n-msg')?.lastActiveAt,
     );
+  });
+
+  test('mission template defaults to general, persists through create/update/sync, and exports to YAML', async () => {
+    const request = spyOn(globalThis, 'fetch');
+    try {
+      const researchMission: Mission = {
+        id: 'icse-2027',
+        name: 'ICSE 2027 "论文"修订',
+        template: 'research',
+        background: '实验与写作',
+        agentsMd: '',
+        knowledge: [{ name: '审稿意见', location: 'shared/reviews.md' }],
+        nodes: [],
+        kanbanFields: [],
+        kanbanCards: [],
+        auditEvents: [],
+        inboxItems: [],
+        createdAt: '2026-12-30',
+      };
+
+      const exportedYaml = generateMissionYaml(researchMission);
+      expect(exportedYaml).toContain('  template: research');
+      expect(exportedYaml).toContain('  name: "ICSE 2027 \\"论文\\"修订"');
+
+      request
+        .mockResolvedValueOnce(
+          Response.json({
+            mission: {
+              id: 'icse-2027',
+              name: researchMission.name,
+              template: 'research',
+              rootPath: '/tmp/icse-2027',
+              status: 'active',
+              background: researchMission.background,
+              knowledge: researchMission.knowledge,
+              createdAt: 1000,
+              updatedAt: 1000,
+            },
+            nodes: [],
+            kanban: { schema: { columns: [], fields: [] }, cards: [] },
+            inbox: [],
+            messages: [],
+            events: [],
+            agentsMd: '',
+          }),
+        )
+        .mockResolvedValueOnce(
+          Response.json({
+            mission: {
+              id: 'icse-2027',
+              name: researchMission.name,
+              template: 'general',
+              rootPath: '/tmp/icse-2027',
+              status: 'active',
+              background: researchMission.background,
+              knowledge: researchMission.knowledge,
+              createdAt: 1000,
+              updatedAt: 2000,
+            },
+            nodes: [],
+            kanban: { schema: { columns: [], fields: [] }, cards: [] },
+            inbox: [],
+            messages: [],
+            events: [],
+            agentsMd: '',
+          }),
+        );
+
+      const created = await daemonApi.createMission(researchMission);
+      expect(created.template).toBe('research');
+      const createBody = JSON.parse(String(request.mock.calls[0]?.[1]?.body)) as {
+        mission: { mission: { template: string } };
+      };
+      expect(createBody.mission.mission.template).toBe('research');
+
+      const updated = await daemonApi.updateMission('icse-2027', { template: 'general' }, created);
+      expect(updated.template).toBe('general');
+      const patchBody = JSON.parse(String(request.mock.calls[1]?.[1]?.body)) as { template: string };
+      expect(patchBody.template).toBe('general');
+
+      // Unknown / missing template values from legacy or future servers fall back to 'general'
+      const unknownSnap = {
+        mission: { id: 'future', name: 'Future', template: 'unknown-v9', createdAt: 1 },
+        nodes: [],
+      } as unknown as RawDaemonSnapshot;
+      expect(mapDaemonSnapshotToMission(unknownSnap).template).toBe('general');
+    } finally {
+      request.mockRestore();
+    }
   });
 });

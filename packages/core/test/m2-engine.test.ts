@@ -50,6 +50,7 @@ function createTestEnv(platform: NodeJS.Platform = 'darwin') {
     mission: {
       id: 'icse27',
       name: 'ICSE 2027 Rebuttal',
+      template: 'general',
       background: 'Respond to R1/R2/R3 reviews.',
     },
     nodes: [

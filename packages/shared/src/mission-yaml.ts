@@ -5,6 +5,8 @@ import {
   MissionFileSchema,
   type MissionRecoveryConfig,
   type MissionSchedulerConfig,
+  type MissionTemplate,
+  MissionTemplateSchema,
 } from './schemas.ts';
 
 /**
@@ -83,6 +85,7 @@ export function patchMissionMetaInYaml(
   yamlText: string,
   patch: {
     name?: string;
+    template?: MissionTemplate;
     background?: string;
     knowledge?: KnowledgeRef[];
     scheduler?: Partial<MissionSchedulerConfig>;
@@ -94,6 +97,10 @@ export function patchMissionMetaInYaml(
 
   if (patch.name !== undefined) {
     doc.setIn(['mission', 'name'], patch.name);
+  }
+  if (patch.template !== undefined) {
+    const validTemplate = MissionTemplateSchema.parse(patch.template);
+    doc.setIn(['mission', 'template'], validTemplate);
   }
   if (patch.background !== undefined) {
     doc.setIn(['mission', 'background'], patch.background);

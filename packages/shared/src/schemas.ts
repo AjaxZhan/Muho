@@ -275,6 +275,14 @@ export const NodeConfigSchema = z.object({
 });
 export type NodeConfig = z.infer<typeof NodeConfigSchema>;
 
+export const MissionTemplateSchema = z.enum(['general', 'research']);
+export type MissionTemplate = z.infer<typeof MissionTemplateSchema>;
+export const DEFAULT_MISSION_TEMPLATE: MissionTemplate = 'general';
+
+export function normalizeMissionTemplate(value: unknown): MissionTemplate {
+  return value === 'research' ? 'research' : 'general';
+}
+
 export const MissionFileSchema = z.object({
   version: z.literal(1).default(1),
   mission: z.object({
@@ -283,6 +291,7 @@ export const MissionFileSchema = z.object({
       .min(1)
       .regex(/^[a-zA-Z0-9_-]+$/, 'Mission ID must be slug-safe'),
     name: z.string().min(1),
+    template: MissionTemplateSchema.default('general'),
     background: z.string().default(''),
     knowledge: z.array(KnowledgeRefSchema).optional(),
   }),
@@ -296,6 +305,7 @@ export const MissionFileSchema = z.object({
     .default({ dir: 'shared' }),
 });
 export type MissionFile = z.infer<typeof MissionFileSchema>;
+export type MissionFileInput = z.input<typeof MissionFileSchema>;
 
 export const MessageRelationSchema = z.enum([
   'user',

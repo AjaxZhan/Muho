@@ -3004,6 +3004,20 @@ export const english = {
   '已重启 {0} 个空闲旧会话': 'Restarted {0} idle old sessions',
   '原会话上下文已无损恢复，新版本已生效': 'Session context preserved; now running the new version',
   '当前没有需要重启的空闲旧会话': 'No idle old sessions need restarting',
+  'Mission 模板': 'Mission Template',
+  '日常任务与多智能体协作': 'Everyday tasks & multi-agent collaboration',
+  '科研': 'Research',
+  '实验协作与论文写作': 'Experiments & paper writing',
+  '例如，下一版发布计划': 'e.g., Next release plan',
+  '例如，ICSE 论文修订': 'e.g., ICSE paper revision',
+  'Mission ID 与更多设置': 'Mission ID & More Options',
+  'Mission ID 仅支持字母、数字、下划线和连字符': 'Mission ID may only contain letters, digits, underscores, and hyphens',
+  '已根据名称自动建议唯一 ID，可自由修改；创建后不可变更': 'Auto-suggested unique ID (editable now; immutable after creation)',
+  '知识库中的链接仅作参考，不会自动绑定外部项目': 'Knowledge links are reference-only and do not bind external projects',
+  '请填写 Mission 名称': 'Please enter a Mission name',
+  '由 Muho Bot 协助': 'Ask Muho Bot',
+  '模板': 'template',
+  '编辑 Mission': 'Edit Mission',
 };
 
 // English count messages with a singular form. The first argument is the count.

@@ -1,0 +1,807 @@
+/* Mission Creation Launch Modal & Compact Template Picker
+ * Faithful warm-white illustrated launch surface in light themes, with cohesive
+ * dark-theme tokens for Obsidian / Espresso / Nordic / Frost.
+ */
+
+.muho-launch-overlay {
+  --launch-ink: #222322;
+  --launch-ink-soft: #323430;
+  --launch-muted: #686961;
+  --launch-placeholder: #898b84;
+  --launch-accent: #d84c22;
+  --launch-surface: #fffefa;
+  --launch-card: #ffffff;
+  --launch-card-border: #dfdfda;
+  --launch-card-hover: #9b9a92;
+  --launch-card-selected-bg: #fff8f1;
+  --launch-card-selected-shadow: 0 0 0 0.7px #d84c22, 0 3px 8px #ba582812;
+  --launch-card-shadow: 0 2px 4px #40281105;
+  --launch-card-hover-shadow: 0 4px 12px #4b321216;
+  --launch-art-bg: #ece9e0;
+  --launch-choice-bg: #ffffff;
+  --launch-choice-border: #cfcec7;
+  --launch-close-bg: #f2f1ed;
+  --launch-close-hover: #e6e4de;
+  --launch-close-ink: #6c6b63;
+  --launch-input-bg: #ffffff;
+  --launch-input-border: #dcdcd5;
+  --launch-input-focus-border: #b9aa98;
+  --launch-input-focus-ring: 0 0 0 3px #b58b5815;
+  --launch-divider: #e6e5e0;
+  --launch-subtle-bg: #f7f5ef;
+  --launch-btn-primary-bg: #212321;
+  --launch-btn-primary-hover: #373934;
+  --launch-btn-primary-fg: #ffffff;
+  --launch-btn-primary-shadow: 0 1px 3px #100e0930, inset 0 1px #ffffff25;
+  --launch-btn-cancel: #67675f;
+  --launch-btn-cancel-hover: rgba(34, 35, 34, 0.06);
+  --launch-dialog-shadow:
+    0 0 0 1px #15171116,
+    0 5px 14px #11130c12,
+    0 34px 80px -14px #090d164d;
+  --launch-danger: #b4392c;
+  --launch-danger-bg: rgba(216, 76, 34, 0.08);
+
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: linear-gradient(125deg, #20242755, #191e28a6);
+  backdrop-filter: blur(12px) saturate(0.62);
+  -webkit-backdrop-filter: blur(12px) saturate(0.62);
+}
+
+:root.dark .muho-launch-overlay,
+:root[data-theme="obsidian"] .muho-launch-overlay,
+:root[data-theme="espresso"] .muho-launch-overlay,
+:root[data-theme="nordic"] .muho-launch-overlay,
+:root[data-theme="frost"] .muho-launch-overlay {
+  --launch-ink: #f4f1eb;
+  --launch-ink-soft: #ded9cf;
+  --launch-muted: #a9a49a;
+  --launch-placeholder: #7b776e;
+  --launch-accent: #e45b30;
+  --launch-surface: #1b1a18;
+  --launch-card: #23211e;
+  --launch-card-border: rgba(255, 248, 240, 0.12);
+  --launch-card-hover: rgba(255, 248, 240, 0.28);
+  --launch-card-selected-bg: #2c1f19;
+  --launch-card-selected-shadow: 0 0 0 0.8px #e45b30, 0 4px 14px rgba(216, 76, 34, 0.22);
+  --launch-card-shadow: 0 2px 6px rgba(0, 0, 0, 0.24);
+  --launch-card-hover-shadow: 0 6px 16px rgba(0, 0, 0, 0.36);
+  --launch-art-bg: #26231f;
+  --launch-choice-bg: #1b1a18;
+  --launch-choice-border: rgba(255, 248, 240, 0.26);
+  --launch-close-bg: rgba(255, 248, 240, 0.08);
+  --launch-close-hover: rgba(255, 248, 240, 0.15);
+  --launch-close-ink: #b5b0a6;
+  --launch-input-bg: #141311;
+  --launch-input-border: rgba(255, 248, 240, 0.14);
+  --launch-input-focus-border: #c9865c;
+  --launch-input-focus-ring: 0 0 0 3px rgba(228, 91, 48, 0.2);
+  --launch-divider: rgba(255, 248, 240, 0.1);
+  --launch-subtle-bg: #22201d;
+  --launch-btn-primary-bg: #f4f1eb;
+  --launch-btn-primary-hover: #ffffff;
+  --launch-btn-primary-fg: #181715;
+  --launch-btn-primary-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  --launch-btn-cancel: #b5b0a6;
+  --launch-btn-cancel-hover: rgba(255, 248, 240, 0.08);
+  --launch-dialog-shadow:
+    0 0 0 1px rgba(255, 248, 240, 0.1),
+    0 8px 22px rgba(0, 0, 0, 0.45),
+    0 34px 80px -14px rgba(0, 0, 0, 0.7);
+  --launch-danger: #f87171;
+  --launch-danger-bg: rgba(248, 113, 113, 0.12);
+
+  background: linear-gradient(125deg, rgba(10, 12, 16, 0.64), rgba(6, 8, 12, 0.8));
+}
+
+.muho-launch-dialog {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  width: min(626px, calc(100vw - 32px));
+  max-height: calc(100dvh - 40px);
+  background: var(--launch-surface);
+  color: var(--launch-ink);
+  border-radius: 24px;
+  box-shadow: var(--launch-dialog-shadow);
+  outline: 0;
+  overflow: hidden;
+}
+
+.muho-launch-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex: none;
+  padding: 27px 31px 22px;
+}
+
+.muho-launch-heading h2 {
+  margin: 0;
+  font-size: 24px;
+  line-height: 1.25;
+  font-weight: 630;
+  letter-spacing: -0.8px;
+  color: var(--launch-ink);
+}
+
+.muho-launch-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 29px;
+  height: 29px;
+  border-radius: 50%;
+  border: 0;
+  background: var(--launch-close-bg);
+  color: var(--launch-close-ink);
+  cursor: pointer;
+  flex: none;
+  transition: background 0.14s, color 0.14s;
+}
+
+.muho-launch-close:hover {
+  background: var(--launch-close-hover);
+  color: var(--launch-ink);
+}
+
+.muho-launch-close:focus-visible,
+.muho-launch-dialog button:focus-visible {
+  outline: 2px solid var(--launch-accent);
+  outline-offset: 2px;
+}
+
+.muho-launch-form {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.muho-launch-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 2px 32px 4px;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+
+.muho-launch-templates {
+  border: 0;
+  padding: 0;
+  margin: 0 0 24px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  min-width: 0;
+}
+
+.muho-launch-templates legend {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.muho-launch-card {
+  position: relative;
+  display: block;
+  margin: 0;
+  padding: 0 0 16px;
+  overflow: hidden;
+  background: var(--launch-card);
+  border: 1px solid var(--launch-card-border);
+  border-radius: 15px;
+  color: var(--launch-ink);
+  box-shadow: var(--launch-card-shadow);
+  cursor: pointer;
+  user-select: none;
+}
+
+.muho-launch-card input[type="radio"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.muho-launch-card:hover {
+  border-color: var(--launch-card-hover);
+  box-shadow: var(--launch-card-hover-shadow);
+}
+
+.muho-launch-card:has(input:checked) {
+  border-color: var(--launch-accent);
+  box-shadow: var(--launch-card-selected-shadow);
+  background: var(--launch-card-selected-bg);
+}
+
+.muho-launch-card:has(input:focus-visible) {
+  outline: 2px solid var(--launch-accent);
+  outline-offset: 3px;
+}
+
+.muho-launch-art {
+  display: block;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  aspect-ratio: 1.83;
+  background: var(--launch-art-bg);
+}
+
+.muho-launch-art img {
+  display: block;
+  position: absolute;
+  width: 201%;
+  max-width: none !important;
+  height: auto;
+  top: 48%;
+  transform: translateY(-50%);
+  transition: transform 0.42s ease-out;
+  pointer-events: none;
+  user-select: none;
+}
+
+.muho-launch-art.general img {
+  left: 0;
+}
+
+.muho-launch-art.research img {
+  right: 0;
+}
+
+.muho-launch-card:hover .muho-launch-art img {
+  transform: translateY(-50%) scale(1.024);
+}
+
+.muho-launch-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 14px 17px 0;
+  line-height: 22px;
+}
+
+.muho-launch-card-head b {
+  font-size: 17px;
+  letter-spacing: 0.1px;
+  font-weight: 620;
+  color: var(--launch-ink);
+}
+
+.muho-launch-choice {
+  display: grid;
+  flex: none;
+  width: 17px;
+  height: 17px;
+  place-items: center;
+  background: var(--launch-choice-bg);
+  border-radius: 50%;
+  border: 1px solid var(--launch-choice-border);
+  color: #ffffff;
+}
+
+.muho-launch-card:has(input:checked) .muho-launch-choice {
+  background: var(--launch-accent);
+  border-color: var(--launch-accent);
+}
+
+.muho-launch-choice svg {
+  width: 11px;
+  height: 11px;
+  stroke-width: 3.2;
+}
+
+.muho-launch-detail {
+  display: block;
+  margin: 5px 17px 0;
+  color: var(--launch-muted);
+  font-size: 13px;
+  line-height: 1.45;
+  font-weight: 400;
+}
+
+.muho-launch-field {
+  display: block;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 550;
+  color: var(--launch-ink-soft);
+  letter-spacing: 0.08px;
+}
+
+.muho-launch-input,
+.muho-launch-textarea {
+  display: block;
+  width: 100%;
+  margin-top: 8px;
+  background: var(--launch-input-bg);
+  color: var(--launch-ink);
+  border: 1px solid var(--launch-input-border);
+  border-radius: 10px;
+  font-weight: 400;
+  outline: none;
+  box-shadow: 0 1px 2px #27261306;
+  transition: border-color 0.14s, box-shadow 0.14s;
+}
+
+.muho-launch-input {
+  height: 43px;
+  padding: 11px 13px;
+  font-size: 14px;
+}
+
+.muho-launch-input-compact {
+  height: 36px;
+  padding: 7px 11px;
+  font-size: 12.5px;
+  margin-top: 0;
+}
+
+.muho-launch-textarea {
+  padding: 10px 13px;
+  font-size: 13px;
+  min-height: 68px;
+  resize: vertical;
+  line-height: 1.55;
+}
+
+.muho-launch-input::placeholder,
+.muho-launch-textarea::placeholder {
+  color: var(--launch-placeholder);
+}
+
+.muho-launch-input:focus,
+.muho-launch-textarea:focus {
+  border-color: var(--launch-input-focus-border);
+  box-shadow: var(--launch-input-focus-ring);
+}
+
+.muho-launch-input.invalid {
+  border-color: var(--launch-danger);
+}
+
+.muho-launch-disclosure {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  margin-top: 16px;
+  padding: 12px 2px 4px;
+  border: 0;
+  border-top: 1px solid var(--launch-divider);
+  border-radius: 0;
+  background: transparent;
+  color: var(--launch-ink-soft);
+  font-size: 13px;
+  font-weight: 550;
+  cursor: pointer;
+  text-align: left;
+}
+
+.muho-launch-disclosure:hover {
+  color: var(--launch-ink);
+}
+
+.muho-launch-disclosure-spacer {
+  flex: 1;
+  min-width: 8px;
+}
+
+.muho-launch-id-pill {
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  font-weight: 450;
+  color: var(--launch-muted);
+}
+
+.muho-launch-details {
+  margin-top: 12px;
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--launch-divider);
+  background: var(--launch-subtle-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.muho-launch-hint {
+  margin-top: 5px;
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--launch-muted);
+  line-height: 1.45;
+}
+
+.muho-launch-alert {
+  margin: 12px 0 0;
+  padding: 9px 12px;
+  border-radius: 9px;
+  background: var(--launch-danger-bg);
+  color: var(--launch-danger);
+  font-size: 12.5px;
+  line-height: 1.45;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.muho-launch-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex: none;
+  padding: 21px 32px 28px;
+}
+
+.muho-launch-bot-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  margin-left: -8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--launch-muted);
+  font-size: 12.5px;
+  cursor: pointer;
+  min-width: 0;
+  transition: background 0.14s, color 0.14s;
+}
+
+.muho-launch-bot-link:hover {
+  background: var(--launch-btn-cancel-hover);
+  color: var(--launch-ink);
+}
+
+.muho-launch-bot-link svg {
+  color: var(--launch-accent);
+  flex: none;
+}
+
+.muho-launch-bot-short {
+  display: none;
+}
+
+.muho-launch-action-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+  flex: none;
+}
+
+.muho-launch-cancel {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 40px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--launch-btn-cancel);
+  font-size: 14px;
+  cursor: pointer;
+  transition: background 0.14s, color 0.14s;
+}
+
+.muho-launch-cancel:hover {
+  background: var(--launch-btn-cancel-hover);
+  color: var(--launch-ink);
+}
+
+.muho-launch-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  height: 40px;
+  padding: 0 18px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--launch-btn-primary-bg);
+  color: var(--launch-btn-primary-fg);
+  font-size: 14px;
+  font-weight: 550;
+  box-shadow: var(--launch-btn-primary-shadow);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s, opacity 0.14s;
+}
+
+.muho-launch-primary:hover:not(:disabled) {
+  background: var(--launch-btn-primary-hover);
+}
+
+.muho-launch-primary:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.muho-launch-primary svg {
+  transition: transform 0.15s;
+}
+
+.muho-launch-primary:hover:not(:disabled) svg {
+  transform: translateX(2px);
+}
+
+/* Compact template picker for EditMissionModal */
+.muho-template-compact {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  min-width: 0;
+}
+
+.muho-template-compact legend {
+  padding: 0;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--text-secondary);
+}
+
+.muho-template-compact-card {
+  position: relative;
+  display: block;
+  margin: 0;
+  padding: 11px 12px;
+  border-radius: 11px;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  cursor: pointer;
+  transition: border-color 0.14s, background-color 0.14s;
+}
+
+.muho-template-compact-card:hover {
+  border-color: var(--border-strong);
+}
+
+.muho-template-compact-card input[type="radio"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.muho-template-compact-card:has(input:focus-visible) {
+  outline: 2px solid #d84c22;
+  outline-offset: 2px;
+}
+
+.muho-template-compact-card:has(input:checked) {
+  border-color: #d84c22;
+  background: rgba(216, 76, 34, 0.06);
+}
+
+:root.dark .muho-template-compact-card:has(input:checked),
+:root[data-theme="obsidian"] .muho-template-compact-card:has(input:checked),
+:root[data-theme="espresso"] .muho-template-compact-card:has(input:checked),
+:root[data-theme="nordic"] .muho-template-compact-card:has(input:checked),
+:root[data-theme="frost"] .muho-template-compact-card:has(input:checked) {
+  border-color: #e45b30;
+  background: rgba(228, 91, 48, 0.14);
+}
+
+.muho-template-compact-check {
+  display: grid;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  color: #ffffff;
+  flex: none;
+}
+
+.muho-template-compact-card:has(input:checked) .muho-template-compact-check {
+  border-color: #d84c22;
+  background: #d84c22;
+}
+
+@media (max-width: 570px) {
+  .muho-launch-overlay {
+    padding: 10px;
+  }
+
+  .muho-launch-dialog {
+    border-radius: 19px;
+    width: calc(100vw - 20px);
+    max-height: calc(100dvh - 24px);
+  }
+
+  .muho-launch-heading {
+    padding: 20px 18px 16px;
+  }
+
+  .muho-launch-heading h2 {
+    font-size: 21px;
+  }
+
+  .muho-launch-body {
+    padding: 0 18px 4px;
+  }
+
+  .muho-launch-templates {
+    gap: 10px;
+    margin-bottom: 18px;
+  }
+
+  .muho-launch-card {
+    padding-bottom: 12px;
+    border-radius: 12px;
+  }
+
+  .muho-launch-art {
+    aspect-ratio: 1.53;
+  }
+
+  .muho-launch-card-head {
+    margin: 10px 11px 0;
+  }
+
+  .muho-launch-card-head b {
+    font-size: 15px;
+  }
+
+  .muho-launch-choice {
+    width: 16px;
+    height: 16px;
+  }
+
+  .muho-launch-detail {
+    font-size: 11.5px;
+    margin: 4px 11px 0;
+  }
+
+  .muho-launch-actions {
+    padding: 15px 18px 19px;
+    gap: 8px;
+  }
+
+  .muho-launch-cancel {
+    padding: 0 12px;
+    font-size: 13px;
+  }
+
+  .muho-launch-primary {
+    padding: 0 14px;
+    gap: 8px;
+    font-size: 13px;
+  }
+
+  .muho-launch-bot-long {
+    display: none;
+  }
+
+  .muho-launch-bot-short {
+    display: inline;
+  }
+}
+
+@media (max-width: 360px) {
+  .muho-launch-overlay {
+    padding: 8px;
+  }
+
+  .muho-launch-dialog {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+
+  .muho-launch-heading {
+    padding: 16px 14px 12px;
+  }
+
+  .muho-launch-heading h2 {
+    font-size: 19px;
+  }
+
+  .muho-launch-body {
+    padding: 0 14px 4px;
+  }
+
+  .muho-launch-templates {
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+
+  .muho-launch-card-head {
+    margin: 8px 9px 0;
+  }
+
+  .muho-launch-card-head b {
+    font-size: 14px;
+  }
+
+  .muho-launch-detail {
+    font-size: 11px;
+    margin: 3px 9px 0;
+  }
+
+  .muho-launch-actions {
+    padding: 12px 14px 14px;
+    gap: 6px;
+  }
+
+  .muho-launch-bot-link {
+    padding: 6px;
+    margin-left: -4px;
+    font-size: 12px;
+  }
+
+  .muho-launch-cancel {
+    padding: 0 10px;
+    height: 36px;
+  }
+
+  .muho-launch-primary {
+    padding: 0 12px;
+    height: 36px;
+    gap: 6px;
+  }
+}
+
+@media (max-height: 780px) and (min-width: 571px) {
+  .muho-launch-heading {
+    padding: 18px 30px 16px;
+  }
+
+  .muho-launch-heading h2 {
+    font-size: 22px;
+  }
+
+  .muho-launch-templates {
+    margin-bottom: 16px;
+  }
+
+  .muho-launch-card {
+    padding-bottom: 11px;
+  }
+
+  .muho-launch-card-head {
+    margin-top: 10px;
+  }
+
+  .muho-launch-actions {
+    padding: 14px 32px 19px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .muho-launch-card:hover .muho-launch-art img {
+    transform: translateY(-50%);
+  }
+
+  .muho-launch-overlay *,
+  .muho-launch-overlay *::before {
+    transition: none !important;
+  }
+}

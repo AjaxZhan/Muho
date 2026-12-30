@@ -21,6 +21,7 @@ import { HcConnectClient } from '@muho/hc-client';
 import {
   type ClientTokenInfo,
   HARNESS_CLI_ENUM_TEXT,
+  MissionTemplateSchema,
   type ServerIdentity,
   type ServerProfile,
 } from '@muho/shared';
@@ -68,6 +69,7 @@ const VALUE_FLAGS = new Set([
   'host',
   'public-url',
   'name',
+  'template',
   'bg',
   'from-file',
   'machine',
@@ -466,7 +468,8 @@ Group A (Operator Mode) [global: --server/-S <id>]:
   muho daemon status | restart
   muho update [--check] [--force] [--restart]
   muho version
-  muho mission create <id> [--name <name>] [--bg <text|->] [--from-file <mission.yaml>]
+  muho mission create <id> [--name <name>] [--template general|research] [--bg <text|->]
+  muho mission create --from-file <mission.yaml>  (set mission.template in YAML, default general)
   muho mission ls [--archived] | show [-m <id>] | edit [-m <id>] ... | rm <id> [--keep-terminals] [--purge-files]
   muho mission archive <id> | restore <id>  (human Operator only)
   muho models ls | add <id> --client <c> --model <m> [--effort <lvl>] --desc <text> | rm <id>
@@ -823,8 +826,9 @@ ${promotionHelp}
   muho mission restore <id>    Restore the Mission with its previous settings.
                               Both commands require a human Operator.
   muho mission show [-m <id>]
-  muho mission create <id> [--name <name>] [--bg <text|->] [--from-file <mission.yaml>]
-  muho mission edit [-m <id>] [--name <name>] [--bg <text|->] [--scheduler-enabled true|false] [--max-concurrent <n>] [--max-rework <n>] [--recovery-auto-resume true|false] [--max-resume-attempts <n>] [--dispatcher-node <id>] [--notify-nodes]
+  muho mission create <id> [--name <name>] [--template general|research] [--bg <text|->]
+  muho mission create --from-file <mission.yaml>  (set mission.template in YAML, default general)
+  muho mission edit [-m <id>] [--name <name>] [--template general|research] [--bg <text|->] [--scheduler-enabled true|false] [--max-concurrent <n>] [--max-rework <n>] [--recovery-auto-resume true|false] [--max-resume-attempts <n>] [--dispatcher-node <id>] [--notify-nodes]
   muho mission rm <id> [--keep-terminals] [--no-archive-sessions] [--purge-files]
 `;
   }
@@ -2288,10 +2292,20 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
         return CLI_EXIT_CODES.OK;
       }
 
+      const template = MissionTemplateSchema.optional().safeParse(parsed.flags.template);
+      if ((sub === 'create' || sub === 'edit') && !template.success) {
+        emitError(io, 'invalid_args', 'Expected --template general|research');
+        return CLI_EXIT_CODES.INVALID_ARGS;
+      }
+
       if (sub === 'create') {
         const id = parsed.positionals[2];
         const fromFile = strFlag(parsed.flags, 'from-file');
         let body: Record<string, unknown>;
+        if (fromFile && template.data) {
+          emitError(io, 'invalid_args', 'Set mission.template in the YAML file when using --from-file.');
+          return CLI_EXIT_CODES.INVALID_ARGS;
+        }
         if (fromFile) {
           body = { yaml: readFileSync(resolve(io.cwd, fromFile), 'utf8') };
         } else {
@@ -2299,7 +2313,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
             emitError(
               io,
               'invalid_args',
-              'Usage: muho mission create <id> [--name <name>] [--bg <text|->]',
+              'Usage: muho mission create <id> [--name <name>] [--template general|research] [--bg <text|->]',
             );
             return CLI_EXIT_CODES.INVALID_ARGS;
           }
@@ -2310,6 +2324,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
               mission: {
                 id,
                 name: strFlag(parsed.flags, 'name') ?? id,
+                ...(template.data ? { template: template.data } : {}),
                 background: bg,
               },
               nodes: [],
@@ -2333,13 +2348,13 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           `/api/ui/missions/${encodeURIComponent(mid)}`,
         );
         emitOutput(io, jsonMode, data, (d) => {
-          const m = d.mission as { id: string; name: string; background: string };
+          const m = d.mission as { id: string; name: string; template?: string; background: string };
           const nodes = (d.nodes ?? []) as Array<{
             id: string;
             hc: { machine: string };
             hc_status: string | null;
           }>;
-          return `Mission: ${m.id} (${m.name})\nNodes (${nodes.length}): ${nodes.map((n) => `${n.id}@${n.hc.machine}[${n.hc_status ?? 'offline'}]`).join(', ')}`;
+          return `Mission: ${m.id} (${m.name}) [${m.template ?? 'general'}]\nNodes (${nodes.length}): ${nodes.map((n) => `${n.id}@${n.hc.machine}[${n.hc_status ?? 'offline'}]`).join(', ')}`;
         });
         return CLI_EXIT_CODES.OK;
       }
@@ -2384,6 +2399,7 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
 
         const body: Record<string, unknown> = {
           ...(name !== undefined ? { name } : {}),
+          ...(template.data ? { template: template.data } : {}),
           ...(background !== undefined ? { background } : {}),
           ...(statusVal !== undefined ? { status: statusVal } : {}),
           ...(Object.keys(schedulerPatch).length > 0 ? { scheduler: schedulerPatch } : {}),

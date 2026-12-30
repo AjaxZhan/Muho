@@ -42,7 +42,9 @@ import {
   MissionFileWriteResponse,
   MissionRecoveryConfig,
   MissionSchedulerConfig,
+  MissionTemplate,
   MuhoNode,
+  normalizeMissionTemplate,
   NodeLifecycle,
   NodeResumeOptions,
   NodeStatus,
@@ -473,6 +475,7 @@ export interface RawDaemonSnapshot {
   mission: {
     id: string;
     name: string;
+    template?: MissionTemplate | string;
     rootPath: string;
     status: string;
     background: string;
@@ -993,6 +996,7 @@ function formatAuditSummary(
       return tr('已恢复 Mission「{0}」', String(payload.name ?? target ?? ''));
     case 'mission.updated': {
       const parts: string[] = [];
+      if (payload.templateUpdated) parts.push(tr('模板'));
       if (payload.backgroundUpdated) parts.push(tr('背景'));
       if (payload.knowledgeUpdated) parts.push(tr('知识库'));
       if (payload.schedulerUpdated) parts.push(tr('自动调度'));
@@ -1487,6 +1491,7 @@ export function mapDaemonSnapshotToMission(
     daemonInstanceId: snap.daemon_instance_id ?? existing?.daemonInstanceId ?? null,
     id: snap.mission.id,
     name: snap.mission.name,
+    template: normalizeMissionTemplate(snap.mission.template),
     background: snap.mission.background,
     agentsMd: snap.agentsMd,
     knowledge: snap.mission.knowledge ?? [],
@@ -2400,6 +2405,7 @@ export const daemonApi = {
         mission: {
           id: mission.id,
           name: mission.name,
+          template: normalizeMissionTemplate(mission.template),
           background: mission.background,
           knowledge: mission.knowledge,
         },
@@ -2712,6 +2718,7 @@ export const daemonApi = {
     missionId: string,
     patch: {
       name?: string;
+      template?: MissionTemplate;
       status?: string;
       background?: string;
       knowledge?: Array<{ name: string; location: string }>;

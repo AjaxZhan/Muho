@@ -21,6 +21,7 @@ PRAGMA busy_timeout = 5000;
 CREATE TABLE IF NOT EXISTS missions (
   id TEXT PRIMARY KEY NOT NULL,
   name TEXT NOT NULL,
+  template TEXT NOT NULL DEFAULT 'general',
   root_path TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'active',
   archived_at INTEGER,
@@ -377,6 +378,7 @@ CREATE INDEX IF NOT EXISTS activity_hourly_bucket_idx ON activity_hourly (bucket
 
 const MIGRATION_COLUMNS: Array<{ table: string; column: string; definition: string }> = [
   { table: 'missions', column: 'archived_at', definition: 'INTEGER' },
+  { table: 'missions', column: 'template', definition: "TEXT NOT NULL DEFAULT 'general'" },
   ...['origin_entry_ids', 'session_id', 'action_key', 'request_hash'].map((column) => ({
     table: 'superagent_tracks', column, definition: 'TEXT',
   })),

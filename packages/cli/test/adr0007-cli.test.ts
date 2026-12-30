@@ -65,11 +65,46 @@ describe('@muho/cli ADR-0007 commands: models, mission edit/rm, extended kanban 
       const rmModel = await execCli(['models', 'rm', 'agy-high'], { cwd: muhoHome, env });
       expect(rmModel.code).toBe(CLI_EXIT_CODES.OK);
 
-      // Mission create + edit (scheduler + recovery)
+      // Mission create + edit (template + scheduler + recovery)
       expect(
         (await execCli(['mission', 'create', 'alpha', '--name', 'Alpha'], { cwd: muhoHome, env }))
           .code,
       ).toBe(CLI_EXIT_CODES.OK);
+      const createdResearch = await execCli(
+        ['mission', 'create', 'paper-1', '--name', 'ICSE 2027 论文修订', '--template', 'research', '--json'],
+        { cwd: muhoHome, env },
+      );
+      expect(createdResearch.code).toBe(CLI_EXIT_CODES.OK);
+      expect(JSON.parse(createdResearch.stdout).mission).toMatchObject({
+        id: 'paper-1',
+        name: 'ICSE 2027 论文修订',
+        template: 'research',
+      });
+      const badTemplate = await execCli(
+        ['mission', 'create', 'bad-tpl', '--template', 'unknown'],
+        { cwd: muhoHome, env },
+      );
+      expect(badTemplate.code).toBe(CLI_EXIT_CODES.INVALID_ARGS);
+      for (const args of [
+        ['mission', 'create', 'missing', '--template'],
+        ['mission', 'edit', 'paper-1', '--template'],
+        ['mission', 'create', '--from-file', 'fixture.yaml', '--template', 'research'],
+      ]) {
+        expect((await execCli(args, { cwd: muhoHome, env })).code).toBe(CLI_EXIT_CODES.INVALID_ARGS);
+      }
+      const editTemplate = await execCli(
+        ['mission', 'edit', 'paper-1', '--template', 'general', '--json'],
+        { cwd: muhoHome, env },
+      );
+      expect(editTemplate.code).toBe(CLI_EXIT_CODES.OK);
+      expect(JSON.parse(editTemplate.stdout).mission.template).toBe('general');
+      const missionHelp = await execCli(['mission', '--help'], { cwd: muhoHome, env });
+      expect(missionHelp.code).toBe(CLI_EXIT_CODES.OK);
+      expect(missionHelp.stdout).toContain('--template general|research');
+      // Remove paper-1 before archive checks so list assertions stay clean
+      expect((await execCli(['mission', 'rm', 'paper-1'], { cwd: muhoHome, env })).code).toBe(
+        CLI_EXIT_CODES.OK,
+      );
 
       const options = { cwd: muhoHome, env };
       expect((await execCli(['mission', 'archive', 'alpha'], options)).code).toBe(CLI_EXIT_CODES.OK);

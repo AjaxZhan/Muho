@@ -1,5 +1,11 @@
 import { tr } from '../i18n';
-import { KanbanCard, Mission, MuhoNode, ReconcileState } from '../types/muho';
+import {
+  KanbanCard,
+  Mission,
+  MuhoNode,
+  normalizeMissionTemplate,
+  ReconcileState,
+} from '../types/muho';
 
 export const GLOBAL_AGENTS_MD = `# Muho 工作环境
 你正运行在 **Muho** 跨机多智能体控制面中（Mission: \`$MUHO_MISSION\`，节点: \`$MUHO_NODE\`）。
@@ -45,7 +51,8 @@ export function generateMissionYaml(mission: Mission): string {
   lines.push('version: 1');
   lines.push('mission:');
   lines.push(`  id: ${mission.id}`);
-  lines.push(`  name: "${mission.name}"`);
+  lines.push(`  name: "${mission.name.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
+  lines.push(`  template: ${normalizeMissionTemplate(mission.template)}`);
   lines.push('  background: |');
   for (const bgLine of mission.background.split('\n')) {
     lines.push(`    ${bgLine}`);
