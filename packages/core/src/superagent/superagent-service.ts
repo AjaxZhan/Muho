@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { type BigIntStats, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import type { HcClient, HcSendResult, HcTerminal } from '@muho/hc-client';
@@ -171,6 +171,8 @@ export class SuperAgentService {
   private activeLogPath: string | null = null;
   private syncedSessionId: string | null = null;
   private syncedTurnCount = 0;
+  private transcriptBindEpoch = 0;
+  private lastParsedTranscriptSig: string | null = null;
   private lastContextScope: string | null = null;
   private lastCreatedAt = 0;
   private lastToolPillKey = '';
@@ -203,6 +205,8 @@ export class SuperAgentService {
         .where(inArray(prompts.status, ['sending', 'active'])).run();
     });
     this.generation++;
+    this.transcriptBindEpoch += 1;
+    this.lastParsedTranscriptSig = null;
     this.workingBatchId = null;
     this.flushLock = Promise.resolve();
     this.syncInFlight = null;
@@ -351,7 +355,7 @@ export class SuperAgentService {
             .get();
         }
       }
-      await this.syncTranscriptFromHarness().catch(() => []);
+      await this.syncTranscriptFromHarness({ force: true }).catch(() => []);
       const row = this.ensureOperatorRow();
       const term = row.hcAddress
         ? await this.hc.terminalGet(row.hcAddress).catch(() => null)
@@ -1738,6 +1742,8 @@ export class SuperAgentService {
     this.syncedSessionId = newSessionId;
     this.activeLogPath = logPath;
     this.syncedTurnCount = 0;
+    this.transcriptBindEpoch += 1;
+    this.lastParsedTranscriptSig = null;
   }
 
   private restoreTranscriptCursorFromDb(
@@ -1828,20 +1834,55 @@ export class SuperAgentService {
       this.restoreTranscriptCursorFromDb(sessionId);
     }
     this.activeLogPath = logPath;
+    this.transcriptBindEpoch += 1;
+    this.lastParsedTranscriptSig = null;
     this.store.updateOperatorSession(SUPERAGENT_OPERATOR_ID, { sessionId });
+  }
+
+  private statTranscriptFile(filePath: string | null): BigIntStats | null {
+    if (!filePath) return null;
+    try {
+      const st = statSync(filePath, { bigint: true });
+      return st.isFile() ? st : null;
+    } catch {
+      return null;
+    }
+  }
+
+  private buildTranscriptSignature(
+    generation: number,
+    bindEpoch: number,
+    client: HarnessClient,
+    sessionId: string | null,
+    logPath: string,
+    st: BigIntStats,
+  ): string {
+    const mtime = typeof st.mtimeNs === 'bigint' ? st.mtimeNs.toString() : String(st.mtimeMs);
+    const ctime = typeof st.ctimeNs === 'bigint' ? st.ctimeNs.toString() : String(st.ctimeMs);
+    return `${generation}:${bindEpoch}:${client}:${sessionId ?? ''}:${logPath}:${st.dev}:${st.ino}:${st.size}:${mtime}:${ctime}`;
   }
 
   /**
    * Incrementally parses new assistant turns from the active local Harness JSONL file.
    * Coalesces concurrent callers so polling & status transitions never duplicate turns.
+   * Skips reading/parsing during routine polling when the bound file stat signature is unchanged;
+   * pass `{ force: true }` on turn settlement, recovery, or retry paths to guarantee a fresh read.
    * Folds `[SILENT_ACK]` responses automatically so unneeded background callbacks never spam the user.
    */
-  syncTranscriptFromHarness(): Promise<SuperAgentEntry[]> {
+  syncTranscriptFromHarness(options?: { force?: boolean }): Promise<SuperAgentEntry[]> {
     if (this.paused) return Promise.resolve([]);
-    if (this.syncInFlight) {
+    const force = options?.force === true;
+    if (!force && this.syncInFlight) {
       return this.syncInFlight;
     }
-    const run = this.doSyncTranscriptFromHarness().finally(() => {
+    const prev = this.syncInFlight;
+    const run = (async () => {
+      if (prev) {
+        await prev.catch(() => []);
+        if (this.paused || this.stopped) return [];
+      }
+      return this.doSyncTranscriptFromHarness(force);
+    })().finally(() => {
       if (this.syncInFlight === run) {
         this.syncInFlight = null;
       }
@@ -1850,13 +1891,15 @@ export class SuperAgentService {
     return run;
   }
 
-  private async doSyncTranscriptFromHarness(): Promise<SuperAgentEntry[]> {
+  private async doSyncTranscriptFromHarness(force: boolean): Promise<SuperAgentEntry[]> {
     const generation = this.generation;
     const row = this.ensureOperatorRow();
     const client = (
       row.client === 'terminal' ? this.getConfig().client : row.client
     ) as HarnessClient;
-    if (!this.activeLogPath || !existsSync(this.activeLogPath)) {
+    let st = this.statTranscriptFile(this.activeLogPath);
+    if (!st) {
+      this.lastParsedTranscriptSig = null;
       const discovered = await this.discoverRouterTranscript(client, row);
       const current = this.store.getOperatorSession(SUPERAGENT_OPERATOR_ID);
       if (
@@ -1871,11 +1914,39 @@ export class SuperAgentService {
       );
       if (ownedByMission || ownedByOperator) return [];
       this.bindSessionTranscript(discovered.sessionId, discovered.logPath);
+      st = this.statTranscriptFile(this.activeLogPath);
     }
 
-    if (!this.activeLogPath || !existsSync(this.activeLogPath)) return [];
-    const raw = readFileSync(this.activeLogPath, 'utf8');
-    return this.ingestRawTranscript(client, raw, this.syncedSessionId);
+    const logPath = this.activeLogPath;
+    if (!logPath || !st) return [];
+    const bindEpoch = this.transcriptBindEpoch;
+    const sig = this.buildTranscriptSignature(
+      generation,
+      bindEpoch,
+      client,
+      this.syncedSessionId,
+      logPath,
+      st,
+    );
+    if (!force && sig === this.lastParsedTranscriptSig) {
+      return [];
+    }
+    let raw: string;
+    try {
+      raw = readFileSync(logPath, 'utf8');
+    } catch (err) {
+      this.lastParsedTranscriptSig = null;
+      throw err;
+    }
+    const appended = this.ingestRawTranscript(client, raw, this.syncedSessionId);
+    if (
+      generation === this.generation &&
+      bindEpoch === this.transcriptBindEpoch &&
+      this.activeLogPath === logPath
+    ) {
+      this.lastParsedTranscriptSig = sig;
+    }
+    return appended;
   }
 
   private discoverRouterTranscript(
@@ -2074,7 +2145,7 @@ export class SuperAgentService {
         : null;
     if (ready) this.workingBatchId = null;
     if (ready) {
-      newEntries = await this.syncTranscriptFromHarness().catch(() => []);
+      newEntries = await this.syncTranscriptFromHarness({ force: true }).catch(() => []);
       // AGY can emit done before it flushes the JSONL. Re-read the same
       // batch before deciding whether any inputs should be sent again.
       if (endedBatch && this.store.getOperatorSession(SUPERAGENT_OPERATOR_ID)?.client === 'agy') {
@@ -2083,7 +2154,9 @@ export class SuperAgentService {
           await Bun.sleep(delay);
           if (this.stopped || generation !== this.generation ||
               this.activeBatch()[0]?.batchId !== endedBatch) break;
-          newEntries = newEntries.concat(await this.syncTranscriptFromHarness().catch(() => []));
+          newEntries = newEntries.concat(
+            await this.syncTranscriptFromHarness({ force: true }).catch(() => []),
+          );
         }
       }
     }

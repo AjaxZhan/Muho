@@ -1,11 +1,12 @@
-import { afterEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { afterEach, describe, expect, spyOn, test } from 'bun:test';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockHcClient } from '@muho/hc-client';
 import { MissionFileSchema } from '@muho/shared';
 import { runCli } from '../../cli/src/runner.ts';
 import { MuhoDaemon } from '../src/daemon/server.ts';
+import { getHarnessAdapter } from '../src/harnesses/index.ts';
 import { SUPERAGENT_OPERATOR_ID } from '../src/superagent/superagent-service.ts';
 
 describe('ADR-0011 M2: Global SuperAgent Router runtime, JSONL transcript bridge, Tier-2 callbacks, and chained history recall', () => {
@@ -479,5 +480,95 @@ describe('ADR-0011 M2: Global SuperAgent Router runtime, JSONL transcript bridge
     expect(gappedReplay).toHaveLength(0);
     const afterGapped = daemon2.superagent.listEntries({ includeFolded: true });
     expect(afterGapped[afterGapped.length - 1]?.id).toBe(uGapped.entry.id);
+  });
+
+  test('OPT-3: routine transcript poll skips unchanged file, re-reads on change/rebind, and force-reads on settlement or explicit force', async () => {
+    const home = makeTmpDir('muho-sa-opt3-');
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({
+      muhoHome: home,
+      hc,
+      enableBackgroundLoops: false,
+      superagentCallbackBatchMs: 0,
+    });
+    daemons.push(daemon);
+    await daemon.start(0);
+
+    const transcriptFile = join(home, 'superagent', 'opt3-rollout.jsonl');
+    const turnLine = (role: 'user' | 'assistant', text: string) =>
+      JSON.stringify({
+        type: 'response_item',
+        payload: {
+          role,
+          content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }],
+        },
+      });
+
+    const u1 = await daemon.superagent.sendUserMessage({ text: '检查状态' });
+    writeFileSync(
+      transcriptFile,
+      `${turnLine('user', '检查状态')}\n${turnLine('assistant', '阶段输出 A')}\n`,
+      'utf8',
+    );
+    daemon.superagent.bindSessionTranscript('ses-opt3-1', transcriptFile);
+
+    const ingestSpy = spyOn(daemon.superagent, 'ingestRawTranscript');
+    const normalizeSpy = spyOn(getHarnessAdapter('codex'), 'normalizeSessionTurns');
+    try {
+      // 1) Initial sync reads and ingests turn 1
+      const first = await daemon.superagent.syncTranscriptFromHarness();
+      expect(first).toHaveLength(1);
+      expect(first[0]?.content).toBe('阶段输出 A');
+      expect(ingestSpy).toHaveBeenCalledTimes(1);
+      expect(normalizeSpy).toHaveBeenCalledTimes(1);
+
+      // 2) Unchanged file on subsequent routine polls skips read & parse completely
+      expect(await daemon.superagent.syncTranscriptFromHarness()).toEqual([]);
+      expect(await daemon.superagent.syncTranscriptFromHarness()).toEqual([]);
+      expect(ingestSpy).toHaveBeenCalledTimes(1);
+      expect(normalizeSpy).toHaveBeenCalledTimes(1);
+
+      // 3) File changes -> routine poll detects stat change and ingests new reply
+      writeFileSync(
+        transcriptFile,
+        `${readFileSync(transcriptFile, 'utf8')}${turnLine('assistant', '阶段输出 B')}\n`,
+        'utf8',
+      );
+      const second = await daemon.superagent.syncTranscriptFromHarness();
+      expect(second).toHaveLength(1);
+      expect(second[0]?.content).toBe('阶段输出 B');
+      expect(second[0]?.reply_to_id).toBe(u1.entry.id);
+      expect(ingestSpy).toHaveBeenCalledTimes(2);
+      expect(normalizeSpy).toHaveBeenCalledTimes(2);
+
+      // 4) Explicit { force: true } re-reads even when file stat is unchanged
+      expect(await daemon.superagent.syncTranscriptFromHarness({ force: true })).toEqual([]);
+      expect(ingestSpy).toHaveBeenCalledTimes(3);
+      expect(normalizeSpy).toHaveBeenCalledTimes(3);
+
+      // 5) Same-size in-place rewrite with preserved timestamps (worst-case AGY/coarse-fs edge case)
+      //    still gets picked up by forced settlement sync (onRuntimeTransition working -> done).
+      const beforeRewrite = statSync(transcriptFile);
+      const contentWithPlaceholder = `${turnLine('user', '检查状态')}\n${turnLine('assistant', '阶段输出 A')}\n${turnLine('assistant', '阶段输出 B')}\n`;
+      const sameLenRewrite = `${turnLine('user', '检查状态')}\n${turnLine('assistant', '阶段输出 A')}\n${turnLine('assistant', '阶段输出 C')}\n`;
+      expect(Buffer.byteLength(sameLenRewrite)).toBe(Buffer.byteLength(contentWithPlaceholder));
+      writeFileSync(transcriptFile, sameLenRewrite, 'utf8');
+      utimesSync(transcriptFile, beforeRewrite.atime, beforeRewrite.mtime);
+      // Force settlement via onRuntimeTransition('working', 'done')
+      const settled = await daemon.superagent.onRuntimeTransition('working', 'done');
+      expect(settled.newEntries).toEqual([]); // already past syncedTurnCount=3, no duplicates
+      expect(ingestSpy).toHaveBeenCalledTimes(4);
+
+      // 6) Re-binding invalidates cached signature so the next routine sync re-reads
+      daemon.superagent.bindSessionTranscript('ses-opt3-1', transcriptFile);
+      expect(await daemon.superagent.syncTranscriptFromHarness()).toEqual([]);
+      expect(ingestSpy).toHaveBeenCalledTimes(5);
+      // And once cached again, subsequent unchanged poll skips
+      expect(await daemon.superagent.syncTranscriptFromHarness()).toEqual([]);
+      expect(ingestSpy).toHaveBeenCalledTimes(5);
+    } finally {
+      ingestSpy.mockRestore();
+      normalizeSpy.mockRestore();
+    }
   });
 });

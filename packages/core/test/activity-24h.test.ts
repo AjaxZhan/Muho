@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { MockHcClient } from '@muho/hc-client';
@@ -11,6 +11,12 @@ import {
   MuhoDaemon,
   openMuhoDatabase,
 } from '../src/index.ts';
+import {
+  clearSessionActivityCache,
+  getSessionActivityCacheStats,
+  pruneSessionActivityCache,
+  SESSION_ACTIVITY_CACHE_MAX_ENTRIES,
+} from '../src/storage/mission-store.ts';
 
 function makeTempDir(prefix: string): string {
   return mkdtempSync(join(tmpdir(), prefix));
@@ -193,6 +199,80 @@ describe('24h activity rollup ledger', () => {
       expect(body.totals.busyMs).toBe(0);
     } finally {
       await daemon.stop();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('OPT-4: sessionActivityCache evicts entries past the 24h active window and enforces LRU capacity limit', () => {
+    const dir = makeTempDir('muho-activity-cache-');
+    const handle = openMuhoDatabase(':memory:');
+    clearSessionActivityCache();
+    try {
+      const store = new MissionStore({ muhoHome: dir, db: handle.db });
+      const baseHour = hourBucketStart(Date.UTC(2026, 11, 22, 12, 0, 0));
+      const sessDir = join(dir, 'missions', 'm-cache', 'sessions');
+      mkdirSync(sessDir, { recursive: true });
+
+      const writeMirror = (name: string, tsMs: number) => {
+        const filePath = join(sessDir, name);
+        const t1 = new Date(tsMs - 60_000).toISOString();
+        const t2 = new Date(tsMs).toISOString();
+        writeFileSync(
+          filePath,
+          [
+            JSON.stringify({ type: 'USER_INPUT', source: 'USER_EXPLICIT', created_at: t1 }),
+            JSON.stringify({ type: 'PLANNER_RESPONSE', source: 'MODEL', created_at: t2 }),
+          ].join('\n'),
+          'utf8',
+        );
+        const at = new Date(tsMs);
+        utimesSync(filePath, at, at);
+        return filePath;
+      };
+
+      // 1) Window expiration: file from 20h ago is cached now, then evicted once nowTs advances by 6h
+      const oldPath = writeMirror('old.jsonl', baseHour - 20 * ACTIVITY_HOUR_MS);
+      const freshPath = writeMirror('fresh.jsonl', baseHour - 2 * ACTIVITY_HOUR_MS);
+
+      const s1 = store.getActivity24h({ missionId: 'm-cache', nowTs: baseHour + 10_000 });
+      expect(s1.totals.runs).toBe(2);
+      expect(getSessionActivityCacheStats().keys).toContain(oldPath);
+      expect(getSessionActivityCacheStats().keys).toContain(freshPath);
+
+      // Advance 6 hours -> oldPath (26h old) falls outside the 24h window and is pruned from cache
+      const s2 = store.getActivity24h({
+        missionId: 'm-cache',
+        nowTs: baseHour + 6 * ACTIVITY_HOUR_MS + 10_000,
+      });
+      expect(s2.totals.runs).toBe(1);
+      expect(getSessionActivityCacheStats().keys).not.toContain(oldPath);
+      expect(getSessionActivityCacheStats().keys).toContain(freshPath);
+
+      // 2) LRU capacity limit: scanning > SESSION_ACTIVITY_CACHE_MAX_ENTRIES active files caps cache size
+      clearSessionActivityCache();
+      const totalFiles = SESSION_ACTIVITY_CACHE_MAX_ENTRIES + 12;
+      const createdPaths: string[] = [];
+      for (let i = 0; i < totalFiles; i += 1) {
+        const name = `s-${String(i).padStart(4, '0')}.jsonl`;
+        createdPaths.push(writeMirror(name, baseHour - 1_000));
+      }
+      // Remove the two earlier files so only numbered files exist
+      rmSync(oldPath, { force: true });
+      rmSync(freshPath, { force: true });
+
+      const summary = store.getActivity24h({ missionId: 'm-cache', nowTs: baseHour + 10_000 });
+      expect(summary.totals.runs).toBe(totalFiles);
+      const stats = getSessionActivityCacheStats();
+      expect(stats.size).toBe(SESSION_ACTIVITY_CACHE_MAX_ENTRIES);
+
+      // 3) Explicit pruneSessionActivityCache respects custom maxEntries and preserves MRU order
+      const mruTail = stats.keys.slice(-5);
+      const evicted = pruneSessionActivityCache(baseHour - 24 * ACTIVITY_HOUR_MS, 5);
+      expect(evicted).toBe(SESSION_ACTIVITY_CACHE_MAX_ENTRIES - 5);
+      expect(getSessionActivityCacheStats().keys).toEqual(mruTail);
+    } finally {
+      clearSessionActivityCache();
+      handle.close();
       rmSync(dir, { recursive: true, force: true });
     }
   });

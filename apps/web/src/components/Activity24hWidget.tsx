@@ -4,7 +4,132 @@ import { Activity24hBucket, Activity24hSummary, Mission } from '../types/muho';
 import { daemonApi } from '../api/daemonClient';
 
 const HOUR_MS = 3_600_000;
-const REFRESH_INTERVAL_MS = 30_000;
+export const ACTIVITY_REFRESH_INTERVAL_MS = 30_000;
+export const ACTIVITY_LIVE_DEBOUNCE_MS = 1_500;
+
+export interface Activity24hRefreshControllerOptions {
+  fetchActivity: () => Promise<unknown>;
+  onSuccess: (summary: Activity24hSummary) => void;
+  onError?: (err: unknown) => void;
+  isHidden?: () => boolean;
+  intervalMs?: number;
+  debounceMs?: number;
+  setTimeoutFn?: (cb: () => void, ms: number) => ReturnType<typeof setTimeout>;
+  clearTimeoutFn?: (id: ReturnType<typeof setTimeout>) => void;
+  setIntervalFn?: (cb: () => void, ms: number) => ReturnType<typeof setInterval>;
+  clearIntervalFn?: (id: ReturnType<typeof setInterval>) => void;
+  now?: () => number;
+}
+
+export interface Activity24hRefreshController {
+  start: () => void;
+  scheduleDebouncedRefresh: () => void;
+  handleVisibilityChange: () => void;
+  dispose: () => void;
+}
+
+export function createActivity24hRefreshController(
+  options: Activity24hRefreshControllerOptions,
+): Activity24hRefreshController {
+  const isHidden =
+    options.isHidden ??
+    (() => typeof document !== 'undefined' && document.visibilityState === 'hidden');
+  const intervalMs = options.intervalMs ?? ACTIVITY_REFRESH_INTERVAL_MS;
+  const debounceMs = options.debounceMs ?? ACTIVITY_LIVE_DEBOUNCE_MS;
+  const setTimeoutFn = options.setTimeoutFn ?? ((cb, ms) => globalThis.setTimeout(cb, ms));
+  const clearTimeoutFn = options.clearTimeoutFn ?? ((id) => globalThis.clearTimeout(id));
+  const setIntervalFn = options.setIntervalFn ?? ((cb, ms) => globalThis.setInterval(cb, ms));
+  const clearIntervalFn = options.clearIntervalFn ?? ((id) => globalThis.clearInterval(id));
+  const now = options.now ?? (() => Date.now());
+
+  let disposed = false;
+  let inFlight = false;
+  let pendingFollowUp = false;
+  let intervalTimer: ReturnType<typeof setInterval> | null = null;
+  let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearDebounce = () => {
+    if (debounceTimer !== null) {
+      clearTimeoutFn(debounceTimer);
+      debounceTimer = null;
+    }
+  };
+
+  const runFetch = (queueIfInFlight: boolean) => {
+    if (disposed || isHidden()) return;
+    if (inFlight) {
+      if (queueIfInFlight) {
+        pendingFollowUp = true;
+      }
+      return;
+    }
+    inFlight = true;
+    pendingFollowUp = false;
+    let req: Promise<unknown>;
+    try {
+      req = Promise.resolve(options.fetchActivity());
+    } catch (err) {
+      req = Promise.reject(err);
+    }
+    req
+      .then((res) => {
+        if (disposed) return;
+        options.onSuccess(normalizeActivity24h(res, now()));
+      })
+      .catch((err: unknown) => {
+        if (disposed) return;
+        options.onError?.(err);
+      })
+      .finally(() => {
+        inFlight = false;
+        if (!disposed && pendingFollowUp && !isHidden()) {
+          pendingFollowUp = false;
+          runFetch(false);
+        }
+      });
+  };
+
+  return {
+    start() {
+      if (disposed) return;
+      if (!isHidden()) {
+        runFetch(false);
+      }
+      if (intervalTimer === null && intervalMs > 0) {
+        intervalTimer = setIntervalFn(() => {
+          if (disposed || isHidden()) return;
+          runFetch(false);
+        }, intervalMs);
+      }
+    },
+
+    scheduleDebouncedRefresh() {
+      if (disposed) return;
+      clearDebounce();
+      debounceTimer = setTimeoutFn(() => {
+        debounceTimer = null;
+        if (disposed || isHidden()) return;
+        runFetch(true);
+      }, debounceMs);
+    },
+
+    handleVisibilityChange() {
+      if (disposed || isHidden()) return;
+      clearDebounce();
+      runFetch(true);
+    },
+
+    dispose() {
+      disposed = true;
+      pendingFollowUp = false;
+      clearDebounce();
+      if (intervalTimer !== null) {
+        clearIntervalFn(intervalTimer);
+        intervalTimer = null;
+      }
+    },
+  };
+}
 
 interface Activity24hWidgetProps {
   missions: Mission[];
@@ -217,37 +342,67 @@ export const Activity24hWidget: React.FC<Activity24hWidgetProps> = ({
     return `${working}:${blocked}:${total}`;
   }, [missions, effectiveMissionId]);
 
+  const controllerRef = useRef<Activity24hRefreshController | null>(null);
+  const liveSignatureInitializedRef = useRef(false);
+
   useEffect(() => {
     if (!liveMode) {
+      controllerRef.current?.dispose();
+      controllerRef.current = null;
+      liveSignatureInitializedRef.current = false;
       setBackendMissing(false);
       setSummary(buildEmptyActivity24h(Date.now(), effectiveMissionId));
       return;
     }
 
-    let cancelled = false;
-    const load = () => {
-      daemonApi
-        .getActivity24h(effectiveMissionId)
-        .then((res) => {
-          if (cancelled || !mountedRef.current) return;
-          setBackendMissing(false);
-          setSummary(normalizeActivity24h(res));
-        })
-        .catch((err: unknown) => {
-          if (cancelled || !mountedRef.current) return;
-          if ((err as { status?: number } | null)?.status === 404) {
-            setBackendMissing(true);
-          }
-          // Keep last good rollup snapshot on transient network hiccups
-        });
-    };
+    const controller = createActivity24hRefreshController({
+      fetchActivity: () => daemonApi.getActivity24h(effectiveMissionId),
+      onSuccess: (nextSummary) => {
+        if (!mountedRef.current) return;
+        setBackendMissing(false);
+        setSummary(nextSummary);
+      },
+      onError: (err) => {
+        if (!mountedRef.current) return;
+        if ((err as { status?: number } | null)?.status === 404) {
+          setBackendMissing(true);
+        }
+        // Keep last good rollup snapshot on transient network hiccups
+      },
+      isHidden: () => typeof document !== 'undefined' && document.visibilityState === 'hidden',
+      intervalMs: ACTIVITY_REFRESH_INTERVAL_MS,
+      debounceMs: ACTIVITY_LIVE_DEBOUNCE_MS,
+    });
 
-    load();
-    const timer = window.setInterval(load, REFRESH_INTERVAL_MS);
-    return () => {
-      cancelled = true;
-      window.clearInterval(timer);
+    controllerRef.current = controller;
+    liveSignatureInitializedRef.current = false;
+    controller.start();
+
+    const onVisibilityChange = () => {
+      controller.handleVisibilityChange();
     };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+
+    return () => {
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
+      controller.dispose();
+      if (controllerRef.current === controller) {
+        controllerRef.current = null;
+      }
+    };
+  }, [liveMode, effectiveMissionId]);
+
+  useEffect(() => {
+    if (!liveMode) return;
+    if (!liveSignatureInitializedRef.current) {
+      liveSignatureInitializedRef.current = true;
+      return;
+    }
+    controllerRef.current?.scheduleDebouncedRefresh();
   }, [liveMode, effectiveMissionId, liveSignature]);
 
   const liveCounts = useMemo(() => {

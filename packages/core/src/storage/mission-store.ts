@@ -97,6 +97,7 @@ export function classifyActivityEvent(kind: string): {
 }
 
 const SESSION_ACTIVITY_MAX_GAP_MS = 5 * 60_000;
+export const SESSION_ACTIVITY_CACHE_MAX_ENTRIES = 256;
 
 interface CachedSessionFileActivity {
   mtimeMs: number;
@@ -106,6 +107,48 @@ interface CachedSessionFileActivity {
 }
 
 const sessionActivityCache = new Map<string, CachedSessionFileActivity>();
+
+function trimSessionActivityCacheLru(maxEntries: number): number {
+  const cap = Math.max(0, Math.floor(maxEntries));
+  let evicted = 0;
+  while (sessionActivityCache.size > cap) {
+    const oldestKey = sessionActivityCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    sessionActivityCache.delete(oldestKey);
+    evicted += 1;
+  }
+  return evicted;
+}
+
+/**
+ * Evicts cached session-mirror activity entries older than the active 24h window
+ * and enforces the LRU entry limit so long-running daemons stay memory-bounded.
+ */
+export function pruneSessionActivityCache(
+  windowStartTs: number,
+  maxEntries = SESSION_ACTIVITY_CACHE_MAX_ENTRIES,
+): number {
+  let evicted = 0;
+  for (const [key, entry] of sessionActivityCache) {
+    if (entry.mtimeMs < windowStartTs) {
+      sessionActivityCache.delete(key);
+      evicted += 1;
+    }
+  }
+  evicted += trimSessionActivityCacheLru(maxEntries);
+  return evicted;
+}
+
+export function getSessionActivityCacheStats(): { size: number; keys: string[] } {
+  return {
+    size: sessionActivityCache.size,
+    keys: [...sessionActivityCache.keys()],
+  };
+}
+
+export function clearSessionActivityCache(): void {
+  sessionActivityCache.clear();
+}
 
 function parseSessionLineTimestampMs(obj: Record<string, unknown>): number | null {
   const raw = obj.created_at ?? obj.timestamp ?? obj.ts ?? obj.createdAt ?? obj.time;
@@ -170,9 +213,13 @@ function parseSessionFileActivity(
   filePath: string,
   mtimeMs: number,
   size: number,
+  maxEntries = SESSION_ACTIVITY_CACHE_MAX_ENTRIES,
 ): CachedSessionFileActivity {
   const cached = sessionActivityCache.get(filePath);
   if (cached && cached.mtimeMs === mtimeMs && cached.size === size) {
+    // Refresh LRU recency on hit
+    sessionActivityCache.delete(filePath);
+    sessionActivityCache.set(filePath, cached);
     return cached;
   }
   const byBucket = new Map<number, { busyMs: number; turns: number; steps: number }>();
@@ -212,7 +259,9 @@ function parseSessionFileActivity(
     // Ignore unreadable/rotating mirror files
   }
   const entry: CachedSessionFileActivity = { mtimeMs, size, byBucket };
+  sessionActivityCache.delete(filePath);
   sessionActivityCache.set(filePath, entry);
+  trimSessionActivityCacheLru(maxEntries);
   return entry;
 }
 
@@ -1687,6 +1736,7 @@ export class MissionStore {
     windowEndTs: number,
     missionFilter: string | null,
   ): Map<string, { busyMs: number; turns: number; steps: number }> {
+    pruneSessionActivityCache(windowStartTs);
     const out = new Map<string, { busyMs: number; turns: number; steps: number }>();
     const missionsDir = join(this.muhoHome, 'missions');
     if (!existsSync(missionsDir)) return out;

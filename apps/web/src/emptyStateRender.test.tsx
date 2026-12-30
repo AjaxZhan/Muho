@@ -2181,6 +2181,16 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       }),
     );
     expect(blockedHtml).toContain('1 个受阻');
+
+    const emptyLiveCompactHtml = renderToStaticMarkup(
+      React.createElement(Activity24hWidget, {
+        missions: [],
+        liveMode: true,
+        compact: true,
+      }),
+    );
+    expect(emptyLiveCompactHtml).toContain('24H');
+    expect(emptyLiveCompactHtml).toContain('运行正常');
   });
 });
 
