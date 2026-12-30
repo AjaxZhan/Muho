@@ -98,11 +98,16 @@ export async function fetchOverleafSyncStatus(
 export async function dismissOverleafPrompt(
   missionId: string,
   generation: string,
+  revision?: number,
 ): Promise<void> {
+  const body: { generation: string; revision?: number } = {
+    generation,
+    ...(typeof revision === 'number' && Number.isFinite(revision) ? { revision } : {}),
+  };
   await requestOverleafJson(`${overleafBaseUrl(missionId)}/sync/dismiss`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ generation }),
+    body: JSON.stringify(body),
   });
 }
 
@@ -131,7 +136,7 @@ export async function publishOverleafSync(
     generation: request.generation,
     revision: request.revision,
     files: request.files,
-    ...(request.resolutions && Object.keys(request.resolutions).length > 0
+    ...(!request.schedule && request.resolutions && Object.keys(request.resolutions).length > 0
       ? { resolutions: request.resolutions }
       : {}),
     ...(request.schedule ? { schedule: true } : {}),
@@ -175,12 +180,13 @@ export async function restoreOverleafHistory(
   missionId: string,
   generation: string,
   id: string,
-): Promise<void> {
-  await requestOverleafJson(`${overleafBaseUrl(missionId)}/sync/restore`, {
+): Promise<OverleafPublishResponse> {
+  const payload = await requestOverleafJson(`${overleafBaseUrl(missionId)}/sync/restore`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ generation, id }),
   });
+  return normalizePublishResponse(payload);
 }
 
 export function dispatchPaperChanged(missionId: string, nodeId: string): void {

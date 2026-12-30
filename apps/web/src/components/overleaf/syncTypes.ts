@@ -20,6 +20,7 @@ export interface MissionOverleafConfig {
 export interface OverleafSyncStatus {
   pending: boolean;
   changed: number;
+  revision?: number;
   connection: OverleafConnectionState;
   scheduled: boolean;
   lastCheck?: number;
@@ -34,7 +35,8 @@ export type OverleafFileKind =
   | 'merged'
   | 'binary'
   | 'deleted'
-  | 'new';
+  | 'new'
+  | 'unknown';
 
 export interface OverleafPreviewFile {
   path: string;
@@ -63,11 +65,20 @@ export interface OverleafPublishFileResult {
   path: string;
   ok: boolean;
   error?: string;
+  unverified?: boolean;
 }
 
 export interface OverleafPublishResponse {
   results: OverleafPublishFileResult[];
   scheduled?: boolean;
+}
+
+export interface ReconciledFileResults {
+  results: OverleafPublishFileResult[];
+  okCount: number;
+  failedCount: number;
+  unverifiedCount: number;
+  allVerifiedOk: boolean;
 }
 
 export interface OverleafHistoryFile {
@@ -107,7 +118,7 @@ const VALID_CONNECTIONS = new Set<OverleafConnectionState>([
   'unknown',
 ]);
 
-const VALID_FILE_KINDS = new Set<OverleafFileKind>([
+const KNOWN_FILE_KINDS = new Set<Exclude<OverleafFileKind, 'unknown'>>([
   'local',
   'remote',
   'conflict',
@@ -116,6 +127,8 @@ const VALID_FILE_KINDS = new Set<OverleafFileKind>([
   'deleted',
   'new',
 ]);
+
+const RENAME_REASON_RE = /\brename(?:d|s|ing)?\b|改名|重命名/i;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -137,10 +150,13 @@ export function normalizeConnectionState(value: unknown): OverleafConnectionStat
 }
 
 export function normalizeFileKind(value: unknown): OverleafFileKind {
-  if (typeof value === 'string' && VALID_FILE_KINDS.has(value as OverleafFileKind)) {
+  if (
+    typeof value === 'string' &&
+    KNOWN_FILE_KINDS.has(value as Exclude<OverleafFileKind, 'unknown'>)
+  ) {
     return value as OverleafFileKind;
   }
-  return 'local';
+  return 'unknown';
 }
 
 export function normalizeSyncStatus(raw: unknown): OverleafSyncStatus {
@@ -149,9 +165,14 @@ export function normalizeSyncStatus(raw: unknown): OverleafSyncStatus {
     typeof obj.lastCheck === 'number' && Number.isFinite(obj.lastCheck)
       ? obj.lastCheck
       : undefined;
+  const revision =
+    typeof obj.revision === 'number' && Number.isFinite(obj.revision)
+      ? obj.revision
+      : undefined;
   return {
     pending: Boolean(obj.pending),
     changed: Math.max(0, Math.floor(asFiniteNumber(obj.changed, 0))),
+    ...(revision !== undefined ? { revision } : {}),
     connection: normalizeConnectionState(obj.connection),
     scheduled: Boolean(obj.scheduled),
     ...(lastCheck !== undefined ? { lastCheck } : {}),
@@ -239,29 +260,165 @@ export function normalizeHistoryEntries(raw: unknown): OverleafHistoryEntry[] {
   return entries;
 }
 
+/** Deduplication key for pending prompt dismissal. */
+export function getPromptKey(
+  status: Pick<OverleafSyncStatus, 'revision' | 'changed'>,
+): string {
+  return status.revision !== undefined
+    ? `rev:${status.revision}`
+    : `changed:${status.changed}`;
+}
+
 /** Policy helpers shared by UI and tests. */
-export function canScheduleSync(status: Pick<OverleafSyncStatus, 'autoSync' | 'intervalMinutes'>): boolean {
+export function canScheduleSync(
+  status: Pick<OverleafSyncStatus, 'autoSync' | 'intervalMinutes'>,
+): boolean {
   return status.autoSync && status.intervalMinutes > 0;
 }
 
-export function requiresExplicitConfirm(kind: OverleafFileKind): boolean {
-  return kind === 'binary' || kind === 'deleted';
+export function isRenameNotice(file: Pick<OverleafPreviewFile, 'reason'>): boolean {
+  return typeof file.reason === 'string' && RENAME_REASON_RE.test(file.reason);
+}
+
+export function requiresExplicitConfirm(
+  fileOrKind: OverleafFileKind | Pick<OverleafPreviewFile, 'kind' | 'reason'>,
+): boolean {
+  if (typeof fileOrKind === 'string') {
+    return fileOrKind === 'binary' || fileOrKind === 'deleted' || fileOrKind === 'unknown';
+  }
+  return (
+    fileOrKind.kind === 'binary' ||
+    fileOrKind.kind === 'deleted' ||
+    fileOrKind.kind === 'unknown' ||
+    isRenameNotice(fileOrKind)
+  );
+}
+
+export function requiresMergedReview(kind: OverleafFileKind): boolean {
+  return kind === 'merged';
 }
 
 export function isDefaultSelectedKind(kind: OverleafFileKind): boolean {
-  return kind === 'local' || kind === 'new' || kind === 'merged' || kind === 'conflict';
+  return kind === 'local' || kind === 'new';
 }
 
-export function isDirectSyncEligible(files: readonly OverleafPreviewFile[]): boolean {
+export function isDefaultSelectedFile(
+  file: Pick<OverleafPreviewFile, 'kind' | 'reason'>,
+): boolean {
+  return isDefaultSelectedKind(file.kind) && !isRenameNotice(file);
+}
+
+export function isSchedulableSelection(
+  files: readonly Pick<OverleafPreviewFile, 'kind' | 'reason'>[],
+): boolean {
   if (files.length === 0) return false;
-  let hasPublishable = false;
-  for (const file of files) {
-    if (file.kind === 'conflict' || file.kind === 'binary' || file.kind === 'deleted') {
-      return false;
-    }
-    if (file.kind === 'local' || file.kind === 'new' || file.kind === 'merged') {
-      hasPublishable = true;
+  return files.every(
+    (file) =>
+      (file.kind === 'local' || file.kind === 'new' || file.kind === 'merged') &&
+      !isRenameNotice(file),
+  );
+}
+
+/** Direct push without reviewing the diff modal is disabled for safety. */
+export function isDirectSyncEligible(_files: readonly OverleafPreviewFile[]): boolean {
+  return false;
+}
+
+/**
+ * Reconcile per-file receipts from publish or restore against requested paths.
+ * Any requested path absent from `response.results` is marked unverified (never assumed ok).
+ */
+export function reconcileFileResults(
+  requestedPaths: readonly string[],
+  response: OverleafPublishResponse,
+  missingErrorText: string,
+): ReconciledFileResults {
+  const byPath = new Map<string, OverleafPublishFileResult>();
+  for (const item of response.results) {
+    const prev = byPath.get(item.path);
+    if (!prev || prev.ok) {
+      byPath.set(item.path, item);
     }
   }
-  return hasPublishable;
+
+  const results: OverleafPublishFileResult[] = [];
+  let okCount = 0;
+  let failedCount = 0;
+  let unverifiedCount = 0;
+
+  if (requestedPaths.length > 0) {
+    const seenRequested = new Set<string>();
+    for (const path of requestedPaths) {
+      if (seenRequested.has(path)) continue;
+      seenRequested.add(path);
+      const found = byPath.get(path);
+      if (!found) {
+        unverifiedCount += 1;
+        results.push({
+          path,
+          ok: false,
+          unverified: true,
+          error: missingErrorText,
+        });
+      } else if (found.ok) {
+        okCount += 1;
+        results.push({ path, ok: true });
+      } else {
+        failedCount += 1;
+        results.push({
+          path,
+          ok: false,
+          ...(found.error ? { error: found.error } : {}),
+        });
+      }
+    }
+    for (const item of response.results) {
+      if (!seenRequested.has(item.path) && !item.ok) {
+        failedCount += 1;
+        results.push({
+          path: item.path,
+          ok: false,
+          ...(item.error ? { error: item.error } : {}),
+        });
+      }
+    }
+    return {
+      results,
+      okCount,
+      failedCount,
+      unverifiedCount,
+      allVerifiedOk: okCount === seenRequested.size && failedCount === 0 && unverifiedCount === 0,
+    };
+  }
+
+  if (response.results.length === 0) {
+    return {
+      results: [],
+      okCount: 0,
+      failedCount: 0,
+      unverifiedCount: 1,
+      allVerifiedOk: false,
+    };
+  }
+
+  for (const item of response.results) {
+    if (item.ok) {
+      okCount += 1;
+      results.push({ path: item.path, ok: true });
+    } else {
+      failedCount += 1;
+      results.push({
+        path: item.path,
+        ok: false,
+        ...(item.error ? { error: item.error } : {}),
+      });
+    }
+  }
+  return {
+    results,
+    okCount,
+    failedCount,
+    unverifiedCount,
+    allVerifiedOk: okCount > 0 && failedCount === 0,
+  };
 }

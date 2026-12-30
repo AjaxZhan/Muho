@@ -18,17 +18,30 @@ import {
   publishOverleafSync,
   restoreOverleafHistory,
 } from './syncApi';
+import {
+  clearAllConflictDrafts,
+  computeConflictBaseline,
+  deleteConflictDraftsForPath,
+  getConflictDraft,
+  setConflictDraft,
+} from './syncDraftStore';
 import { formatSyncTimestamp, syncTrForLocale } from './syncI18n';
 import {
   canScheduleSync,
+  getPromptKey,
+  isDefaultSelectedFile,
   isDefaultSelectedKind,
   isDirectSyncEligible,
+  isRenameNotice,
+  isSchedulableSelection,
   normalizeHistoryEntries,
   normalizePublishResponse,
   normalizeSyncPreview,
   normalizeSyncStatus,
   OverleafApiError,
+  reconcileFileResults,
   requiresExplicitConfirm,
+  requiresMergedReview,
   type OverleafHistoryEntry,
   type OverleafSyncPreview,
   type OverleafSyncStatus,
@@ -57,6 +70,7 @@ const REMOTE_TEX = BASE_TEX.replace(
 const FIXTURE_STATUS_READY: OverleafSyncStatus = {
   pending: true,
   changed: 3,
+  revision: 4,
   connection: 'ready',
   scheduled: false,
   lastCheck: 1767085925000,
@@ -137,6 +151,7 @@ const originalFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = originalFetch;
   setLanguage('system');
+  clearAllConflictDrafts();
 });
 
 describe('lineDiff', () => {
@@ -174,8 +189,8 @@ describe('lineDiff', () => {
   });
 });
 
-describe('syncTypes & policy helpers', () => {
-  test('normalizers defend against null, malformed payloads, and unknown enums', () => {
+describe('syncTypes, policy helpers & receipt reconciliation', () => {
+  test('normalizers defend against null, malformed payloads, revision, and unknown kinds', () => {
     expect(normalizeSyncStatus(null)).toEqual({
       pending: false,
       changed: 0,
@@ -189,6 +204,7 @@ describe('syncTypes & policy helpers', () => {
       normalizeSyncStatus({
         pending: 1,
         changed: -5,
+        revision: 12,
         connection: 'future_state',
         scheduled: true,
         lastCheck: 12345,
@@ -198,6 +214,7 @@ describe('syncTypes & policy helpers', () => {
     ).toEqual({
       pending: true,
       changed: 0,
+      revision: 12,
       connection: 'unknown',
       scheduled: true,
       lastCheck: 12345,
@@ -206,6 +223,7 @@ describe('syncTypes & policy helpers', () => {
     });
 
     expect(normalizeSyncPreview(null)).toEqual({ revision: '', files: [] });
+    // Unknown file kind must stay 'unknown', never silently coerced into 'local'.
     expect(
       normalizeSyncPreview({
         revision: 'r1',
@@ -213,46 +231,220 @@ describe('syncTypes & policy helpers', () => {
       }),
     ).toEqual({
       revision: 'r1',
-      files: [{ path: 'a.tex', kind: 'local', local: 'x' }],
+      files: [{ path: 'a.tex', kind: 'unknown', local: 'x' }],
     });
 
     expect(normalizePublishResponse(null)).toEqual({ results: [] });
     expect(normalizeHistoryEntries(null)).toEqual([]);
   });
 
-  test('policy helpers enforce schedule gating, confirmation gating, and direct sync eligibility', () => {
+  test('policy helpers enforce explicit review, safe auto-selection, and schedule scope', () => {
     expect(canScheduleSync({ autoSync: true, intervalMinutes: 15 })).toBe(true);
     expect(canScheduleSync({ autoSync: false, intervalMinutes: 15 })).toBe(false);
     expect(canScheduleSync({ autoSync: true, intervalMinutes: 0 })).toBe(false);
 
     expect(requiresExplicitConfirm('binary')).toBe(true);
     expect(requiresExplicitConfirm('deleted')).toBe(true);
+    expect(requiresExplicitConfirm('unknown')).toBe(true);
     expect(requiresExplicitConfirm('local')).toBe(false);
     expect(requiresExplicitConfirm('conflict')).toBe(false);
+    expect(
+      requiresExplicitConfirm({
+        kind: 'local',
+        reason: 'Remote document renamed from old.tex. Review both paths.',
+      }),
+    ).toBe(true);
+    expect(isRenameNotice({ reason: 'Remote document renamed to new.tex.' })).toBe(true);
+    expect(isRenameNotice({ reason: '本地改名文件' })).toBe(true);
+    expect(isRenameNotice({ reason: 'Normal text change' })).toBe(false);
 
+    expect(requiresMergedReview('merged')).toBe(true);
+    expect(requiresMergedReview('local')).toBe(false);
+
+    // Only safe text local/new without rename notices are default-selected
     expect(isDefaultSelectedKind('local')).toBe(true);
     expect(isDefaultSelectedKind('new')).toBe(true);
-    expect(isDefaultSelectedKind('merged')).toBe(true);
-    expect(isDefaultSelectedKind('conflict')).toBe(true);
+    expect(isDefaultSelectedKind('merged')).toBe(false);
+    expect(isDefaultSelectedKind('conflict')).toBe(false);
     expect(isDefaultSelectedKind('binary')).toBe(false);
     expect(isDefaultSelectedKind('deleted')).toBe(false);
     expect(isDefaultSelectedKind('remote')).toBe(false);
+    expect(isDefaultSelectedKind('unknown')).toBe(false);
 
-    expect(isDirectSyncEligible([{ path: 'main.tex', kind: 'local', local: 'a' }])).toBe(true);
-    expect(isDirectSyncEligible([{ path: 'main.tex', kind: 'conflict' }])).toBe(false);
-    expect(isDirectSyncEligible([{ path: 'fig.png', kind: 'binary' }])).toBe(false);
-    expect(isDirectSyncEligible([{ path: 'old.tex', kind: 'deleted' }])).toBe(false);
-    expect(isDirectSyncEligible([{ path: 'refs.bib', kind: 'remote' }])).toBe(false);
+    expect(isDefaultSelectedFile({ kind: 'local' })).toBe(true);
+    expect(
+      isDefaultSelectedFile({ kind: 'local', reason: 'Remote document renamed from a.tex' }),
+    ).toBe(false);
+
+    // Direct push without diff review is disabled
+    expect(isDirectSyncEligible([{ path: 'main.tex', kind: 'local', local: 'a' }])).toBe(false);
+    expect(isDirectSyncEligible([{ path: 'main.tex', kind: 'unknown' }])).toBe(false);
     expect(isDirectSyncEligible([])).toBe(false);
+
+    // Scheduled sync only permits local/new/merged without renames
+    expect(isSchedulableSelection([{ kind: 'local' }, { kind: 'new' }, { kind: 'merged' }])).toBe(
+      true,
+    );
+    expect(isSchedulableSelection([{ kind: 'local' }, { kind: 'conflict' }])).toBe(false);
+    expect(isSchedulableSelection([{ kind: 'local' }, { kind: 'binary' }])).toBe(false);
+    expect(isSchedulableSelection([{ kind: 'local' }, { kind: 'deleted' }])).toBe(false);
+    expect(isSchedulableSelection([{ kind: 'local' }, { kind: 'remote' }])).toBe(false);
+    expect(isSchedulableSelection([{ kind: 'local' }, { kind: 'unknown' }])).toBe(false);
+    expect(
+      isSchedulableSelection([{ kind: 'local', reason: 'Remote document renamed from x.tex' }]),
+    ).toBe(false);
+    expect(isSchedulableSelection([])).toBe(false);
+  });
+
+  test('getPromptKey deduplicates by revision and falls back to changed count', () => {
+    expect(getPromptKey({ revision: 1, changed: 1 })).toBe('rev:1');
+    expect(getPromptKey({ revision: 2, changed: 1 })).toBe('rev:2');
+    expect(getPromptKey({ changed: 1 })).toBe('changed:1');
+    expect(getPromptKey({ changed: 3 })).toBe('changed:3');
+  });
+
+  test('reconcileFileResults verifies every requested path and flags empty/missing receipts as unverified', () => {
+    const emptyRes = reconcileFileResults(
+      ['main.tex', 'extra.tex'],
+      { results: [] },
+      'Receipt missing',
+    );
+    expect(emptyRes.allVerifiedOk).toBe(false);
+    expect(emptyRes.okCount).toBe(0);
+    expect(emptyRes.unverifiedCount).toBe(2);
+    expect(emptyRes.results).toEqual([
+      { path: 'main.tex', ok: false, unverified: true, error: 'Receipt missing' },
+      { path: 'extra.tex', ok: false, unverified: true, error: 'Receipt missing' },
+    ]);
+
+    const partialMissing = reconcileFileResults(
+      ['main.tex', 'extra.tex'],
+      { results: [{ path: 'main.tex', ok: true }] },
+      'Receipt missing',
+    );
+    expect(partialMissing.allVerifiedOk).toBe(false);
+    expect(partialMissing.okCount).toBe(1);
+    expect(partialMissing.unverifiedCount).toBe(1);
+    expect(partialMissing.results[1]).toEqual({
+      path: 'extra.tex',
+      ok: false,
+      unverified: true,
+      error: 'Receipt missing',
+    });
+
+    const partialFailed = reconcileFileResults(
+      ['main.tex', 'extra.tex'],
+      {
+        results: [
+          { path: 'main.tex', ok: true },
+          { path: 'extra.tex', ok: false, error: 'Remote changed' },
+        ],
+      },
+      'Receipt missing',
+    );
+    expect(partialFailed.allVerifiedOk).toBe(false);
+    expect(partialFailed.okCount).toBe(1);
+    expect(partialFailed.failedCount).toBe(1);
+    expect(partialFailed.unverifiedCount).toBe(0);
+
+    const allOk = reconcileFileResults(
+      ['main.tex', 'extra.tex'],
+      {
+        results: [
+          { path: 'main.tex', ok: true },
+          { path: 'extra.tex', ok: true },
+        ],
+      },
+      'Receipt missing',
+    );
+    expect(allOk.allVerifiedOk).toBe(true);
+    expect(allOk.okCount).toBe(2);
+
+    // Empty requested paths + empty response must not falsely report ok
+    const noPathsEmpty = reconcileFileResults([], { results: [] }, 'Receipt missing');
+    expect(noPathsEmpty.allVerifiedOk).toBe(false);
+    expect(noPathsEmpty.unverifiedCount).toBe(1);
+  });
+});
+
+describe('syncDraftStore conflict draft persistence', () => {
+  test('persists and restores drafts keyed by mission, generation, path, and baseline', () => {
+    const baselineA = computeConflictBaseline({
+      base: 'base',
+      local: 'local',
+      remote: 'remote',
+    });
+    const baselineB = computeConflictBaseline({
+      base: 'base',
+      local: 'local-updated',
+      remote: 'remote',
+    });
+    expect(baselineA).not.toBe(baselineB);
+
+    setConflictDraft(
+      { missionId: 'm1', generation: 'g1', path: 'paper.tex', baseline: baselineA },
+      { text: 'DRAFT merged text', resolved: true },
+    );
+
+    expect(
+      getConflictDraft({
+        missionId: 'm1',
+        generation: 'g1',
+        path: 'paper.tex',
+        baseline: baselineA,
+      }),
+    ).toMatchObject({ text: 'DRAFT merged text', resolved: true });
+
+    // Isolated by mission, generation, path, and baseline
+    expect(
+      getConflictDraft({
+        missionId: 'm2',
+        generation: 'g1',
+        path: 'paper.tex',
+        baseline: baselineA,
+      }),
+    ).toBeUndefined();
+    expect(
+      getConflictDraft({
+        missionId: 'm1',
+        generation: 'g2',
+        path: 'paper.tex',
+        baseline: baselineA,
+      }),
+    ).toBeUndefined();
+    expect(
+      getConflictDraft({
+        missionId: 'm1',
+        generation: 'g1',
+        path: 'paper.tex',
+        baseline: baselineB,
+      }),
+    ).toBeUndefined();
+
+    deleteConflictDraftsForPath('m1', 'g1', 'paper.tex');
+    expect(
+      getConflictDraft({
+        missionId: 'm1',
+        generation: 'g1',
+        path: 'paper.tex',
+        baseline: baselineA,
+      }),
+    ).toBeUndefined();
   });
 });
 
 describe('syncApi contract & error parsing', () => {
-  test('uses exact URLs, credentials: include, camelCase payloads, and parses {error:{kind,message}}', async () => {
-    const calls: Array<{ url: string; method: string; credentials?: RequestCredentials; body?: string }> = [];
+  test('sends dismiss revision, omits resolutions on schedule:true, and parses restore results', async () => {
+    const calls: Array<{
+      url: string;
+      method: string;
+      credentials?: RequestCredentials;
+      body?: string;
+    }> = [];
 
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+      const url =
+        typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
       calls.push({
         url,
         method: init?.method ?? 'GET',
@@ -282,7 +474,15 @@ describe('syncApi contract & error parsing', () => {
         return new Response(JSON.stringify(FIXTURE_HISTORY), { status: 200 });
       }
       if (url.includes('/sync/restore')) {
-        return new Response(JSON.stringify({ ok: true }), { status: 200 });
+        return new Response(
+          JSON.stringify({
+            results: [
+              { path: 'main.tex', ok: true },
+              { path: 'sections/eval.tex', ok: false, error: 'Cannot restore over a changed draft' },
+            ],
+          }),
+          { status: 200 },
+        );
       }
       return new Response(
         JSON.stringify({ error: { kind: 'expired', message: 'Cookie expired' } }),
@@ -294,31 +494,49 @@ describe('syncApi contract & error parsing', () => {
 
     const status = await fetchOverleafSyncStatus('mission-1', 'gen-7');
     expect(status.changed).toBe(3);
+    expect(status.revision).toBe(4);
     expect(status.autoSync).toBe(true);
 
-    await dismissOverleafPrompt('mission-1', 'gen-7');
+    await dismissOverleafPrompt('mission-1', 'gen-7', 4);
     const preview = await previewOverleafSync('mission-1', 'gen-7');
     expect(preview.revision).toBe('rev-8841a9c0ff12');
     expect(preview.files).toHaveLength(7);
 
+    // Immediate publish includes resolutions
     const pub = await publishOverleafSync('mission-1', {
       generation: 'gen-7',
       revision: 'rev-8841a9c0ff12',
       files: ['main.tex'],
       resolutions: { 'main.tex': LOCAL_TEX },
-      schedule: true,
+      schedule: false,
     });
     expect(pub.results[0]?.ok).toBe(true);
+
+    // Scheduled publish MUST NOT include resolutions even if passed
+    await publishOverleafSync('mission-1', {
+      generation: 'gen-7',
+      revision: 'rev-8841a9c0ff12',
+      files: ['sections/eval.tex'],
+      resolutions: { 'sections/eval.tex': 'should-not-be-sent' },
+      schedule: true,
+    });
 
     await cancelOverleafSchedule('mission-1', 'gen-7');
     const hist = await fetchOverleafHistory('mission-1', 'gen-7');
     expect(hist).toHaveLength(2);
-    await restoreOverleafHistory('mission-1', 'gen-7', 'hist-2');
+    const restoreRes = await restoreOverleafHistory('mission-1', 'gen-7', 'hist-2');
+    expect(restoreRes).toEqual({
+      results: [
+        { path: 'main.tex', ok: true },
+        { path: 'sections/eval.tex', ok: false, error: 'Cannot restore over a changed draft' },
+      ],
+    });
 
     expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
       'GET /api/ui/missions/mission-1/overleaf/sync/status?generation=gen-7',
       'POST /api/ui/missions/mission-1/overleaf/sync/dismiss',
       'POST /api/ui/missions/mission-1/overleaf/sync/preview',
+      'POST /api/ui/missions/mission-1/overleaf/sync/publish',
       'POST /api/ui/missions/mission-1/overleaf/sync/publish',
       'POST /api/ui/missions/mission-1/overleaf/sync/cancel',
       'GET /api/ui/missions/mission-1/overleaf/sync/history?generation=gen-7',
@@ -327,11 +545,20 @@ describe('syncApi contract & error parsing', () => {
     for (const c of calls) {
       expect(c.credentials).toBe('include');
     }
+    expect(JSON.parse(calls[1]!.body!)).toEqual({
+      generation: 'gen-7',
+      revision: 4,
+    });
     expect(JSON.parse(calls[3]!.body!)).toEqual({
       generation: 'gen-7',
       revision: 'rev-8841a9c0ff12',
       files: ['main.tex'],
       resolutions: { 'main.tex': LOCAL_TEX },
+    });
+    expect(JSON.parse(calls[4]!.body!)).toEqual({
+      generation: 'gen-7',
+      revision: 'rev-8841a9c0ff12',
+      files: ['sections/eval.tex'],
       schedule: true,
     });
 
@@ -380,7 +607,7 @@ describe('syncApi contract & error parsing', () => {
   });
 });
 
-describe('PaperSyncControls & subcomponents SSR smoke tests', () => {
+describe('PaperSyncControls & subcomponents SSR smoke and regression tests', () => {
   test('PaperSyncControls renders compact <=150px toolbar in zh-CN and en without undefined', () => {
     setLanguage('zh-CN');
     const zhHtml = renderToStaticMarkup(
@@ -413,7 +640,7 @@ describe('PaperSyncControls & subcomponents SSR smoke tests', () => {
     expect(enHtml).not.toContain('undefined');
   });
 
-  test('SyncPromptCard renders ready, offline, and expired states in both languages', () => {
+  test('SyncPromptCard renders strictly 2 actions (Later + Review & sync / Reconnect) and dirty hint', () => {
     const noop = () => {};
     const readyZh = renderToStaticMarkup(
       <SyncPromptCard
@@ -422,13 +649,24 @@ describe('PaperSyncControls & subcomponents SSR smoke tests', () => {
         locale="zh-CN"
         onDismiss={noop}
         onReview={noop}
-        onSync={noop}
       />,
     );
     expect(readyZh).toContain('论文有 2 处修改');
     expect(readyZh).toContain('稍后');
-    expect(readyZh).toContain('查看差异');
-    expect(readyZh).toContain('同步');
+    expect(readyZh).toContain('查看并同步');
+    expect((readyZh.match(/<button\b/g) ?? []).length).toBe(2);
+
+    const dirtyZh = renderToStaticMarkup(
+      <SyncPromptCard
+        changed={1}
+        connection="ready"
+        locale="zh-CN"
+        workspaceDirty
+        onDismiss={noop}
+        onReview={noop}
+      />,
+    );
+    expect(dirtyZh).toContain('编辑器有未保存修改，同步前请先保存');
 
     const expiredEn = renderToStaticMarkup(
       <SyncPromptCard
@@ -437,22 +675,30 @@ describe('PaperSyncControls & subcomponents SSR smoke tests', () => {
         locale="en"
         onDismiss={noop}
         onReview={noop}
-        onSync={noop}
         onReconnect={noop}
       />,
     );
-    expect(expiredEn).toContain('Paper draft updated');
+    expect(expiredEn).toContain('Paper updated');
     expect(expiredEn).toContain('Session expired');
     expect(expiredEn).toContain('Sign in again');
-    expect(expiredEn).toContain('Review diff');
+    expect((expiredEn.match(/<button\b/g) ?? []).length).toBe(2);
   });
 
-  test('SyncDiffModalContent renders multi-file conflict, binary, deleted, schedule gating, and partial errors', () => {
+  test('SyncDiffModalContent renders conflict draft restoration, safety scope, stale freeze, dirty gate, and unverified receipts', () => {
     const noop = () => {};
 
-    // 1. Multi-file with conflict active + autoSync=true & intervalMinutes=15 + scheduled=true
-    const withScheduleHtml = renderToStaticMarkup(
+    // Restore persisted conflict draft matching mission + generation + path + baseline
+    const conflictFile = FIXTURE_PREVIEW_MULTI.files[0]!;
+    const baseline = computeConflictBaseline(conflictFile);
+    setConflictDraft(
+      { missionId: 'm-draft', generation: 'g-1', path: 'main.tex', baseline },
+      { text: 'PERSISTED_CONFLICT_DRAFT', resolved: true },
+    );
+
+    const withDraftHtml = renderToStaticMarkup(
       <SyncDiffModalContent
+        missionId="m-draft"
+        generation="g-1"
         locale="zh-CN"
         status={{ ...FIXTURE_STATUS_READY, scheduled: true }}
         preview={FIXTURE_PREVIEW_MULTI}
@@ -463,7 +709,7 @@ describe('PaperSyncControls & subcomponents SSR smoke tests', () => {
         errorMessage={null}
         publishResults={[
           { path: 'sections/eval.tex', ok: true },
-          { path: 'main.tex', ok: false, error: 'Version mismatch' },
+          { path: 'main.tex', ok: false, unverified: true, error: '回执缺失，待核对' },
         ]}
         onRefresh={noop}
         onPublish={noop}
@@ -472,27 +718,81 @@ describe('PaperSyncControls & subcomponents SSR smoke tests', () => {
         onClose={noop}
       />,
     );
-    expect(withScheduleHtml).toContain('解决冲突并同步');
-    expect(withScheduleHtml).toContain('main.tex');
-    expect(withScheduleHtml).toContain('figures/plot.png');
-    expect(withScheduleHtml).toContain('legacy/old.tex');
-    expect(withScheduleHtml).toContain('采用本地');
-    expect(withScheduleHtml).toContain('采用云端');
-    expect(withScheduleHtml).toContain('采用合并稿');
-    expect(withScheduleHtml).toContain('下次定时同步');
-    expect(withScheduleHtml).toContain('取消定时');
-    expect(withScheduleHtml).toContain('部分文件同步失败（成功 1，失败 1）');
-    expect(withScheduleHtml).toContain('Version mismatch');
-    expect(withScheduleHtml).not.toContain('undefined');
+    expect(withDraftHtml).toContain('解决冲突并同步');
+    expect(withDraftHtml).toContain('PERSISTED_CONFLICT_DRAFT');
+    expect(withDraftHtml).toContain('安全范围');
+    expect(withDraftHtml).toContain('全选安全项');
+    expect(withDraftHtml).toContain('回执不完整，请重新比对核对（成功 1，待核对 1，失败 0）');
+    expect(withDraftHtml).toContain('回执缺失，待核对');
+    expect(withDraftHtml).not.toContain('undefined');
 
-    // 2. Schedule button hidden when autoSync=false or intervalMinutes=0
-    const noScheduleHtml = renderToStaticMarkup(
+    // Stale preview freezes submission
+    const staleHtml = renderToStaticMarkup(
       <SyncDiffModalContent
-        locale="en"
-        status={{ ...FIXTURE_STATUS_READY, autoSync: false, intervalMinutes: 15 }}
+        locale="zh-CN"
+        status={FIXTURE_STATUS_READY}
         preview={{
-          revision: 'rev-2',
-          files: [{ path: 'figures/plot.png', kind: 'binary', reason: 'PNG changed' }],
+          revision: 'rev-local',
+          files: [{ path: 'main.tex', kind: 'local', remote: 'a', local: 'b' }],
+        }}
+        loading={false}
+        publishing={false}
+        scheduling={false}
+        cancellingSchedule={false}
+        previewStale
+        errorMessage="test error"
+        publishResults={null}
+        onRefresh={noop}
+        onPublish={noop}
+        onCancelSchedule={noop}
+        onClose={noop}
+      />,
+    );
+    expect(staleHtml).toContain('预览已过期或刷新失败，已冻结提交');
+    expect(staleHtml).toMatch(/disabled=""[^>]*>.*确认同步/);
+
+    // Unsaved workspace blocks submission
+    const dirtyHtml = renderToStaticMarkup(
+      <SyncDiffModalContent
+        locale="zh-CN"
+        status={FIXTURE_STATUS_READY}
+        preview={{
+          revision: 'rev-local',
+          files: [{ path: 'main.tex', kind: 'local', remote: 'a', local: 'b' }],
+        }}
+        loading={false}
+        publishing={false}
+        scheduling={false}
+        cancellingSchedule={false}
+        workspaceDirty
+        errorMessage={null}
+        publishResults={null}
+        onRefresh={noop}
+        onPublish={noop}
+        onCancelSchedule={noop}
+        onClose={noop}
+      />,
+    );
+    expect(dirtyHtml).toContain('编辑器有未保存修改，请先保存后再同步');
+    expect(dirtyHtml).toMatch(/disabled=""[^>]*>.*确认同步/);
+
+    // Merged, binary, deleted, renamed, and unknown kinds render explicit review gates
+    const mergedHtml = renderToStaticMarkup(
+      <SyncDiffModalContent
+        locale="zh-CN"
+        status={FIXTURE_STATUS_READY}
+        preview={{
+          revision: 'rev-merged',
+          files: [
+            {
+              path: 'sections/intro.tex',
+              kind: 'merged',
+              base: 'a',
+              local: 'a1',
+              remote: 'a2',
+              merged: 'a12',
+            },
+          ],
         }}
         loading={false}
         publishing={false}
@@ -506,17 +806,15 @@ describe('PaperSyncControls & subcomponents SSR smoke tests', () => {
         onClose={noop}
       />,
     );
-    expect(noScheduleHtml).toContain('Binary file cannot be text-merged');
-    expect(noScheduleHtml).toContain('Confirm syncing this binary file to Overleaf');
-    expect(noScheduleHtml).not.toContain('Schedule Next Sync');
+    expect(mergedHtml).toContain('我已审阅自动合并结果，确认同步此文件');
 
-    const zeroIntervalHtml = renderToStaticMarkup(
+    const unknownHtml = renderToStaticMarkup(
       <SyncDiffModalContent
-        locale="en"
-        status={{ ...FIXTURE_STATUS_READY, autoSync: true, intervalMinutes: 0 }}
+        locale="zh-CN"
+        status={FIXTURE_STATUS_READY}
         preview={{
-          revision: 'rev-3',
-          files: [{ path: 'legacy/old.tex', kind: 'deleted', remote: 'old line' }],
+          revision: 'rev-unk',
+          files: [{ path: 'mystery.bin', kind: 'unknown' }],
         }}
         loading={false}
         publishing={false}
@@ -530,11 +828,39 @@ describe('PaperSyncControls & subcomponents SSR smoke tests', () => {
         onClose={noop}
       />,
     );
-    expect(zeroIntervalHtml).toContain('This file will be deleted on Overleaf');
-    expect(zeroIntervalHtml).toContain('Confirm deleting this file on Overleaf');
-    expect(zeroIntervalHtml).not.toContain('Schedule Next Sync');
+    expect(unknownHtml).toContain('暂不支持此变更类型，请手动核对');
 
-    // 3. Empty preview
+    const renamedHtml = renderToStaticMarkup(
+      <SyncDiffModalContent
+        locale="zh-CN"
+        status={FIXTURE_STATUS_READY}
+        preview={{
+          revision: 'rev-rename',
+          files: [
+            {
+              path: 'new-name.tex',
+              kind: 'local',
+              local: 'hello',
+              reason: 'Remote document renamed from old-name.tex. Review both paths.',
+            },
+          ],
+        }}
+        loading={false}
+        publishing={false}
+        scheduling={false}
+        cancellingSchedule={false}
+        errorMessage={null}
+        publishResults={null}
+        onRefresh={noop}
+        onPublish={noop}
+        onCancelSchedule={noop}
+        onClose={noop}
+      />,
+    );
+    expect(renamedHtml).toContain('检测到改名变更，无自动版本保护，不会自动勾选');
+    expect(renamedHtml).toContain('我已核对改名路径并确认同步');
+
+    // Empty preview
     const emptyHtml = renderToStaticMarkup(
       <SyncDiffModalContent
         locale="zh-CN"
@@ -555,7 +881,7 @@ describe('PaperSyncControls & subcomponents SSR smoke tests', () => {
     expect(emptyHtml).toContain('两端内容一致，无需同步');
   });
 
-  test('SyncHistoryModalContent and DiffPatchView render populated, empty, and error states cleanly', () => {
+  test('SyncHistoryModalContent renders populated, dirty-blocked, partial restore results, and empty states', () => {
     const noop = () => {};
     const populated = renderToStaticMarkup(
       <SyncHistoryModalContent
@@ -563,17 +889,22 @@ describe('PaperSyncControls & subcomponents SSR smoke tests', () => {
         entries={FIXTURE_HISTORY}
         loading={false}
         restoringId={null}
-        errorMessage={null}
+        workspaceDirty
+        errorMessage="部分文件恢复失败（成功 1，失败 1）"
+        restoreResults={[
+          { path: 'main.tex', ok: true },
+          { path: 'sections/eval.tex', ok: false, error: 'Cannot restore over a changed draft' },
+        ]}
         onRefresh={noop}
         onRestore={noop}
         onClose={noop}
       />,
     );
     expect(populated).toContain('修改历史');
-    expect(populated).toContain('ol-maintainer 修订 main.tex');
-    expect(populated).toContain('sections/eval.tex');
-    expect(populated).toContain('恢复为本地草稿');
-    expect(populated).toContain('仅覆盖本地草稿，不会自动写入 Overleaf');
+    expect(populated).toContain('编辑器有未保存修改，请先保存后再恢复历史');
+    expect(populated).toContain('部分文件恢复失败（成功 1，失败 1）');
+    expect(populated).toContain('Cannot restore over a changed draft');
+    expect(populated).toMatch(/disabled=""[^>]*>.*恢复为本地草稿/);
     expect(populated).not.toContain('undefined');
 
     const emptyEn = renderToStaticMarkup(
@@ -597,6 +928,6 @@ describe('PaperSyncControls & subcomponents SSR smoke tests', () => {
     expect(identicalDiff).toContain('Content is identical');
 
     expect(formatSyncTimestamp(undefined, 'en')).toBe('—');
-    expect(syncTrForLocale('en', 'prompt.title', 4)).toBe('4 paper changes ready');
+    expect(syncTrForLocale('en', 'prompt.title', 4)).toBe('4 paper changes');
   });
 });

@@ -22,13 +22,15 @@ import {
   publishOverleafSync,
   restoreOverleafHistory,
 } from './syncApi';
+import { deleteConflictDraftsForPath } from './syncDraftStore';
 import { formatSyncTimestamp, syncTrForLocale } from './syncI18n';
 import { SyncDiffModal } from './SyncDiffModal';
 import { SyncHistoryModal } from './SyncHistoryModal';
 import { SyncPromptBar } from './SyncPromptBar';
 import {
-  isDirectSyncEligible,
+  getPromptKey,
   OverleafApiError,
+  reconcileFileResults,
   type OverleafConnectionState,
   type OverleafHistoryEntry,
   type OverleafPublishFileResult,
@@ -88,6 +90,11 @@ function connectionIconClass(connection: OverleafConnectionState): string {
   return 'text-emerald-700 dark:text-emerald-400';
 }
 
+function readWorkspaceDirtyAttr(anchor: HTMLElement | null): boolean {
+  const workspaceEl = anchor?.closest<HTMLElement>('[data-testid="muho-paper-workspace"]') ?? null;
+  return workspaceEl?.getAttribute('data-dirty') === 'true';
+}
+
 export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
   missionId,
   nodeId,
@@ -106,13 +113,20 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
   const historyAbortRef = useRef<AbortController | null>(null);
   const lastStatusFetchRef = useRef<number>(0);
 
+  const mountedRef = useRef(true);
+  const visibleRef = useRef(visible);
+  visibleRef.current = visible;
+  const contextKey = `${missionId}\0${generation}`;
+  const contextKeyRef = useRef(contextKey);
+  contextKeyRef.current = contextKey;
+
   const [status, setStatus] = useState<OverleafSyncStatus>(DEFAULT_STATUS);
   const [statusLoaded, setStatusLoaded] = useState(false);
   const [statusLoading, setStatusLoading] = useState(false);
 
-  const [promptDismissed, setPromptDismissed] = useState(false);
+  const [dismissedPromptKey, setDismissedPromptKey] = useState<string | null>(null);
   const [dismissingPrompt, setDismissingPrompt] = useState(false);
-  const [quickSyncing, setQuickSyncing] = useState(false);
+  const [workspaceDirty, setWorkspaceDirty] = useState(false);
 
   const [popoverOpen, setPopoverOpen] = useState(false);
   const [popoverPos, setPopoverPos] = useState<{ top: number; right: number } | null>(null);
@@ -120,6 +134,7 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
   const [modal, setModal] = useState<'diff' | 'history' | null>(null);
   const [preview, setPreview] = useState<OverleafSyncPreview | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewStale, setPreviewStale] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [scheduling, setScheduling] = useState(false);
   const [cancellingSchedule, setCancellingSchedule] = useState(false);
@@ -130,6 +145,7 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
   const [historyEntries, setHistoryEntries] = useState<OverleafHistoryEntry[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyError, setHistoryError] = useState<string | null>(null);
+  const [restoreResults, setRestoreResults] = useState<OverleafPublishFileResult[] | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);
 
   const [toast, setToast] = useState<string | null>(null);
@@ -139,10 +155,38 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
   }, []);
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      statusAbortRef.current?.abort();
+      previewAbortRef.current?.abort();
+      historyAbortRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
     if (!toast || typeof window === 'undefined') return;
     const timer = window.setTimeout(() => setToast(null), 2800);
     return () => window.clearTimeout(timer);
   }, [toast]);
+
+  // Observe editor unsaved state via outer [data-testid="muho-paper-workspace"] data-dirty="true"
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof MutationObserver === 'undefined') return;
+    const workspaceEl =
+      rootRef.current?.closest<HTMLElement>('[data-testid="muho-paper-workspace"]') ?? null;
+    if (!workspaceEl) {
+      setWorkspaceDirty(false);
+      return;
+    }
+    const syncDirty = () => {
+      setWorkspaceDirty(workspaceEl.getAttribute('data-dirty') === 'true');
+    };
+    syncDirty();
+    const observer = new MutationObserver(syncDirty);
+    observer.observe(workspaceEl, { attributes: true, attributeFilter: ['data-dirty'] });
+    return () => observer.disconnect();
+  }, [missionId, generation, visible]);
 
   // Reset state cleanly when target mission or binding generation changes
   useEffect(() => {
@@ -151,24 +195,59 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
     historyAbortRef.current?.abort();
     setStatus(DEFAULT_STATUS);
     setStatusLoaded(false);
-    setPromptDismissed(false);
+    setDismissedPromptKey(null);
     setPopoverOpen(false);
     setModal(null);
     setPreview(null);
+    setPreviewLoading(false);
+    setPreviewStale(false);
     setPublishResults(null);
     setDiffError(null);
     setDiffErrorNeedsReconnect(false);
     setHistoryEntries([]);
     setHistoryError(null);
+    setRestoreResults(null);
     lastStatusFetchRef.current = 0;
   }, [missionId, generation]);
 
-  // Close transient overlays when the editor tab is hidden
+  // Abort transient in-flight fetches & close popovers when tab is hidden; preserve conflict drafts
   useEffect(() => {
     if (!visible) {
       setPopoverOpen(false);
+      statusAbortRef.current?.abort();
+      if (previewAbortRef.current) {
+        previewAbortRef.current.abort();
+        previewAbortRef.current = null;
+        setPreviewLoading(false);
+        setPreviewStale((prevStale) => prevStale || preview !== null);
+      }
+      if (historyAbortRef.current) {
+        historyAbortRef.current.abort();
+        historyAbortRef.current = null;
+        setHistoryLoading(false);
+      }
     }
-  }, [visible]);
+  }, [visible, preview]);
+
+  // If a modal was opened right before hiding (before its initial fetch finished), reload on return
+  const reloadModalOnShowRef = useRef({
+    modal,
+    preview,
+    previewLoading,
+    diffError,
+    historyEntriesLength: historyEntries.length,
+    historyLoading,
+    historyError,
+  });
+  reloadModalOnShowRef.current = {
+    modal,
+    preview,
+    previewLoading,
+    diffError,
+    historyEntriesLength: historyEntries.length,
+    historyLoading,
+    historyError,
+  };
 
   const refreshStatus = useCallback(
     async (force = false) => {
@@ -179,20 +258,23 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
       }
       lastStatusFetchRef.current = now;
 
+      const reqContext = `${missionId}\0${generation}`;
       statusAbortRef.current?.abort();
       const controller = new AbortController();
       statusAbortRef.current = controller;
       setStatusLoading(true);
       try {
         const next = await fetchOverleafSyncStatus(missionId, generation, controller.signal);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || !mountedRef.current || contextKeyRef.current !== reqContext) {
+          return;
+        }
         setStatus(next);
         setStatusLoaded(true);
         if (!next.pending) {
-          setPromptDismissed(false);
+          setDismissedPromptKey(null);
         }
       } catch (err) {
-        if (isAbortError(err)) return;
+        if (isAbortError(err) || !mountedRef.current || contextKeyRef.current !== reqContext) return;
         if (err instanceof OverleafApiError) {
           if (err.kind === 'expired' || err.kind === 'auth_expired') {
             setStatus((prev) => ({ ...prev, connection: 'expired' }));
@@ -279,6 +361,7 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
 
   const loadPreview = useCallback(async () => {
     if (!missionId || !generation) return;
+    const reqContext = `${missionId}\0${generation}`;
     previewAbortRef.current?.abort();
     const controller = new AbortController();
     previewAbortRef.current = controller;
@@ -289,10 +372,20 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
     setPublishResults(null);
     try {
       const next = await previewOverleafSync(missionId, generation, controller.signal);
-      if (controller.signal.aborted) return;
+      if (
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        contextKeyRef.current !== reqContext ||
+        !visibleRef.current
+      ) {
+        return;
+      }
       setPreview(next);
+      setPreviewStale(false);
     } catch (err) {
-      if (isAbortError(err)) return;
+      if (isAbortError(err) || !mountedRef.current || contextKeyRef.current !== reqContext) return;
+      // Freeze submission when refresh fails so stale preview snapshots can never be confirmed.
+      setPreviewStale(true);
       if (err instanceof OverleafApiError) {
         setDiffError(err.message);
         setDiffErrorNeedsReconnect(isReconnectErrorKind(err.kind));
@@ -306,12 +399,14 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
       }
     } finally {
       if (previewAbortRef.current === controller) {
+        previewAbortRef.current = null;
         setPreviewLoading(false);
       }
     }
   }, [missionId, generation, locale]);
 
   const openDiffModal = useCallback(() => {
+    setWorkspaceDirty(readWorkspaceDirtyAttr(rootRef.current));
     setPopoverOpen(false);
     setModal('diff');
     void loadPreview();
@@ -319,57 +414,115 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
 
   const loadHistory = useCallback(async () => {
     if (!missionId || !generation) return;
+    const reqContext = `${missionId}\0${generation}`;
     historyAbortRef.current?.abort();
     const controller = new AbortController();
     historyAbortRef.current = controller;
 
     setHistoryLoading(true);
     setHistoryError(null);
+    setRestoreResults(null);
     try {
       const list = await fetchOverleafHistory(missionId, generation, controller.signal);
-      if (controller.signal.aborted) return;
+      if (
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        contextKeyRef.current !== reqContext ||
+        !visibleRef.current
+      ) {
+        return;
+      }
       setHistoryEntries(list);
     } catch (err) {
-      if (isAbortError(err)) return;
+      if (isAbortError(err) || !mountedRef.current || contextKeyRef.current !== reqContext) return;
       setHistoryError(
         err instanceof Error ? err.message : syncTrForLocale(locale, 'error.unknown'),
       );
     } finally {
       if (historyAbortRef.current === controller) {
+        historyAbortRef.current = null;
         setHistoryLoading(false);
       }
     }
   }, [missionId, generation, locale]);
 
   const openHistoryModal = useCallback(() => {
+    setWorkspaceDirty(readWorkspaceDirtyAttr(rootRef.current));
     setPopoverOpen(false);
     setModal('history');
     void loadHistory();
   }, [loadHistory]);
 
+  useEffect(() => {
+    if (!visible) return;
+    const snap = reloadModalOnShowRef.current;
+    if (snap.modal === 'diff' && !snap.preview && !snap.previewLoading && !snap.diffError) {
+      void loadPreview();
+    } else if (
+      snap.modal === 'history' &&
+      snap.historyEntriesLength === 0 &&
+      !snap.historyLoading &&
+      !snap.historyError
+    ) {
+      void loadHistory();
+    }
+  }, [visible, loadPreview, loadHistory]);
+
   const handleDismissPrompt = useCallback(async () => {
     if (!missionId || !generation || dismissingPrompt) return;
+    const reqContext = `${missionId}\0${generation}`;
+    const targetRevision = status.revision;
+    const targetKey = getPromptKey(status);
+
     setDismissingPrompt(true);
     try {
-      await dismissOverleafPrompt(missionId, generation);
-      setPromptDismissed(true);
-      setStatus((prev) => ({ ...prev, pending: false }));
+      await dismissOverleafPrompt(missionId, generation, targetRevision);
+      if (!mountedRef.current || contextKeyRef.current !== reqContext) return;
+      setDismissedPromptKey(targetKey);
+      setStatus((prev) =>
+        getPromptKey(prev) === targetKey ? { ...prev, pending: false } : prev,
+      );
     } catch (err) {
+      if (!mountedRef.current || contextKeyRef.current !== reqContext) return;
+      if (err instanceof OverleafApiError && err.status === 409) {
+        // Optimistic concurrency conflict: server already has a newer pending revision.
+        setDismissedPromptKey(null);
+        void refreshStatus(true);
+        return;
+      }
       showToast(err instanceof Error ? err.message : syncTrForLocale(locale, 'error.unknown'));
     } finally {
-      setDismissingPrompt(false);
+      if (mountedRef.current) {
+        setDismissingPrompt(false);
+      }
     }
-  }, [missionId, generation, dismissingPrompt, locale, showToast]);
+  }, [missionId, generation, dismissingPrompt, status, locale, refreshStatus, showToast]);
 
   const handlePublish = useCallback(
     async (args: {
       files: string[];
       resolutions: Record<string, string>;
       schedule: boolean;
-      overridePreview?: OverleafSyncPreview;
     }) => {
-      const activePreview = args.overridePreview ?? preview;
-      if (!missionId || !generation || !activePreview || args.files.length === 0) return;
+      if (!missionId || !generation || !preview || !preview.revision || args.files.length === 0) {
+        return;
+      }
+      if (previewStale) {
+        setDiffError(syncTrForLocale(locale, 'diff.staleFrozen'));
+        return;
+      }
+      const dirtyNow = workspaceDirty || readWorkspaceDirtyAttr(rootRef.current);
+      if (dirtyNow) {
+        setWorkspaceDirty(true);
+        setDiffError(syncTrForLocale(locale, 'diff.dirtyBlock'));
+        return;
+      }
+
+      const reqContext = `${missionId}\0${generation}`;
+      const reqMissionId = missionId;
+      const reqNodeId = nodeId;
+      const reqGeneration = generation;
+      const reqPromptKey = getPromptKey(status);
 
       if (args.schedule) setScheduling(true);
       else setPublishing(true);
@@ -377,44 +530,73 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
       setDiffErrorNeedsReconnect(false);
 
       try {
-        const res = await publishOverleafSync(missionId, {
-          generation,
-          revision: activePreview.revision,
+        const res = await publishOverleafSync(reqMissionId, {
+          generation: reqGeneration,
+          revision: preview.revision,
           files: args.files,
-          resolutions: args.resolutions,
-          schedule: args.schedule,
+          ...(args.schedule ? { schedule: true } : { resolutions: args.resolutions }),
         });
 
-        if (res.scheduled) {
-          setStatus((prev) => ({ ...prev, scheduled: true, pending: false }));
-          setPromptDismissed(true);
-          setModal(null);
-          showToast(syncTrForLocale(locale, 'result.scheduled'));
-          void refreshStatus(true);
+        if (!mountedRef.current || contextKeyRef.current !== reqContext) return;
+
+        if (args.schedule) {
+          if (res.scheduled === true) {
+            setStatus((prev) => ({ ...prev, scheduled: true, pending: false }));
+            setDismissedPromptKey(reqPromptKey);
+            setPreviewStale(false);
+            setModal(null);
+            if (visibleRef.current) {
+              showToast(syncTrForLocale(locale, 'result.scheduled'));
+            }
+            void refreshStatus(true);
+          } else {
+            setPreviewStale(true);
+            setDiffError(syncTrForLocale(locale, 'result.scheduleUnverified'));
+            setModal('diff');
+            void refreshStatus(true);
+          }
           return;
         }
 
-        const results = res.results;
-        const okCount = results.filter((r) => r.ok).length;
-        const failCount = results.length - okCount;
+        const reconciled = reconcileFileResults(
+          args.files,
+          res,
+          syncTrForLocale(locale, 'result.missingReceipt'),
+        );
 
-        if (okCount > 0 || results.length === 0) {
-          dispatchPaperChanged(missionId, nodeId);
+        for (const item of reconciled.results) {
+          if (item.ok) {
+            deleteConflictDraftsForPath(reqMissionId, reqGeneration, item.path);
+          }
         }
 
-        if (failCount === 0) {
+        if (reconciled.okCount > 0) {
+          dispatchPaperChanged(reqMissionId, reqNodeId);
+        }
+
+        if (reconciled.allVerifiedOk) {
           setStatus((prev) => ({ ...prev, pending: false, scheduled: false }));
-          setPromptDismissed(true);
+          setDismissedPromptKey(reqPromptKey);
           setPublishResults(null);
+          setPreviewStale(false);
           setModal(null);
-          showToast(syncTrForLocale(locale, 'result.syncedCount', okCount || args.files.length));
+          if (visibleRef.current) {
+            showToast(syncTrForLocale(locale, 'result.syncedCount', reconciled.okCount));
+          }
           void refreshStatus(true);
         } else {
-          setPublishResults(results);
+          setPublishResults(reconciled.results);
+          if (reconciled.unverifiedCount > 0) {
+            setStatus((prev) => ({ ...prev, connection: 'unknown' }));
+            setPreviewStale(true);
+          } else if (reconciled.okCount > 0) {
+            setPreviewStale(true);
+          }
           setModal('diff');
           void refreshStatus(true);
         }
       } catch (err) {
+        if (!mountedRef.current || contextKeyRef.current !== reqContext) return;
         if (err instanceof OverleafApiError) {
           setDiffError(err.message);
           setDiffErrorNeedsReconnect(isReconnectErrorKind(err.kind));
@@ -422,6 +604,8 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
             setStatus((prev) => ({ ...prev, connection: 'expired' }));
           } else if (err.kind === 'offline') {
             setStatus((prev) => ({ ...prev, connection: 'offline' }));
+          } else if (err.status === 409) {
+            setPreviewStale(true);
           }
         } else {
           setDiffError(
@@ -430,112 +614,132 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
         }
         setModal('diff');
       } finally {
-        setPublishing(false);
-        setScheduling(false);
+        if (mountedRef.current) {
+          setPublishing(false);
+          setScheduling(false);
+        }
       }
     },
-    [missionId, nodeId, generation, preview, locale, refreshStatus, showToast],
+    [
+      missionId,
+      nodeId,
+      generation,
+      preview,
+      previewStale,
+      workspaceDirty,
+      status,
+      locale,
+      refreshStatus,
+      showToast,
+    ],
   );
-
-  const handleQuickSyncFromPrompt = useCallback(async () => {
-    if (!missionId || !generation || quickSyncing) return;
-    if (status.connection !== 'ready') {
-      if (onReconnect) onReconnect();
-      else openDiffModal();
-      return;
-    }
-
-    setQuickSyncing(true);
-    setDiffError(null);
-    setDiffErrorNeedsReconnect(false);
-    setPublishResults(null);
-    try {
-      const nextPreview = await previewOverleafSync(missionId, generation);
-      setPreview(nextPreview);
-
-      if (nextPreview.files.length === 0) {
-        setPromptDismissed(true);
-        setStatus((prev) => ({ ...prev, pending: false, changed: 0 }));
-        showToast(syncTrForLocale(locale, 'diff.empty'));
-        void refreshStatus(true);
-        return;
-      }
-
-      if (isDirectSyncEligible(nextPreview.files)) {
-        const publishable = nextPreview.files
-          .filter((f) => f.kind === 'local' || f.kind === 'new' || f.kind === 'merged')
-          .map((f) => f.path);
-        await handlePublish({
-          files: publishable,
-          resolutions: {},
-          schedule: false,
-          overridePreview: nextPreview,
-        });
-      } else {
-        // Conflicts, binary, or deleted files require explicit user review/confirmation.
-        setModal('diff');
-      }
-    } catch (err) {
-      if (err instanceof OverleafApiError) {
-        setDiffError(err.message);
-        setDiffErrorNeedsReconnect(isReconnectErrorKind(err.kind));
-      } else {
-        setDiffError(err instanceof Error ? err.message : syncTrForLocale(locale, 'error.unknown'));
-      }
-      setModal('diff');
-    } finally {
-      setQuickSyncing(false);
-    }
-  }, [
-    missionId,
-    generation,
-    quickSyncing,
-    status.connection,
-    onReconnect,
-    openDiffModal,
-    locale,
-    showToast,
-    refreshStatus,
-    handlePublish,
-  ]);
 
   const handleCancelSchedule = useCallback(async () => {
     if (!missionId || !generation || cancellingSchedule) return;
+    const reqContext = `${missionId}\0${generation}`;
     setCancellingSchedule(true);
     try {
       await cancelOverleafSchedule(missionId, generation);
+      if (!mountedRef.current || contextKeyRef.current !== reqContext) return;
       setStatus((prev) => ({ ...prev, scheduled: false }));
-      showToast(syncTrForLocale(locale, 'result.cancelled'));
+      if (visibleRef.current) {
+        showToast(syncTrForLocale(locale, 'result.cancelled'));
+      }
       void refreshStatus(true);
     } catch (err) {
+      if (!mountedRef.current || contextKeyRef.current !== reqContext) return;
       const msg = err instanceof Error ? err.message : syncTrForLocale(locale, 'error.unknown');
       if (modal === 'diff') setDiffError(msg);
       else showToast(msg);
     } finally {
-      setCancellingSchedule(false);
+      if (mountedRef.current) {
+        setCancellingSchedule(false);
+      }
     }
   }, [missionId, generation, cancellingSchedule, locale, modal, refreshStatus, showToast]);
 
   const handleRestoreHistory = useCallback(
     async (id: string) => {
       if (!missionId || !generation || restoringId !== null) return;
+      const dirtyNow = workspaceDirty || readWorkspaceDirtyAttr(rootRef.current);
+      if (dirtyNow) {
+        setWorkspaceDirty(true);
+        setHistoryError(syncTrForLocale(locale, 'history.dirtyBlock'));
+        return;
+      }
+
+      const reqContext = `${missionId}\0${generation}`;
+      const reqMissionId = missionId;
+      const reqNodeId = nodeId;
+      const targetEntry = historyEntries.find((e) => e.id === id);
+      const expectedPaths = targetEntry?.files.map((f) => f.path) ?? [];
+
       setRestoringId(id);
       setHistoryError(null);
+      setRestoreResults(null);
       try {
-        await restoreOverleafHistory(missionId, generation, id);
-        dispatchPaperChanged(missionId, nodeId);
-        setModal(null);
-        showToast(syncTrForLocale(locale, 'history.restoredToast'));
-        void refreshStatus(true);
+        const res = await restoreOverleafHistory(reqMissionId, generation, id);
+        if (!mountedRef.current || contextKeyRef.current !== reqContext) return;
+
+        const reconciled = reconcileFileResults(
+          expectedPaths,
+          res,
+          syncTrForLocale(locale, 'result.missingReceipt'),
+        );
+
+        if (reconciled.okCount > 0) {
+          dispatchPaperChanged(reqMissionId, reqNodeId);
+        }
+
+        if (reconciled.allVerifiedOk) {
+          setRestoreResults(null);
+          setModal(null);
+          if (visibleRef.current) {
+            showToast(syncTrForLocale(locale, 'history.restoredCount', reconciled.okCount));
+          }
+          void refreshStatus(true);
+        } else {
+          setRestoreResults(reconciled.results);
+          setHistoryError(
+            reconciled.unverifiedCount > 0
+              ? syncTrForLocale(
+                  locale,
+                  'history.restoreUnverified',
+                  reconciled.okCount,
+                  reconciled.unverifiedCount,
+                  reconciled.failedCount,
+                )
+              : syncTrForLocale(
+                  locale,
+                  'history.restorePartialError',
+                  reconciled.okCount,
+                  reconciled.failedCount,
+                ),
+          );
+          void refreshStatus(true);
+        }
       } catch (err) {
+        if (!mountedRef.current || contextKeyRef.current !== reqContext) return;
         setHistoryError(
           err instanceof Error ? err.message : syncTrForLocale(locale, 'error.unknown'),
         );
       } finally {
-        setRestoringId(null);
+        if (mountedRef.current) {
+          setRestoringId(null);
+        }
       }
     },
-    [missionId, nodeId, generation, restoringId, locale, refreshStatus, showToast],
+    [
+      missionId,
+      nodeId,
+      generation,
+      restoringId,
+      workspaceDirty,
+      historyEntries,
+      locale,
+      refreshStatus,
+      showToast,
+    ],
   );
 
   const handleStatusClick = () => {
@@ -572,7 +776,10 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
     return <Cloud className="h-3.5 w-3.5" />;
   };
 
-  const showPrompt = visible && statusLoaded && status.pending && !promptDismissed && modal === null;
+  const currentPromptKey = getPromptKey(status);
+  const isPromptDismissed = dismissedPromptKey !== null && dismissedPromptKey === currentPromptKey;
+  const showPrompt =
+    visible && statusLoaded && status.pending && !isPromptDismissed && modal === null;
 
   return (
     <div
@@ -612,11 +819,7 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
       <button
         type="button"
         onClick={openDiffModal}
-        title={
-          hasChanges
-            ? `${syncButtonLabel} (${status.changed})`
-            : syncButtonLabel
-        }
+        title={hasChanges ? `${syncButtonLabel} (${status.changed})` : syncButtonLabel}
         aria-label={syncButtonLabel}
         className={`relative inline-flex h-7 min-w-0 shrink cursor-pointer items-center justify-center gap-1 rounded-md px-1.5 text-[12px] font-medium transition-colors sm:px-2 ${
           ready && hasChanges
@@ -624,7 +827,7 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
             : 'border border-hairline bg-elevated/80 text-primary hover:bg-subtle'
         }`}
       >
-        {previewLoading || quickSyncing ? (
+        {previewLoading ? (
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
         ) : status.scheduled ? (
           <Timer className="h-3.5 w-3.5 shrink-0" />
@@ -740,7 +943,7 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
           document.body,
         )}
 
-      {/* Lightweight non-blocking pending prompt (portaled to [data-paper-workspace]) */}
+      {/* Lightweight non-blocking pending prompt (reserved in-flow row in workspace) */}
       {showPrompt && (
         <SyncPromptBar
           anchorElement={rootRef.current}
@@ -748,10 +951,9 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
           connection={status.connection}
           locale={locale}
           dismissing={dismissingPrompt}
-          syncing={quickSyncing}
+          workspaceDirty={workspaceDirty}
           onDismiss={() => void handleDismissPrompt()}
           onReview={openDiffModal}
-          onSync={() => void handleQuickSyncFromPrompt()}
           onReconnect={onReconnect}
         />
       )}
@@ -759,6 +961,8 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
       {/* Diff / Conflict / Publish / Schedule Modal */}
       {visible && modal === 'diff' && (
         <SyncDiffModal
+          missionId={missionId}
+          generation={generation}
           locale={locale}
           status={status}
           preview={preview}
@@ -766,6 +970,8 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
           publishing={publishing}
           scheduling={scheduling}
           cancellingSchedule={cancellingSchedule}
+          previewStale={previewStale}
+          workspaceDirty={workspaceDirty}
           errorMessage={diffError}
           errorNeedsReconnect={diffErrorNeedsReconnect}
           publishResults={publishResults}
@@ -788,12 +994,15 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
           entries={historyEntries}
           loading={historyLoading}
           restoringId={restoringId}
+          workspaceDirty={workspaceDirty}
           errorMessage={historyError}
+          restoreResults={restoreResults}
           onRefresh={() => void loadHistory()}
           onRestore={(id) => void handleRestoreHistory(id)}
           onClose={() => {
             setModal(null);
             setHistoryError(null);
+            setRestoreResults(null);
           }}
         />
       )}

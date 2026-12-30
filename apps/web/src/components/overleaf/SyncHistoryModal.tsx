@@ -1,17 +1,29 @@
 import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, History, Loader2, RefreshCw, RotateCcw, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  HelpCircle,
+  History,
+  Loader2,
+  RefreshCw,
+  RotateCcw,
+  X,
+  XCircle,
+} from 'lucide-react';
 import type { Locale } from '../../i18n';
 import { DiffPatchView } from './DiffPatchView';
 import { formatSyncTimestamp, syncTrForLocale } from './syncI18n';
-import type { OverleafHistoryEntry } from './syncTypes';
+import type { OverleafHistoryEntry, OverleafPublishFileResult } from './syncTypes';
 
 export interface SyncHistoryModalContentProps {
   locale: Locale;
   entries: OverleafHistoryEntry[];
   loading: boolean;
   restoringId: string | null;
+  workspaceDirty?: boolean;
   errorMessage: string | null;
+  restoreResults?: OverleafPublishFileResult[] | null;
   onRefresh: () => void;
   onRestore: (id: string) => void;
   onClose: () => void;
@@ -26,7 +38,9 @@ export const SyncHistoryModalContent: React.FC<SyncHistoryModalContentProps> = (
   entries,
   loading,
   restoringId,
+  workspaceDirty = false,
   errorMessage,
+  restoreResults = null,
   onRefresh,
   onRestore,
   onClose,
@@ -102,6 +116,18 @@ export const SyncHistoryModalContent: React.FC<SyncHistoryModalContentProps> = (
         </div>
       </div>
 
+      {/* Unsaved editor warning */}
+      {workspaceDirty && (
+        <div
+          role="alert"
+          data-testid="paper-history-dirty-alert"
+          className="flex items-center gap-1.5 border-b border-amber-500/25 bg-amber-500/10 px-4 py-2 text-[12px] text-amber-800 dark:text-amber-200 sm:px-5"
+        >
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          <span>{syncTrForLocale(locale, 'history.dirtyBlock')}</span>
+        </div>
+      )}
+
       {/* Error alert */}
       {errorMessage && (
         <div
@@ -120,6 +146,39 @@ export const SyncHistoryModalContent: React.FC<SyncHistoryModalContentProps> = (
           >
             {syncTrForLocale(locale, 'diff.refresh')}
           </button>
+        </div>
+      )}
+
+      {/* Per-file restore results when partial failure or missing receipts occur */}
+      {restoreResults && restoreResults.length > 0 && (
+        <div
+          data-testid="paper-history-restore-results"
+          className="flex flex-wrap gap-1.5 border-b border-hairline bg-rail/50 px-4 py-2 text-[11.5px] sm:px-5"
+        >
+          {restoreResults.map((item) => (
+            <span
+              key={item.path}
+              className={`inline-flex max-w-full items-center gap-1 rounded-full px-2 py-0.5 font-mono-code ${
+                item.ok
+                  ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                  : item.unverified
+                    ? 'bg-amber-500/14 text-amber-800 dark:text-amber-300'
+                    : 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
+              }`}
+            >
+              {item.ok ? (
+                <Check className="h-3 w-3 shrink-0" />
+              ) : item.unverified ? (
+                <HelpCircle className="h-3 w-3 shrink-0" />
+              ) : (
+                <XCircle className="h-3 w-3 shrink-0" />
+              )}
+              <span className="truncate">{item.path}</span>
+              {!item.ok && item.error && (
+                <span className="font-sans text-[10.5px] opacity-90">· {item.error}</span>
+              )}
+            </span>
+          ))}
         </div>
       )}
 
@@ -205,7 +264,7 @@ export const SyncHistoryModalContent: React.FC<SyncHistoryModalContentProps> = (
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <button
                     type="button"
-                    disabled={restoringId !== null}
+                    disabled={restoringId !== null || workspaceDirty}
                     onClick={() => onRestore(activeEntry.id)}
                     className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-hairline bg-canvas px-3 py-1.5 text-[12px] font-medium text-primary transition-colors hover:bg-elevated disabled:cursor-default disabled:opacity-50"
                   >
@@ -248,6 +307,9 @@ export const SyncHistoryModalContent: React.FC<SyncHistoryModalContentProps> = (
 export const SyncHistoryModal: React.FC<SyncHistoryModalProps> = ({ portal = true, ...props }) => {
   const overlay = (
     <div
+      onKeyDown={(e) => {
+        e.stopPropagation();
+      }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && props.restoringId === null) {
           props.onClose();

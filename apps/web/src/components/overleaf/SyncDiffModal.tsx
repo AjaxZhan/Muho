@@ -8,8 +8,10 @@ import {
   CloudOff,
   FileWarning,
   GitMerge,
+  HelpCircle,
   Loader2,
   RefreshCw,
+  ShieldAlert,
   Timer,
   Trash2,
   X,
@@ -18,11 +20,19 @@ import {
 import type { Locale } from '../../i18n';
 import { DiffPatchView } from './DiffPatchView';
 import { computeLineDiff } from './lineDiff';
+import {
+  computeConflictBaseline,
+  getConflictDraft,
+  setConflictDraft,
+} from './syncDraftStore';
 import { syncTrForLocale } from './syncI18n';
 import {
   canScheduleSync,
-  isDefaultSelectedKind,
+  isDefaultSelectedFile,
+  isRenameNotice,
+  isSchedulableSelection,
   requiresExplicitConfirm,
+  requiresMergedReview,
   type OverleafFileKind,
   type OverleafPreviewFile,
   type OverleafPublishFileResult,
@@ -31,6 +41,8 @@ import {
 } from './syncTypes';
 
 export interface SyncDiffModalContentProps {
+  missionId?: string;
+  generation?: string;
   locale: Locale;
   status: OverleafSyncStatus;
   preview: OverleafSyncPreview | null;
@@ -38,6 +50,8 @@ export interface SyncDiffModalContentProps {
   publishing: boolean;
   scheduling: boolean;
   cancellingSchedule: boolean;
+  previewStale?: boolean;
+  workspaceDirty?: boolean;
   errorMessage: string | null;
   errorNeedsReconnect?: boolean;
   publishResults: OverleafPublishFileResult[] | null;
@@ -68,6 +82,8 @@ function kindBadgeStyle(kind: OverleafFileKind): string {
       return 'bg-purple-500/12 text-purple-700 dark:text-purple-300';
     case 'deleted':
       return 'bg-rose-500/14 text-rose-700 dark:text-rose-300';
+    case 'unknown':
+      return 'bg-rose-500/14 text-rose-700 dark:text-rose-300';
     case 'remote':
       return 'bg-elevated text-secondary';
     case 'local':
@@ -89,6 +105,7 @@ function fileDiffPair(file: OverleafPreviewFile): { before: string; after: strin
     case 'conflict':
       return { before: file.base ?? '', after: file.local ?? '' };
     case 'binary':
+    case 'unknown':
       return { before: '', after: '' };
     case 'local':
     default:
@@ -96,7 +113,57 @@ function fileDiffPair(file: OverleafPreviewFile): { before: string; after: strin
   }
 }
 
+function buildInitialModalState(
+  files: readonly OverleafPreviewFile[],
+  missionId: string,
+  generation: string,
+): {
+  selectedPaths: Set<string>;
+  resolutions: Record<string, string>;
+  resolvedConflicts: Set<string>;
+  activePath: string;
+} {
+  const selectedPaths = new Set<string>();
+  const resolutions: Record<string, string> = {};
+  const resolvedConflicts = new Set<string>();
+
+  for (const file of files) {
+    if (isDefaultSelectedFile(file)) {
+      selectedPaths.add(file.path);
+    }
+    if (file.kind === 'conflict') {
+      const baseline = computeConflictBaseline(file);
+      const saved = getConflictDraft({
+        missionId,
+        generation,
+        path: file.path,
+        baseline,
+      });
+      if (saved) {
+        resolutions[file.path] = saved.text;
+        if (saved.resolved) {
+          resolvedConflicts.add(file.path);
+          if (!isRenameNotice(file)) {
+            selectedPaths.add(file.path);
+          }
+        }
+      } else {
+        resolutions[file.path] = file.merged ?? file.local ?? file.remote ?? '';
+      }
+    }
+  }
+
+  return {
+    selectedPaths,
+    resolutions,
+    resolvedConflicts,
+    activePath: files[0]?.path ?? '',
+  };
+}
+
 export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
+  missionId = '',
+  generation = '',
   locale,
   status,
   preview,
@@ -104,6 +171,8 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
   publishing,
   scheduling,
   cancellingSchedule,
+  previewStale = false,
+  workspaceDirty = false,
   errorMessage,
   errorNeedsReconnect = false,
   publishResults,
@@ -114,54 +183,55 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
   onClose,
 }) => {
   const files = preview?.files ?? [];
-  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => {
-    const initial = new Set<string>();
-    for (const f of files) {
-      if (isDefaultSelectedKind(f.kind)) initial.add(f.path);
-    }
-    return initial;
-  });
-  const [activePath, setActivePath] = useState<string>(() => files[0]?.path ?? '');
-  const [resolutions, setResolutions] = useState<Record<string, string>>(() => {
-    const initial: Record<string, string> = {};
+
+  const baselineByPath = useMemo(() => {
+    const map = new Map<string, string>();
     for (const f of files) {
       if (f.kind === 'conflict') {
-        initial[f.path] = f.merged ?? f.local ?? f.remote ?? '';
+        map.set(f.path, computeConflictBaseline(f));
       }
     }
-    return initial;
-  });
-  const [resolvedConflicts, setResolvedConflicts] = useState<Set<string>>(() => new Set());
+    return map;
+  }, [files]);
+
+  const initial = useMemo(
+    () => buildInitialModalState(files, missionId, generation),
+    // Only used for lazy useState initialization; updates flow via useEffect below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  const [selectedPaths, setSelectedPaths] = useState<Set<string>>(() => initial.selectedPaths);
+  const [activePath, setActivePath] = useState<string>(() => initial.activePath);
+  const [resolutions, setResolutions] = useState<Record<string, string>>(() => initial.resolutions);
+  const [resolvedConflicts, setResolvedConflicts] = useState<Set<string>>(
+    () => initial.resolvedConflicts,
+  );
+  const [confirmedMergedPaths, setConfirmedMergedPaths] = useState<Set<string>>(() => new Set());
   const [confirmedRiskPaths, setConfirmedRiskPaths] = useState<Set<string>>(() => new Set());
   const [mergedSubTab, setMergedSubTab] = useState<'merged' | 'local' | 'remote'>('merged');
 
-  // Re-initialize selection and resolution states whenever preview revision or file list updates
+  // Re-initialize selection and restore conflict drafts whenever preview or target changes
   useEffect(() => {
-    const nextSelected = new Set<string>();
-    const nextResolutions: Record<string, string> = {};
-    for (const f of files) {
-      if (isDefaultSelectedKind(f.kind)) nextSelected.add(f.path);
-      if (f.kind === 'conflict') {
-        nextResolutions[f.path] = f.merged ?? f.local ?? f.remote ?? '';
-      }
-    }
-    setSelectedPaths(nextSelected);
-    setResolutions(nextResolutions);
-    setResolvedConflicts(new Set());
+    const next = buildInitialModalState(files, missionId, generation);
+    setSelectedPaths(next.selectedPaths);
+    setResolutions(next.resolutions);
+    setResolvedConflicts(next.resolvedConflicts);
+    setConfirmedMergedPaths(new Set());
     setConfirmedRiskPaths(new Set());
-    setActivePath(files[0]?.path ?? '');
+    setActivePath(next.activePath);
     setMergedSubTab('merged');
-  }, [preview]);
+  }, [preview, missionId, generation]);
 
-  // If partial failure occurs, uncheck already succeeded files so retry targets failures
+  // If partial failure occurs, uncheck already succeeded files so retry targets remaining ones
   useEffect(() => {
     if (!publishResults || publishResults.length === 0) return;
-    const failedPaths = new Set(publishResults.filter((r) => !r.ok).map((r) => r.path));
-    if (failedPaths.size > 0) {
+    const unresolvedPaths = new Set(publishResults.filter((r) => !r.ok).map((r) => r.path));
+    if (unresolvedPaths.size > 0) {
       setSelectedPaths((prev) => {
         const next = new Set<string>();
         for (const p of prev) {
-          if (failedPaths.has(p)) next.add(p);
+          if (unresolvedPaths.has(p)) next.add(p);
         }
         return next;
       });
@@ -192,7 +262,7 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
   const fileStats = useMemo(() => {
     const map = new Map<string, { added: number; removed: number }>();
     for (const f of files) {
-      if (f.kind === 'binary') continue;
+      if (f.kind === 'binary' || f.kind === 'unknown') continue;
       const pair = fileDiffPair(f);
       const diff = computeLineDiff(pair.before, pair.after, 0);
       map.set(f.path, { added: diff.added, removed: diff.removed });
@@ -206,29 +276,45 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
   const unresolvedConflictCount = selectedList.filter(
     (f) => f.kind === 'conflict' && !resolvedConflicts.has(f.path),
   ).length;
-  const unconfirmedRiskCount = selectedList.filter(
-    (f) => requiresExplicitConfirm(f.kind) && !confirmedRiskPaths.has(f.path),
+  const unconfirmedMergedCount = selectedList.filter(
+    (f) => requiresMergedReview(f.kind) && !confirmedMergedPaths.has(f.path),
   ).length;
+  const unconfirmedRiskCount = selectedList.filter(
+    (f) => requiresExplicitConfirm(f) && !confirmedRiskPaths.has(f.path),
+  ).length;
+  const hasUnknownSelected = selectedList.some((f) => f.kind === 'unknown');
   const hasSelectedConflict = selectedList.some((f) => f.kind === 'conflict');
   const hasAnyConflict = files.some((f) => f.kind === 'conflict');
+  const hasRestrictedScopeFile = files.some((f) => !isDefaultSelectedFile(f));
 
   const ready = status.connection === 'ready';
   const canPublish =
     ready &&
     !busy &&
+    !previewStale &&
+    !workspaceDirty &&
+    Boolean(preview?.revision) &&
     selectedList.length > 0 &&
     unresolvedConflictCount === 0 &&
-    unconfirmedRiskCount === 0;
-  const scheduleAllowed = canScheduleSync(status);
+    unconfirmedMergedCount === 0 &&
+    unconfirmedRiskCount === 0 &&
+    !hasUnknownSelected;
 
-  const partialStats = useMemo(() => {
+  const scheduleAllowed = canScheduleSync(status);
+  const schedulableSelection = isSchedulableSelection(selectedList);
+  const canSchedule = canPublish && scheduleAllowed && schedulableSelection;
+
+  const resultSummary = useMemo(() => {
     if (!publishResults || publishResults.length === 0) return null;
     const okCount = publishResults.filter((r) => r.ok).length;
-    const failCount = publishResults.length - okCount;
-    return failCount > 0 ? { okCount, failCount } : null;
+    const unverifiedCount = publishResults.filter((r) => !r.ok && r.unverified).length;
+    const failCount = publishResults.filter((r) => !r.ok && !r.unverified).length;
+    if (unverifiedCount === 0 && failCount === 0) return null;
+    return { okCount, failCount, unverifiedCount };
   }, [publishResults]);
 
   const toggleSelect = (file: OverleafPreviewFile) => {
+    if (file.kind === 'unknown') return;
     setSelectedPaths((prev) => {
       const next = new Set(prev);
       if (next.has(file.path)) {
@@ -241,10 +327,20 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
     setActivePath(file.path);
   };
 
-  const selectAllFiles = () => {
+  /**
+   * Select only safe, version-protected files (or already explicitly resolved/reviewed text files).
+   * Never auto-selects binary, renamed, deleted, remote, or unknown items.
+   */
+  const selectSafeFiles = () => {
     const next = new Set<string>();
     for (const f of files) {
-      if (f.kind !== 'remote') next.add(f.path);
+      if (isDefaultSelectedFile(f)) {
+        next.add(f.path);
+      } else if (f.kind === 'conflict' && resolvedConflicts.has(f.path) && !isRenameNotice(f)) {
+        next.add(f.path);
+      } else if (f.kind === 'merged' && confirmedMergedPaths.has(f.path) && !isRenameNotice(f)) {
+        next.add(f.path);
+      }
     }
     setSelectedPaths(next);
   };
@@ -253,12 +349,40 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
     setSelectedPaths(new Set());
   };
 
-  const updateConflictText = (path: string, value: string, markResolved = true) => {
-    setResolutions((prev) => ({ ...prev, [path]: value }));
+  const updateConflictText = (file: OverleafPreviewFile, value: string, markResolved = true) => {
+    setResolutions((prev) => ({ ...prev, [file.path]: value }));
+    const baseline = baselineByPath.get(file.path) ?? computeConflictBaseline(file);
+    setConflictDraft(
+      { missionId, generation, path: file.path, baseline },
+      { text: value, resolved: markResolved },
+    );
     if (markResolved) {
       setResolvedConflicts((prev) => {
         const next = new Set(prev);
-        next.add(path);
+        next.add(file.path);
+        return next;
+      });
+      if (!isRenameNotice(file)) {
+        setSelectedPaths((prev) => {
+          const next = new Set(prev);
+          next.add(file.path);
+          return next;
+        });
+      }
+    }
+  };
+
+  const toggleMergedConfirm = (file: OverleafPreviewFile, checked: boolean) => {
+    setConfirmedMergedPaths((prev) => {
+      const next = new Set(prev);
+      if (checked) next.add(file.path);
+      else next.delete(file.path);
+      return next;
+    });
+    if (checked && !isRenameNotice(file)) {
+      setSelectedPaths((prev) => {
+        const next = new Set(prev);
+        next.add(file.path);
         return next;
       });
     }
@@ -281,7 +405,16 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
   };
 
   const submitPublish = (schedule: boolean) => {
-    if (!canPublish) return;
+    if (schedule ? !canSchedule : !canPublish) return;
+    if (schedule) {
+      // Scheduled sync never sends conflict resolutions and only allows local/new/merged selections.
+      onPublish({
+        files: selectedList.map((f) => f.path),
+        resolutions: {},
+        schedule: true,
+      });
+      return;
+    }
     const selectedResolutions: Record<string, string> = {};
     for (const f of selectedList) {
       if (f.kind === 'conflict') {
@@ -291,7 +424,7 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
     onPublish({
       files: selectedList.map((f) => f.path),
       resolutions: selectedResolutions,
-      schedule,
+      schedule: false,
     });
   };
 
@@ -300,6 +433,7 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
     : syncTrForLocale(locale, 'diff.title');
 
   const multiFile = files.length > 1;
+  const activeIsRenamed = activeFile !== null && isRenameNotice(activeFile);
 
   return (
     <div
@@ -351,6 +485,17 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
       </div>
 
       {/* Compact alerts */}
+      {workspaceDirty && (
+        <div
+          role="alert"
+          data-testid="paper-sync-dirty-alert"
+          className="flex flex-wrap items-center gap-1.5 border-b border-amber-500/25 bg-amber-500/10 px-4 py-2 text-[12px] text-amber-800 dark:text-amber-200 sm:px-5"
+        >
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+          <span>{syncTrForLocale(locale, 'diff.dirtyBlock')}</span>
+        </div>
+      )}
+
       {!ready && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-500/10 px-4 py-2 text-[12px] text-amber-800 dark:text-amber-200 sm:px-5">
           <div className="flex items-center gap-1.5">
@@ -427,27 +572,70 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
         </div>
       )}
 
-      {partialStats && (
+      {previewStale && !errorMessage && (
         <div
           role="alert"
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-rose-500/25 bg-rose-500/10 px-4 py-2 text-[12px] text-rose-800 dark:text-rose-200 sm:px-5"
+          data-testid="paper-sync-stale-alert"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-amber-500/25 bg-amber-500/10 px-4 py-2 text-[12px] text-amber-800 dark:text-amber-200 sm:px-5"
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span>{syncTrForLocale(locale, 'diff.staleFrozen')}</span>
+          </div>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={onRefresh}
+            className="shrink-0 cursor-pointer rounded-md border border-amber-600/30 bg-surface px-2 py-0.5 text-[11.5px] font-medium text-primary hover:bg-elevated disabled:opacity-50"
+          >
+            {syncTrForLocale(locale, 'diff.refresh')}
+          </button>
+        </div>
+      )}
+
+      {resultSummary && (
+        <div
+          role="alert"
+          className={`flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-[12px] sm:px-5 ${
+            resultSummary.unverifiedCount > 0
+              ? 'border-amber-500/25 bg-amber-500/10 text-amber-900 dark:text-amber-200'
+              : 'border-rose-500/25 bg-rose-500/10 text-rose-800 dark:text-rose-200'
+          }`}
         >
           <span>
-            {syncTrForLocale(
-              locale,
-              'result.partialError',
-              partialStats.okCount,
-              partialStats.failCount,
-            )}
+            {resultSummary.unverifiedCount > 0
+              ? syncTrForLocale(
+                  locale,
+                  'result.unverifiedError',
+                  resultSummary.okCount,
+                  resultSummary.unverifiedCount,
+                  resultSummary.failCount,
+                )
+              : syncTrForLocale(
+                  locale,
+                  'result.partialError',
+                  resultSummary.okCount,
+                  resultSummary.failCount,
+                )}
           </span>
           <button
             type="button"
             disabled={busy}
             onClick={onRefresh}
-            className="cursor-pointer rounded-md border border-rose-500/30 bg-surface px-2 py-0.5 text-[11.5px] font-medium text-primary hover:bg-elevated"
+            className="cursor-pointer rounded-md border border-hairline bg-surface px-2 py-0.5 text-[11.5px] font-medium text-primary hover:bg-elevated"
           >
             {syncTrForLocale(locale, 'diff.refresh')}
           </button>
+        </div>
+      )}
+
+      {hasRestrictedScopeFile && (
+        <div
+          data-testid="paper-sync-safe-scope-hint"
+          className="flex items-start gap-1.5 border-b border-hairline bg-rail/60 px-4 py-1.5 text-[11.5px] text-secondary sm:px-5"
+        >
+          <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0 text-muted" />
+          <span>{syncTrForLocale(locale, 'diff.safeScopeHint')}</span>
         </div>
       )}
 
@@ -467,7 +655,7 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
           <div
             className={
               multiFile
-                ? 'grid min-h-[280px] grid-cols-1 divide-y divide-hairline sm:grid-cols-[215px_minmax(0,1fr)] sm:divide-x sm:divide-y-0'
+                ? 'grid min-h-[280px] grid-cols-1 divide-y divide-hairline sm:grid-cols-[220px_minmax(0,1fr)] sm:divide-x sm:divide-y-0'
                 : 'p-4 sm:p-5'
             }
           >
@@ -475,14 +663,16 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
             {multiFile && (
               <div className="flex flex-col bg-rail/50">
                 <div className="flex items-center justify-between gap-2 border-b border-hairline px-3 py-2 text-[11px] text-muted">
-                  <span>{syncTrForLocale(locale, 'diff.selectedCount', selectedList.length, files.length)}</span>
+                  <span>
+                    {syncTrForLocale(locale, 'diff.selectedCount', selectedList.length, files.length)}
+                  </span>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
-                      onClick={selectAllFiles}
+                      onClick={selectSafeFiles}
                       className="cursor-pointer font-medium text-secondary hover:text-primary"
                     >
-                      {syncTrForLocale(locale, 'diff.selectAll')}
+                      {syncTrForLocale(locale, 'diff.selectSafe')}
                     </button>
                     <button
                       type="button"
@@ -499,10 +689,12 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
                     const isActive = activeFile?.path === file.path;
                     const stat = fileStats.get(file.path);
                     const res = resultByPath.get(file.path);
+                    const isUnknown = file.kind === 'unknown';
                     const needsAction =
                       isSelected &&
                       ((file.kind === 'conflict' && !resolvedConflicts.has(file.path)) ||
-                        (requiresExplicitConfirm(file.kind) && !confirmedRiskPaths.has(file.path)));
+                        (requiresMergedReview(file.kind) && !confirmedMergedPaths.has(file.path)) ||
+                        (requiresExplicitConfirm(file) && !confirmedRiskPaths.has(file.path)));
 
                     return (
                       <div
@@ -516,9 +708,10 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
                         <input
                           type="checkbox"
                           checked={isSelected}
+                          disabled={isUnknown}
                           onChange={() => toggleSelect(file)}
                           aria-label={file.path}
-                          className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-emerald-700 dark:accent-emerald-500"
+                          className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-emerald-700 disabled:cursor-not-allowed disabled:opacity-40 dark:accent-emerald-500"
                         />
                         <button
                           type="button"
@@ -548,6 +741,8 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
                             {res &&
                               (res.ok ? (
                                 <CheckCircle2 className="ml-auto h-3 w-3 shrink-0 text-emerald-500" />
+                              ) : res.unverified ? (
+                                <HelpCircle className="ml-auto h-3 w-3 shrink-0 text-amber-500" />
                               ) : (
                                 <XCircle className="ml-auto h-3 w-3 shrink-0 text-rose-500" />
                               ))}
@@ -570,9 +765,10 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
                       <input
                         type="checkbox"
                         checked={selectedPaths.has(activeFile.path)}
+                        disabled={activeFile.kind === 'unknown'}
                         onChange={() => toggleSelect(activeFile)}
                         aria-label={activeFile.path}
-                        className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-emerald-700 dark:accent-emerald-500"
+                        className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-emerald-700 disabled:cursor-not-allowed disabled:opacity-40 dark:accent-emerald-500"
                       />
                     )}
                     <span className="truncate font-mono-code text-[12.5px] font-semibold text-primary">
@@ -589,13 +785,21 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
                       className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium ${
                         resultByPath.get(activeFile.path)?.ok
                           ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                          : 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
+                          : resultByPath.get(activeFile.path)?.unverified
+                            ? 'bg-amber-500/14 text-amber-800 dark:text-amber-300'
+                            : 'bg-rose-500/12 text-rose-700 dark:text-rose-300'
                       }`}
                     >
                       {resultByPath.get(activeFile.path)?.ok ? (
                         <>
                           <Check className="h-3 w-3" />
                           {syncTrForLocale(locale, 'result.ok')}
+                        </>
+                      ) : resultByPath.get(activeFile.path)?.unverified ? (
+                        <>
+                          <HelpCircle className="h-3 w-3" />
+                          {resultByPath.get(activeFile.path)?.error ??
+                            syncTrForLocale(locale, 'result.unverified')}
                         </>
                       ) : (
                         <>
@@ -607,6 +811,35 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
                     </span>
                   )}
                 </div>
+
+                {/* Rename explicit confirmation banner when rename is detected on text/conflict/merged files */}
+                {activeIsRenamed &&
+                  activeFile.kind !== 'binary' &&
+                  activeFile.kind !== 'deleted' &&
+                  activeFile.kind !== 'unknown' && (
+                    <div className="mb-3 space-y-2 rounded-xl border border-amber-500/25 bg-amber-500/10 p-3">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                        <div className="min-w-0 text-[12px]">
+                          <div className="font-medium text-primary">
+                            {syncTrForLocale(locale, 'rename.title')}
+                          </div>
+                          {activeFile.reason && (
+                            <p className="mt-0.5 text-[11.5px] text-secondary">{activeFile.reason}</p>
+                          )}
+                        </div>
+                      </div>
+                      <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-amber-500/25 bg-surface px-3 py-1.5 text-[12px] text-primary">
+                        <input
+                          type="checkbox"
+                          checked={confirmedRiskPaths.has(activeFile.path)}
+                          onChange={(e) => toggleRiskConfirm(activeFile.path, e.target.checked)}
+                          className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-amber-600"
+                        />
+                        <span>{syncTrForLocale(locale, 'rename.confirm')}</span>
+                      </label>
+                    </div>
+                  )}
 
                 {/* Kind-specific body */}
                 {activeFile.kind === 'conflict' && (
@@ -646,14 +879,14 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
                     <div className="flex flex-wrap items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={() => updateConflictText(activeFile.path, activeFile.local ?? '')}
+                        onClick={() => updateConflictText(activeFile, activeFile.local ?? '')}
                         className="cursor-pointer rounded-lg border border-hairline bg-canvas px-2.5 py-1 text-[11.5px] font-medium text-primary hover:bg-elevated"
                       >
                         {syncTrForLocale(locale, 'conflict.useLocal')}
                       </button>
                       <button
                         type="button"
-                        onClick={() => updateConflictText(activeFile.path, activeFile.remote ?? '')}
+                        onClick={() => updateConflictText(activeFile, activeFile.remote ?? '')}
                         className="cursor-pointer rounded-lg border border-hairline bg-canvas px-2.5 py-1 text-[11.5px] font-medium text-primary hover:bg-elevated"
                       >
                         {syncTrForLocale(locale, 'conflict.useRemote')}
@@ -661,7 +894,7 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
                       {activeFile.merged !== undefined && (
                         <button
                           type="button"
-                          onClick={() => updateConflictText(activeFile.path, activeFile.merged ?? '')}
+                          onClick={() => updateConflictText(activeFile, activeFile.merged ?? '')}
                           className="cursor-pointer rounded-lg border border-hairline bg-canvas px-2.5 py-1 text-[11.5px] font-medium text-primary hover:bg-elevated"
                         >
                           {syncTrForLocale(locale, 'conflict.useMerged')}
@@ -672,7 +905,7 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
                           type="button"
                           onClick={() =>
                             updateConflictText(
-                              activeFile.path,
+                              activeFile,
                               resolutions[activeFile.path] ??
                                 activeFile.merged ??
                                 activeFile.local ??
@@ -694,7 +927,7 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
                       </span>
                       <textarea
                         value={resolutions[activeFile.path] ?? ''}
-                        onChange={(e) => updateConflictText(activeFile.path, e.target.value, true)}
+                        onChange={(e) => updateConflictText(activeFile, e.target.value, true)}
                         rows={7}
                         spellCheck={false}
                         className="w-full resize-y rounded-lg border border-hairline bg-canvas p-2.5 font-mono-code text-[12px] leading-[1.6] text-primary outline-none focus:border-emerald-600 dark:focus:border-emerald-400"
@@ -763,8 +996,33 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
                   </div>
                 )}
 
+                {activeFile.kind === 'unknown' && (
+                  <div className="space-y-2 rounded-xl border border-rose-500/25 bg-rose-500/8 p-4">
+                    <div className="flex items-start gap-2.5">
+                      <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                      <div className="min-w-0 text-[12.5px]">
+                        <div className="font-medium text-primary">
+                          {syncTrForLocale(locale, 'unknown.title')}
+                        </div>
+                        <p className="mt-1 text-[12px] text-secondary">
+                          {activeFile.reason ?? syncTrForLocale(locale, 'unknown.note')}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 {activeFile.kind === 'merged' && (
                   <div className="space-y-2.5">
+                    <label className="flex cursor-pointer items-center gap-2 rounded-lg border border-sky-500/25 bg-sky-500/8 px-3 py-2 text-[12px] text-primary">
+                      <input
+                        type="checkbox"
+                        checked={confirmedMergedPaths.has(activeFile.path)}
+                        onChange={(e) => toggleMergedConfirm(activeFile, e.target.checked)}
+                        className="h-3.5 w-3.5 shrink-0 cursor-pointer accent-emerald-700 dark:accent-emerald-500"
+                      />
+                      <span>{syncTrForLocale(locale, 'merged.confirm')}</span>
+                    </label>
                     {activeFile.base !== undefined && (
                       <div className="inline-flex rounded-lg border border-hairline bg-rail p-0.5 text-[11.5px]">
                         {(
@@ -849,16 +1107,30 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
       {/* Footer */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-t border-hairline px-4 py-3 sm:px-5">
         <div className="min-w-0 text-[11.5px] text-muted">
-          {unresolvedConflictCount > 0 ? (
+          {workspaceDirty ? (
+            <span className="text-amber-700 dark:text-amber-300">
+              {syncTrForLocale(locale, 'diff.dirtyBlock')}
+            </span>
+          ) : previewStale ? (
+            <span className="text-amber-700 dark:text-amber-300">
+              {syncTrForLocale(locale, 'diff.staleFrozen')}
+            </span>
+          ) : unresolvedConflictCount > 0 ? (
             <span className="text-amber-700 dark:text-amber-300">
               {syncTrForLocale(locale, 'conflict.gateHint', unresolvedConflictCount)}
+            </span>
+          ) : unconfirmedMergedCount > 0 ? (
+            <span className="text-amber-700 dark:text-amber-300">
+              {syncTrForLocale(locale, 'merged.gateHint', unconfirmedMergedCount)}
             </span>
           ) : unconfirmedRiskCount > 0 ? (
             <span className="text-amber-700 dark:text-amber-300">
               {syncTrForLocale(locale, 'risk.gateHint', unconfirmedRiskCount)}
             </span>
           ) : files.length > 0 ? (
-            <span>{syncTrForLocale(locale, 'diff.selectedCount', selectedList.length, files.length)}</span>
+            <span>
+              {syncTrForLocale(locale, 'diff.selectedCount', selectedList.length, files.length)}
+            </span>
           ) : null}
         </div>
 
@@ -877,7 +1149,12 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
           {files.length > 0 && scheduleAllowed && (
             <button
               type="button"
-              disabled={!canPublish}
+              disabled={!canSchedule}
+              title={
+                selectedList.length > 0 && !schedulableSelection
+                  ? syncTrForLocale(locale, 'diff.scheduleScopeHint')
+                  : undefined
+              }
               onClick={() => submitPublish(true)}
               className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-hairline bg-canvas px-3 py-1.5 text-[12.5px] font-medium text-primary transition-colors hover:bg-elevated disabled:cursor-default disabled:opacity-45"
             >
@@ -924,6 +1201,9 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
 export const SyncDiffModal: React.FC<SyncDiffModalProps> = ({ portal = true, ...props }) => {
   const overlay = (
     <div
+      onKeyDown={(e) => {
+        e.stopPropagation();
+      }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget && !props.publishing && !props.scheduling) {
           props.onClose();
