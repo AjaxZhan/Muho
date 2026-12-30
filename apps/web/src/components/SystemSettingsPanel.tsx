@@ -35,6 +35,8 @@ import {
 } from '../api/daemonClient';
 import type { HarnessClient } from '../types/muho';
 import { NodeAppIcon } from './NodeAppIcon';
+import { ToggleSwitch } from './ToggleSwitch';
+import { SegmentedControl, SettingsPageHeader } from './SettingsControls';
 import {
   invokeLocalClipboardWrite,
   isRemoteServerContext,
@@ -693,28 +695,26 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
   return (
     <div className="space-y-5">
       {/* Page Title */}
-      <div className="flex items-start justify-between gap-4">
-        <div>
-          <h1 className="text-[20px] font-semibold text-primary">{tr('系统与更新')}</h1>
-          <p className="mt-1 text-[13px] text-secondary">
-            {tr('统一管理软件与终端引擎更新、多设备远程配对以及后台服务状态。')}
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => void handleRefreshAll()}
-          disabled={!daemonConnected || loadingSystemInfo || checkingAny}
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer"
-        >
-          <RefreshCw
-            className={`h-3.5 w-3.5 ${loadingSystemInfo || checkingAny ? 'animate-spin' : ''}`}
-          />
-          <span>{tr('刷新')}</span>
-        </button>
-      </div>
+      <SettingsPageHeader
+        title={tr('系统与更新')}
+        description={tr('统一管理软件与终端引擎更新、多设备远程配对以及后台服务状态。')}
+        actions={
+          <button
+            type="button"
+            onClick={() => void handleRefreshAll()}
+            disabled={!daemonConnected || loadingSystemInfo || checkingAny}
+            className="inline-flex h-8.5 items-center gap-1.5 rounded-lg border border-hairline bg-surface px-3 text-[12.5px] text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer"
+          >
+            <RefreshCw
+              className={`h-3.5 w-3.5 ${loadingSystemInfo || checkingAny ? 'animate-spin' : ''}`}
+            />
+            <span>{tr('刷新')}</span>
+          </button>
+        }
+      />
 
       {/* Unified Overview Hero Card */}
-      <div className="rounded-2xl border border-hairline bg-rail/60 p-5">
+      <div className="rounded-2xl border border-hairline bg-surface p-5 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3.5 min-w-0">
             <div className="relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border border-hairline bg-surface">
@@ -1531,30 +1531,16 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                         {tr('定期检测 GitHub Releases 并仅作提醒，绝不在未经确认时自动重启。')}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={Boolean(muhoUpdate.config.autoCheck)}
-                      onClick={async () => {
+                    <ToggleSwitch
+                      checked={Boolean(muhoUpdate.config.autoCheck)}
+                      label={tr('后台自动检查更新')}
+                      onChange={async (nextEnabled) => {
                         const next = await daemonApi
-                          .updateMuhoUpdateConfig({ autoCheck: !muhoUpdate.config?.autoCheck })
+                          .updateMuhoUpdateConfig({ autoCheck: nextEnabled })
                           .catch(() => null);
                         if (next) setMuhoUpdate(next);
                       }}
-                      className={`relative inline-flex h-5.5 w-10 shrink-0 items-center rounded-full border transition-colors cursor-pointer ${
-                        muhoUpdate.config.autoCheck
-                          ? 'border-transparent bg-[var(--accent)]'
-                          : 'border-hairline bg-elevated'
-                      }`}
-                    >
-                      <span
-                        className={`inline-block h-4 w-4 rounded-full transition-transform ${
-                          muhoUpdate.config.autoCheck
-                            ? 'translate-x-5 bg-[var(--accent-fg)]'
-                            : 'translate-x-0.5 bg-white dark:bg-zinc-300 shadow-xs'
-                        }`}
-                      />
-                    </button>
+                    />
                   </div>
 
                   {/* Release channel segmented pill */}
@@ -1565,36 +1551,22 @@ export const SystemSettingsPanel: React.FC<SystemSettingsPanelProps> = ({
                         {tr('稳定版适合日常使用；预览版可提前体验新功能。')}
                       </div>
                     </div>
-                    <div className="inline-flex items-center rounded-lg bg-rail p-0.5 text-[12px]">
-                      {(
-                        [
-                          { id: 'stable', label: tr('稳定版') },
-                          { id: 'prerelease', label: tr('预览版') },
-                        ] as const
-                      ).map((ch) => {
-                        const active = muhoUpdate.config.channel === ch.id;
-                        return (
-                          <button
-                            key={ch.id}
-                            type="button"
-                            onClick={async () => {
-                              if (active) return;
-                              const next = await daemonApi
-                                .updateMuhoUpdateConfig({ channel: ch.id })
-                                .catch(() => null);
-                              if (next) setMuhoUpdate(next);
-                            }}
-                            className={`rounded-md px-2.5 py-1 transition-colors cursor-pointer ${
-                              active
-                                ? 'bg-surface text-primary font-medium shadow-xs'
-                                : 'text-secondary hover:text-primary'
-                            }`}
-                          >
-                            {ch.label}
-                          </button>
-                        );
-                      })}
-                    </div>
+                    <SegmentedControl<'stable' | 'prerelease'>
+                      ariaLabel={tr('更新通道')}
+                      size="sm"
+                      value={muhoUpdate.config.channel}
+                      onChange={async (channel) => {
+                        if (channel === muhoUpdate.config.channel) return;
+                        const next = await daemonApi
+                          .updateMuhoUpdateConfig({ channel })
+                          .catch(() => null);
+                        if (next) setMuhoUpdate(next);
+                      }}
+                      options={[
+                        { value: 'stable', label: tr('稳定版') },
+                        { value: 'prerelease', label: tr('预览版') },
+                      ]}
+                    />
                   </div>
                 </div>
               )}

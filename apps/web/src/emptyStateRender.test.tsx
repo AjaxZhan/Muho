@@ -1,8 +1,11 @@
 import { RequirementReview, requirementLabel } from './components/RequirementReview';
 import { OpenVikingPanel } from './components/superagent/OpenVikingPanel';
 import { MemoryMachinePanel } from './components/superagent/MemoryMachinePanel';
-import { studioLocation } from './components/superagent/MemoryLocations';
-import { SettingsView } from './components/SettingsView';
+import { MemoryLocations, studioLocation } from './components/superagent/MemoryLocations';
+import { SettingsView, type SettingsSectionId } from './components/SettingsView';
+import { LanguagePicker } from './components/LanguagePicker';
+import { ModelEffortFields } from './components/ModelEffortPicker';
+import { MultiSelectTagList, OptionCardGroup, SegmentedControl } from './components/SettingsControls';
 import { describe, expect, test } from 'bun:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -109,6 +112,170 @@ test('OpenViking setup offers the missing components and a usable next step', ()
   const ready = render(true, true, 'enabled');
   expect(ready).toContain('以后做调研时');
   expect(ready).not.toContain('type="password"');
+  expect(ready).not.toContain('<select');
+});
+
+test('SettingsView uses direct selection controls across all sections in zh-CN and en while preserving external picker behavior', () => {
+  const noop = () => {};
+  const sections: SettingsSectionId[] = [
+    'operator',
+    'memory',
+    'models',
+    'scheduler',
+    'glossary',
+    'skills',
+    'archives',
+    'appearance',
+    'notifications',
+    'system',
+  ];
+  const manyMissions = Array.from({ length: 8 }, (_, idx) =>
+    makeEmptyMission(`mission-${idx + 1}`),
+  );
+
+  try {
+    for (const locale of ['zh-CN', 'en'] as const) {
+      setLanguage(locale);
+      for (const sec of sections) {
+        const emptyHtml = renderToStaticMarkup(
+          <SettingsView
+            missions={[]}
+            initialSection={sec}
+            onClose={noop}
+            onChangeTheme={noop}
+            theme="frost-light"
+            daemonConnected={false}
+            glossaryDefaults={{
+              enabled: true,
+              client: 'codex',
+              trigger_modifier: 'meta',
+              context_lines: 8,
+              default_scope: 'mission',
+            }}
+          />,
+        );
+        expect(emptyHtml).not.toContain('<select');
+        expect(emptyHtml).not.toContain('undefined');
+      }
+
+      const appearanceHtml = renderToStaticMarkup(
+        <SettingsView
+          missions={manyMissions}
+          initialSection="appearance"
+          onClose={noop}
+          onChangeTheme={noop}
+          theme="frost"
+          daemonConnected
+        />,
+      );
+      expect(appearanceHtml).toContain('role="radiogroup"');
+      expect(appearanceHtml).not.toContain('<select');
+    }
+
+    setLanguage('zh-CN');
+    // Multi-machine MemoryMachinePanel & multi-mission MemoryLocations render searchable chip pickers without <select>
+    const multiMachineHtml = renderToStaticMarkup(
+      <MemoryMachinePanel
+        machine="local"
+        machines={['local', 'gpu-1', 'gpu-2', 'gpu-3', 'gpu-4', 'gpu-5', 'gpu-6']}
+        onChange={noop}
+        onStatus={noop}
+        state={{
+          machine: 'local',
+          version: '0.4.0',
+          hasNode: true,
+          online: false,
+          hasServer: false,
+          hasUv: false,
+          endpoint: null,
+          hasCli: true,
+          plugins: { codex: 'enabled', claude: 'missing' },
+        }}
+      />,
+    );
+    expect(multiMachineHtml).not.toContain('<select');
+    expect(multiMachineHtml).toContain('搜索执行机…');
+    expect(multiMachineHtml).toContain('下一步');
+
+    const locationsHtml = renderToStaticMarkup(
+      <MemoryLocations
+        missions={manyMissions}
+        mission="mission-1"
+        onChange={noop}
+        machine="local"
+        status={{
+          enabled: true,
+          endpoint: 'http://127.0.0.1:1933',
+          missions: null,
+          plugin: { scope: 'mission', filter: true, userOnly: true },
+          revision: 'rev-1',
+          hasKey: false,
+          invalid: false,
+          pending: 0,
+          lastSync: null,
+          syncError: null,
+          recallError: false,
+        }}
+      />,
+    );
+    expect(locationsHtml).not.toContain('<select');
+    expect(locationsHtml).toContain('搜索 Mission…');
+
+    // External callers: compact LanguagePicker keeps native <select>, inline Settings uses radiogroup
+    const compactLang = renderToStaticMarkup(<LanguagePicker compact />);
+    expect(compactLang).toContain('<select');
+    expect(compactLang).toContain('aria-label="界面语言"');
+    const inlineLang = renderToStaticMarkup(<LanguagePicker />);
+    expect(inlineLang).not.toContain('<select');
+    expect(inlineLang).toContain('role="radiogroup"');
+
+    // ModelEffortFields inline vs default dropdown
+    const inlineModel = renderToStaticMarkup(
+      <ModelEffortFields
+        client="codex"
+        model=""
+        effort="high"
+        liveMode={false}
+        layout="inline"
+        onChangeModel={noop}
+        onChangeEffort={noop}
+      />,
+    );
+    expect(inlineModel).not.toContain('<select');
+    expect(inlineModel).toContain('role="radiogroup"');
+
+    // Direct selection primitives render cleanly with empty and populated inputs
+    const emptyTags = renderToStaticMarkup(
+      <MultiSelectTagList ariaLabel="Missions" values={[]} options={[]} onChange={noop} />,
+    );
+    expect(emptyTags).toContain('暂无选项');
+    const cardsHtml = renderToStaticMarkup(
+      <OptionCardGroup
+        ariaLabel="Scope"
+        value="mission"
+        onChange={noop}
+        options={[
+          { value: 'mission', label: 'Mission' },
+          { value: 'shared', label: 'Shared' },
+        ]}
+      />,
+    );
+    expect(cardsHtml).toContain('aria-checked="true"');
+    const segHtml = renderToStaticMarkup(
+      <SegmentedControl
+        ariaLabel="Mode"
+        value="a"
+        onChange={noop}
+        options={[
+          { value: 'a', label: 'A' },
+          { value: 'b', label: 'B' },
+        ]}
+      />,
+    );
+    expect(segHtml).toContain('role="radiogroup"');
+  } finally {
+    setLanguage('system');
+  }
 });
 
 function makeEmptyMission(id = 'empty-mission', nodes: MuhoNode[] = []): Mission {

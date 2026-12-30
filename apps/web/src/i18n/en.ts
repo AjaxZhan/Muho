@@ -3091,6 +3091,32 @@ export const english = {
   '由 Muho Bot 协助': 'Ask Muho Bot',
   '模板': 'template',
   '编辑 Mission': 'Edit Mission',
+
+  // Settings unified direct-selection controls & Memory Box redesign
+  '筛选选项…': 'Filter options…',
+  '无匹配选项': 'No matching options',
+  '暂无选项': 'No options available',
+  '已选 {0} / {1}': 'Selected {0} / {1}',
+  '全选': 'Select all',
+  '仅影响工作台内置文案，保留终端与消息原文': 'Affects built-in UI labels only; terminal output and messages stay unchanged',
+  '搜索模型…': 'Search models…',
+  '使用自定义': 'Use custom',
+  '待安装组件': 'Install required',
+  '待连接服务': 'Connection required',
+  '搜索执行机…': 'Search machines…',
+  '搜索 Mission…': 'Search Missions…',
+  '跨会话记住你的工作偏好与 Mission 上下文，支持多执行机安装与目录直达。': 'Remember your preferences and Mission context across sessions, with multi-machine setup and direct folder access.',
+  'Bot 已启用': 'Bot enabled',
+  'Bot 未启用': 'Bot disabled',
+  '未保存更改': 'Unsaved changes',
+  '自动跟随当前终端和插件配置': 'Follow each machine’s existing plugin settings',
+  '记录个人偏好并按当前 Mission 隔离记忆': 'Save personal preferences and isolate memory per Mission',
+  '记录个人偏好并在所有 Mission 间共享经验': 'Save personal preferences and share memory across Missions',
+  '暂停受管 Agent 会话的自动采集与召回': 'Pause automatic capture and recall in managed sessions',
+  '快速套用档位': 'Quick apply preset',
+  '筛选 Harness': 'Filter by Harness',
+  '自定义界面语言与工作台主题，切换后立即生效。': 'Customize interface language and workspace theme; changes apply immediately.',
+  '工作台主题': 'Workspace theme',
 };
 
 // English count messages with a singular form. The first argument is the count.

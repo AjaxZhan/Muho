@@ -1035,49 +1035,6 @@
   }
 }
 @media (max-width: 700px) {
-  [data-theme|="frost"] .muho-settings {
-    flex-direction: column;
-  }
-  [data-theme|="frost"] .muho-settings > aside {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
-    align-items: center;
-    width: 100%;
-    height: auto;
-    padding: 6px 10px;
-    border-bottom: 1px solid var(--border-hairline);
-  }
-  [data-theme|="frost"] .muho-settings > aside > div {
-    border: none;
-    padding: 0;
-  }
-  [data-theme|="frost"] .muho-settings > aside > div button span {
-    display: none;
-  }
-  [data-theme|="frost"] .muho-settings > aside nav {
-    grid-area: 2 / 1 / 3 / -1;
-    display: flex;
-    padding: 4px 0;
-    overflow-x: auto;
-    gap: 8px;
-  }
-  [data-theme|="frost"] .muho-settings > aside nav > div {
-    display: flex;
-    flex-shrink: 0;
-    margin: 0;
-    align-items: center;
-  }
-  [data-theme|="frost"] .muho-settings > aside nav > div > div {
-    white-space: nowrap;
-    padding-bottom: 0;
-  }
-  [data-theme|="frost"] .muho-settings > aside nav button {
-    margin: 0;
-    white-space: nowrap;
-  }
-  [data-theme|="frost"] .muho-settings > main > :is(div, header) {
-    padding-inline: 14px;
-  }
   [data-theme|="frost"] .mission-overview [data-tauri-drag-region] {
     padding-inline: 12px;
     height: 52px;
