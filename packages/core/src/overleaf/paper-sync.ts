@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { OverleafAdapterError } from './errors.ts';
-import { PaperRemote } from './paper-remote.ts';
+import { PaperPreflightError, PaperRemote } from './paper-remote.ts';
 import {
   digest,
   MAX_TEXT,
@@ -56,6 +56,12 @@ async function locked<T>(ctx: LocalContext, run: (store: PaperStore) => Promise<
   if (!isValidOverleafProjectId(ctx.projectId)) throw new Error('Invalid paper project');
   const { instanceUrl } = normalizeOverleafInstanceUrl(ctx.instanceUrl);
   const projectId = ctx.projectId.trim().toLowerCase();
+  const { generation, signal } = ctx;
+  const assertActive = () => {
+    signal?.throwIfAborted();
+    if (ctx.generation !== generation || ctx.signal !== signal)
+      throw new Error('Paper binding changed');
+  };
   const key = `${instanceUrl}/${projectId}`;
   const previous = projects.get(key);
   let release!: () => void;
@@ -65,8 +71,8 @@ async function locked<T>(ctx: LocalContext, run: (store: PaperStore) => Promise<
   projects.set(key, next);
   await previous;
   try {
-    ctx.signal?.throwIfAborted();
-    return await run(new PaperStore({ ...ctx, instanceUrl, projectId }));
+    assertActive();
+    return await run(new PaperStore({ ...ctx, instanceUrl, projectId }, assertActive));
   } finally {
     release();
     if (projects.get(key) === next) projects.delete(key);
@@ -142,14 +148,14 @@ function classify(
 }
 
 // Settle a journaled request only with an independent read of its exact target.
-// A later local edit remains a new draft against the verified remote baseline.
+// A draft edited during a merge still descends from the approved local snapshot.
 function reconcile(
   store: PaperStore,
   change: PaperChange,
   remote: PaperVersion | undefined,
   local: Map<string, string>,
 ) {
-  const sameId = !change.id || change.id === remote?.id;
+  const sameId = change.id === remote?.id;
   const { path, after } = change;
   if (!remote || remote.hash !== after || !sameId || remote.version === undefined) {
     const unchanged =
@@ -157,14 +163,18 @@ function reconcile(
     change.status = unchanged && local.get(path) === change.local ? 'retry' : 'review';
     return false;
   }
-  store.base.set(path, remote);
-  if (local.get(path) === change.local && store.matches(path, change.local)) {
-    if (change.local !== after) {
+  let ancestor = remote;
+  if (change.local && change.local !== after) {
+    if (local.get(path) === change.local && store.matches(path, change.local)) {
       store.write(path, change.local, after);
       local.set(path, after);
+    } else {
+      // The merged text never reached disk. Keep its remote delta visible to classify()
+      // so a subsequent publish merges it again or requires conflict resolution.
+      ancestor = { hash: change.local, id: remote.id };
     }
-    store.observed.set(path, after);
   }
+  store.base.set(path, ancestor);
   change.status = 'verified';
   change.verifiedVersion = remote.version;
   return true;
@@ -193,7 +203,7 @@ export class PaperSyncService {
       },
       store,
     );
-    ctx.signal?.throwIfAborted();
+    store.assertActive();
     const { remote } = session;
     const local = store.scan();
     for (const entry of store.history) {
@@ -273,6 +283,9 @@ export class PaperSyncService {
       }
       store.checkpoint(local, 'local');
       store.attempt = randomUUID();
+      const conflicts = session.creationConflicts(
+        input.files.filter((path) => byPath.get(path)?.kind === 'new'),
+      );
       const results: PaperPublishResult['results'] = [];
       for (const path of selected) {
         const file = byPath.get(path) as PaperSyncFile;
@@ -307,7 +320,9 @@ export class PaperSyncService {
           status: 'failed',
         };
         store.record(pull ? 'pull' : 'publish', [change]);
-        if (!after) {
+        if (conflicts.has(path)) {
+          results.push(failure(path, 'Ambiguous project path'));
+        } else if (!after) {
           results.push(failure(path, file.reason ?? 'Manual review required'));
         } else if (!store.matches(path, here)) {
           results.push(failure(path, 'Local draft changed'));
@@ -360,17 +375,21 @@ export class PaperSyncService {
     const { path } = change;
     const content = store.text(change.after);
     if (content === undefined) return failure(path, 'Unsupported text');
-    change.status = 'pending';
     store.save();
     try {
-      change.id = await session.push(path, content, session.remote.get(path));
+      await session.push(change, content);
       const readBack = await session.readBack(path);
-      ctx.signal?.throwIfAborted();
+      store.assertActive();
       return reconcile(store, change, readBack, local)
         ? { path, ok: true }
         : failure(path, 'Remote differs from target. Review changes.');
     } catch (error) {
       const code = error instanceof OverleafAdapterError ? error.code : 'unknown';
+      if (change.status !== 'pending') {
+        if (error instanceof PaperPreflightError) return failure(path, error.message);
+        if (code === 'ot_conflict') change.status = 'review';
+        return failure(path, ctx.signal?.aborted ? 'Cancelled' : `Publish failed (${code})`);
+      }
       return failure(path, `Pending verification (${code})`);
     }
   }

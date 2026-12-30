@@ -148,13 +148,16 @@ export class PaperStore {
   account?: string;
   attempt?: string;
 
-  constructor(ctx: {
-    directory: string;
-    cacheDir: string;
-    generation: string;
-    instanceUrl: string;
-    projectId: string;
-  }) {
+  constructor(
+    ctx: {
+      directory: string;
+      cacheDir: string;
+      generation: string;
+      instanceUrl: string;
+      projectId: string;
+    },
+    readonly assertActive: () => void = () => {},
+  ) {
     this.root = directory(ctx.directory);
     const cache = directory(ctx.cacheDir);
     if (
@@ -204,6 +207,28 @@ export class PaperStore {
       throw new Error('Unsafe paper cache');
   }
 
+  private checkIndex() {
+    const index = join(this.cache, 'index.json');
+    const current = lstatSync(index, { throwIfNoEntry: false })
+      ? digest(readRegular(index))
+      : undefined;
+    if (current !== this.savedDigest)
+      throw new Error('Paper history changed during synchronization');
+  }
+
+  beforeMutation(change: PaperChange) {
+    this.assertActive();
+    if (!this.matches(change.path, change.local)) throw new Error('Local draft changed');
+    if (change.status === 'pending') {
+      // A retry or a second request after creation must still belong to this journal.
+      this.checkCache();
+      this.checkIndex();
+      return;
+    }
+    change.status = 'pending';
+    this.save();
+  }
+
   save() {
     this.checkCache();
     const data = Buffer.from(
@@ -220,13 +245,7 @@ export class PaperStore {
     const next = digest(data);
     if (next === this.savedDigest) return;
     const index = join(this.cache, 'index.json');
-    atomic(index, data, () => {
-      const current = lstatSync(index, { throwIfNoEntry: false })
-        ? digest(readRegular(index))
-        : undefined;
-      if (current !== this.savedDigest)
-        throw new Error('Paper history changed during synchronization');
-    });
+    atomic(index, data, () => this.checkIndex());
     this.savedDigest = next;
   }
 
@@ -296,6 +315,7 @@ export class PaperStore {
   }
 
   write(path: string, expected: string | undefined, target: string) {
+    this.assertActive();
     const destination = filePath(this.root, path, true);
     atomic(destination, this.get(target), () => {
       if (!this.matches(path, expected)) throw new Error('Local draft changed');

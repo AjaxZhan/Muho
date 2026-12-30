@@ -6,6 +6,7 @@ import {
   MAX_FILES,
   MAX_TEXT,
   MAX_TREE,
+  type PaperChange,
   type PaperStore,
   type PaperVersion,
   paperPath,
@@ -19,22 +20,52 @@ interface Entity {
   type: 'doc' | 'file';
 }
 
+export class PaperPreflightError extends Error {}
+
+function pathKey(path: string) {
+  return path.normalize('NFC').toLowerCase();
+}
+
+// Only an exact directory name may be shared. Reserve all selected paths before
+// creating anything, including case variants possible on case-sensitive disks.
+function creationConflicts(paths: string[], occupied: Map<string, string | null>) {
+  const reserved = new Map(occupied);
+  const collisions = new Set<string>();
+  for (const path of paths) {
+    let prefix = '';
+    for (const part of path.split('/')) {
+      prefix = prefix ? `${prefix}/${part}` : part;
+      const key = pathKey(prefix);
+      const folder = prefix === path ? null : prefix;
+      if (reserved.has(key) && (!folder || reserved.get(key) !== folder)) collisions.add(key);
+      reserved.set(key, folder);
+    }
+  }
+  return new Set(
+    paths.filter((path) => {
+      const parts = path.split('/');
+      return parts.some((_, i) => collisions.has(pathKey(parts.slice(0, i + 1).join('/'))));
+    }),
+  );
+}
+
 function projectTree(info: ProjectInfo, projectId: string) {
   if (info._id !== projectId || info.rootFolder?.length !== 1)
     throw new Error('Invalid project tree');
   const entries = new Map<string, Entity>();
   const folders: Record<string, string> = Object.create(null);
+  const occupied = new Map<string, string | null>();
   const ids = new Set<string>();
   const visit = (folder: FolderEntry, prefix: string, depth: number) => {
     if (depth > 32 || !folder._id || ids.has(folder._id)) throw new Error('Invalid project folder');
     ids.add(folder._id);
     folders[prefix] = folder._id;
-    const names = new Set<string>();
-    const child = (name: string) => {
-      const normalized = name.normalize('NFC').toLowerCase();
-      if (names.has(normalized) || /[/\\]/.test(name)) throw new Error('Ambiguous project path');
-      names.add(normalized);
-      return prefix ? `${prefix}/${name}` : name;
+    const child = (name: string, folder = false) => {
+      const path = prefix ? `${prefix}/${name}` : name;
+      const key = pathKey(path);
+      if (occupied.has(key) || /[/\\]/.test(name)) throw new Error('Ambiguous project path');
+      occupied.set(key, folder ? path : null);
+      return path;
     };
     for (const type of ['doc', 'file'] as const) {
       for (const item of (type === 'doc' ? folder.docs : folder.fileRefs) ?? []) {
@@ -47,13 +78,13 @@ function projectTree(info: ProjectInfo, projectId: string) {
       }
     }
     for (const sub of folder.folders ?? []) {
-      const path = child(sub.name);
+      const path = child(sub.name, true);
       if (safePart(sub.name)) visit(sub, path, depth + 1);
     }
   };
   visit(info.rootFolder[0], '', 0);
   if (ids.size > MAX_FILES) throw new Error('Too many project entries');
-  return { entries, folders };
+  return { entries, folders, occupied };
 }
 
 // Keep one validated SDK session and project tree per scan. No implicit HTTP upload fallback.
@@ -61,7 +92,7 @@ export class PaperRemote extends OverleafAdapter {
   async connect(ctx: PaperSyncContext, store: PaperStore) {
     const { projectId, instanceUrl, signal, credential } = ctx;
     const call = async <T>(request: () => Promise<T>) => {
-      signal?.throwIfAborted();
+      store.assertActive();
       this.assertNotInCooldown(instanceUrl);
       try {
         return await request();
@@ -123,7 +154,7 @@ export class PaperRemote extends OverleafAdapter {
       checkDocument(doc, path, entity.id);
       return { hash: remember(Buffer.from(doc.content)), id: doc.docId, version: doc.version };
     };
-    const { info, entries } = await project();
+    const { info, entries, occupied } = await project();
     const remote = new Map<string, PaperVersion>();
     for (const [path, entity] of entries) {
       remote.set(path, await read(path, entity, info));
@@ -131,13 +162,16 @@ export class PaperRemote extends OverleafAdapter {
     store.account = fingerprint;
     return {
       remote,
+      creationConflicts: (paths: string[]) => creationConflicts(paths, occupied),
       async readBack(path: string) {
         size = 0;
         const tree = await project();
         const entity = tree.entries.get(path);
         return entity && read(path, entity, tree.info);
       },
-      async push(path: string, content: string, expected: PaperVersion | undefined) {
+      async push(change: PaperChange, content: string) {
+        const { path } = change;
+        const expected = remote.get(path);
         if (!Array.from(remote.values()).some((item) => item.version !== undefined)) {
           throw new OverleafAdapterError(
             'permission_denied',
@@ -146,10 +180,28 @@ export class PaperRemote extends OverleafAdapter {
         }
         let id = expected?.id;
         let version = expected?.version;
+        client.setBeforeMutation(() => store.beforeMutation(change));
         if (!expected) {
           // createDoc is create-only. Never let editDoc update a newly appeared namesake.
           const tree = await project();
-          if (tree.entries.has(path)) throw new Error('Remote path already exists');
+          if (creationConflicts([path], tree.occupied).size)
+            throw new PaperPreflightError('Ambiguous project path');
+          const plan = await call(() =>
+            client.planDocEdit(
+              projectId,
+              path,
+              { content },
+              {
+                projectInfo: tree.info,
+                createIfMissing: true,
+                maxBatchBytes: MAX_TEXT,
+              },
+            ),
+          );
+          if (!plan.willCreate || plan.path !== path)
+            throw new PaperPreflightError('Remote path changed');
+          if (plan.batchCount > 1)
+            throw new PaperPreflightError('New document exceeds the single OT batch limit');
           const parts = path.split('/');
           const name = parts.pop();
           if (!name) throw new Error('Missing paper filename');
@@ -157,6 +209,8 @@ export class PaperRemote extends OverleafAdapter {
             client.resolveFolderId(projectId, tree.folders, parts.join('/')),
           );
           id = await call(() => client.createDoc(projectId, folder, name));
+          change.id = id;
+          store.save();
           const empty = await call(() => client.readDoc(projectId, path));
           checkDocument(empty, path, id);
           if (empty.content !== '') throw new Error('New document already edited');
@@ -177,7 +231,6 @@ export class PaperRemote extends OverleafAdapter {
             },
           ),
         );
-        return id;
       },
     };
   }

@@ -329,6 +329,7 @@ export class EmbeddedOlcliExecutor implements OverleafRuntimeExecutor {
       params.cookie,
       params.instanceUrl,
       params.cookieName || DEFAULT_OVERLEAF_COOKIE_NAME,
+      params.signal,
     );
     const client = await raceWithTimeoutAndAbort(bootstrapPromise, timeoutMs, params.signal);
     client.setGlobalTimeout(timeoutMs);
@@ -353,7 +354,12 @@ export class EmbeddedOlcliExecutor implements OverleafRuntimeExecutor {
       // listProjects() does not check for a login form when the session expires
       // between bootstrap and listProjects(). Re-verify /project explicitly.
       await raceWithTimeoutAndAbort(
-        sdk.OverleafClient.fromSessionCookie(params.cookie, params.instanceUrl, cookieName),
+        sdk.OverleafClient.fromSessionCookie(
+          params.cookie,
+          params.instanceUrl,
+          cookieName,
+          params.signal,
+        ),
         timeoutMs,
         params.signal,
       );

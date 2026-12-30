@@ -1,19 +1,39 @@
+diff --git a/dist/client.d.ts b/dist/client.d.ts
+--- a/dist/client.d.ts
++++ b/dist/client.d.ts
+@@ -432,6 +432,7 @@
+     value: string;
+ }
+ export declare class OverleafClient {
++    setBeforeMutation(check: () => void): void;
+     private cookies;
+     private csrf;
+     private baseUrl;
+@@ -472,7 +473,7 @@
+     /**
+      * Create client from session cookie string
+      */
+-    static fromSessionCookie(sessionCookie: string, baseUrl?: string, cookieName?: string): Promise<OverleafClient>;
++    static fromSessionCookie(sessionCookie: string, baseUrl?: string, cookieName?: string, signal?: AbortSignal): Promise<OverleafClient>;
+     /**
+      * Create client by submitting Overleaf's email/password login form.
+      */
 diff --git a/dist/client.js b/dist/client.js
-index 162a281e64298e9cc6be08e74bb2d93a120f7ecf..81971af4249be77bead7ab214027f83975881e4d 100644
 --- a/dist/client.js
 +++ b/dist/client.js
-@@ -15,9 +15,7 @@
+@@ -15,9 +15,8 @@
   * Read docs/ARCHITECTURE.md before changing anything in this file.
   */
  import * as cheerio from 'cheerio';
 -import { readFileSync } from 'node:fs';
 -import { dirname, join } from 'node:path';
 -import { fileURLToPath } from 'node:url';
++import { setTimeout as delay } from 'node:timers/promises';
 +import pkg from '../package.json' with { type: 'json' };
  import { routeRequest } from './proxy.js';
  import { RejectConflictError, applyTextOps, buildUserDirectory, planRejection, renderRejectionDiff, describeAuthor, parseHistoryOtChanges, parseShareJsChanges, matchSuggestionEdit, trackedParts, generateIdSeed } from './tracked-changes.js';
  import { planEntityMove } from './move-plan.js';
-@@ -26,9 +24,6 @@ import { DEFAULT_MAX_OT_BATCH_BYTES, OtEditConflictError, OtPermissionError, OtU
+@@ -26,9 +25,6 @@
  import { matchProject } from './project-match.js';
  import { CaptchaRequiredError, HttpStatusError, ProjectOwnerOnlyError, SessionExpiredError, httpError, isAuthStatus } from './errors.js';
  import { parseLatexLog, parseLatexOutline, searchProjectFiles, sliceTextLines, } from './latex-diagnostics.js';
@@ -23,7 +43,42 @@ index 162a281e64298e9cc6be08e74bb2d93a120f7ecf..81971af4249be77bead7ab214027f839
  const USER_AGENT = `olcli/${pkg.version}`;
  /** How often a request answered with HTTP 429 is retried before the 429 is returned to the caller. */
  const MAX_429_RETRIES = 5;
-@@ -563,6 +558,8 @@ export class OverleafClient {
+@@ -202,6 +198,9 @@
+         this.csrf = credentials.csrf;
+         this.baseUrl = credentials.baseUrl || DEFAULT_BASE_URL;
+     }
++    setBeforeMutation(check) {
++        this.beforeMutation = check;
++    }
+     /** Enable or disable verbose request/response logging to stderr. */
+     setVerbose(v) {
+         this.verbose = v;
+@@ -293,7 +292,7 @@
+     /**
+      * Create client from session cookie string
+      */
+-    static async fromSessionCookie(sessionCookie, baseUrl = DEFAULT_BASE_URL, cookieName = 'overleaf_session2') {
++    static async fromSessionCookie(sessionCookie, baseUrl = DEFAULT_BASE_URL, cookieName = 'overleaf_session2', signal) {
+         const cookies = {
+             [cookieName]: sessionCookie
+         };
+@@ -303,6 +302,7 @@
+             'User-Agent': USER_AGENT
+         };
+         const bootstrapClient = new OverleafClient({ cookies, csrf: 'bootstrap', baseUrl });
++        bootstrapClient.requestSignal = signal;
+         const response = await bootstrapClient.httpRequest(`${baseUrl}/project`, {
+             headers: initialHeaders,
+             expect: 'text'
+@@ -323,6 +323,7 @@
+         // Update cookies if the bootstrap request added anything
+         const updatedCookies = bootstrapClient.cookies;
+         const client = new OverleafClient({ cookies: updatedCookies, csrf, baseUrl });
++        client.requestSignal = signal;
+         client.accountEmail = OverleafClient.extractAccountEmail($);
+         client.accountUserId = OverleafClient.extractAccountUserId($);
+         return client;
+@@ -563,12 +564,17 @@
          }
          const doRequest = (reqUrl, redirectsLeft) => {
              return new Promise((resolve, reject) => {
@@ -32,6 +87,61 @@ index 162a281e64298e9cc6be08e74bb2d93a120f7ecf..81971af4249be77bead7ab214027f839
                  const headers = this.normalizeHeaders({ ...extraHeaders, ...options.headers });
                  // HTTPS_PROXY / HTTP_PROXY / NO_PROXY: every request, the socket
                  // polling included, goes through here. See src/proxy.ts.
+                 const route = routeRequest(reqUrl, headers);
+                 if (route.proxy)
+                     this.logVerbose(`${method} ${reqUrl} via proxy ${route.proxy.host}`);
++                // Recheck after SDK joins, redirects and rate-limit waits. Let in-flight creates return their ID.
++                this.requestSignal?.throwIfAborted();
++                options.beforeRequest?.();
+                 const req = route.transport.request(route.url, { ...route.options, method }, (res) => {
+                     const status = res.statusCode || 0;
+                     const resHeaders = res.headers;
+@@ -651,7 +657,7 @@
+                 return res;
+             const waitMs = retryDelayMs(res.headers['retry-after'], attempt);
+             this.logVerbose(`${method} ${url} -> 429, retrying in ${Math.round(waitMs)}ms (${attempt + 1}/${MAX_429_RETRIES})`);
+-            await new Promise(resolve => setTimeout(resolve, waitMs));
++            await delay(waitMs, undefined, { signal: this.requestSignal });
+         }
+     }
+     /**
+@@ -1036,6 +1042,7 @@
+      */
+     async createFolder(projectId, parentFolderId, name) {
+         const response = await this.httpRequest(this.folderUrl(projectId), {
++            beforeRequest: this.beforeMutation,
+             method: 'POST',
+             headers: this.getHeaders(true),
+             body: JSON.stringify({
+@@ -1073,6 +1080,7 @@
+      */
+     async createDoc(projectId, parentFolderId, name) {
+         const response = await this.httpRequest(this.docUrl(projectId), {
++            beforeRequest: this.beforeMutation,
+             method: 'POST',
+             headers: this.getHeaders(true),
+             body: JSON.stringify({
+@@ -1278,9 +1286,10 @@
+         }
+         return packets;
+     }
+-    async postProjectSocketPacket(session, packet) {
++    async postProjectSocketPacket(session, packet, beforeRequest) {
+         const body = Buffer.from(packet, 'utf-8');
+         const response = await this.httpRequest(session.pollUrl(), {
++            beforeRequest,
+             method: 'POST',
+             headers: {
+                 'Cookie': this.getCookieHeader(),
+@@ -1377,7 +1386,7 @@
+             return { appliedVersion: Number(update.v ?? 0), sawConcurrentOp: false };
+         }
+         const id = Math.floor(Math.random() * 0x7fffffff);
+-        await this.postProjectSocketPacket(session, this.encodeSocketIoEvent(id, 'applyOtUpdate', [docId, update]));
++        await this.postProjectSocketPacket(session, this.encodeSocketIoEvent(id, 'applyOtUpdate', [docId, update]), this.beforeMutation);
+         let gotAck = false;
+         let appliedVersion;
+         let sawConcurrentOp = false;
 diff --git a/dist/config.js b/dist/config.js
 index f28922ac3f7bde68b4c9fe02c186c6ec0f5838a2..ac116513c3476b5a845e80c449886838ad16acbf 100644
 --- a/dist/config.js

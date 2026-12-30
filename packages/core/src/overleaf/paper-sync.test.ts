@@ -1,5 +1,13 @@
 import { afterEach, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { computeAccountFingerprint } from './credentials.ts';
@@ -27,12 +35,19 @@ function fixture() {
   const state = {
     user: 'alice',
     writes: 0,
+    attempts: 0,
+    creates: 0,
+    folders: [] as string[],
+    rateLimitOnce: false,
     asset: undefined as Buffer | undefined,
     loseAck: '',
     failBefore: '',
     replaceAfter: '',
     onWrite: () => {},
     onTree: () => {},
+    onJoin: () => {},
+    onCreate: () => {},
+    onRateLimit: () => {},
     readonly: false,
     forbidden: 0,
   };
@@ -60,7 +75,13 @@ function fixture() {
             {
               _id: 'root',
               name: 'root',
-              folders: [],
+              folders: state.folders.map((name, i) => ({
+                _id: `folder${i}`,
+                name,
+                folders: [],
+                docs: [],
+                fileRefs: [],
+              })),
               docs: docs.map(({ _id, name }) => ({ _id, name })),
               fileRefs: state.asset ? [{ _id: 'image', name: 'fig.png' }] : [],
             },
@@ -71,9 +92,11 @@ function fixture() {
       if (path === `/project/${projectId}/file/image` && state.asset)
         return new Response(new Uint8Array(state.asset));
       if (path === `/project/${projectId}/doc` && request.method === 'POST') {
+        state.creates++;
         const { name } = (await request.json()) as { name: string };
         if (docs.some((doc) => doc.name === name)) return new Response('exists', { status: 400 });
         docs.push({ _id: 'created', name, text: '', version: 0 });
+        state.onCreate();
         return Response.json({ _id: 'created' });
       }
       if (path === '/socket.io/1/') {
@@ -91,9 +114,16 @@ function fixture() {
         if (!doc) return new Response('Missing', { status: 404 });
         const ack = `6:::${packet[1]}+`;
         if (name === 'joinDoc') {
+          state.onJoin();
           const lines = Buffer.from(doc.text).toString('binary').split('\n');
           replies.push(ack + JSON.stringify([null, lines, doc.version, { ops: [] }, {}]));
         } else if (name === 'applyOtUpdate') {
+          state.attempts++;
+          if (state.rateLimitOnce) {
+            state.rateLimitOnce = false;
+            state.onRateLimit();
+            return new Response('retry', { status: 429, headers: { 'Retry-After': '0.05' } });
+          }
           const { v, op } = args[1];
           if (v !== doc.version || state.failBefore === doc.name)
             return new Response('reset', { status: 503 });
@@ -270,10 +300,182 @@ test('a local edit during merge is never replaced by readback, and cancellation 
   expect((await publish(revision)).results[0].ok).toBe(true);
   expect(read(main)).toBe('another draft');
   const next = await preview();
-  expect(next.files[0]).toMatchObject({ base: 'mine\nbeta\ntheirs\n', kind: 'local' });
+  expect(next.files[0]).toMatchObject({
+    base: 'mine\nbeta\ngamma\n',
+    local: 'another draft',
+    remote: 'mine\nbeta\ntheirs\n',
+    kind: 'conflict',
+  });
+  expect((await publish(next.revision)).results[0].ok).toBe(false);
   state.onTree = () => controller.abort();
-  await expect(publish(next.revision)).rejects.toThrow();
+  await expect(preview()).rejects.toThrow();
   expect(state.writes).toBe(1);
+});
+
+for (const loseAck of [false, true]) {
+  test(`later local changes preserve the collaborator's edit after ${loseAck ? 'restart' : 'readback'}`, async () => {
+    const { ctx, state, docs, write, read, preview, publish } = fixture();
+    const approved = base.replace('alpha', 'mine');
+    write(main, approved);
+    docs[0].text = base.replace('gamma', 'theirs');
+    state.loseAck = loseAck ? main : '';
+    state.onWrite = () => write(main, approved.replace('mine', 'mine2'));
+    expect((await publish((await preview()).revision)).results[0].ok).toBe(!loseAck);
+    state.onWrite = () => {};
+    state.loseAck = '';
+    const restarted = new PaperSyncService();
+    const next = await restarted.preview(ctx);
+    const merged = 'mine2\nbeta\ntheirs\n';
+    expect(next.files[0]).toMatchObject({ kind: 'merged', base: approved, merged });
+    expect(read(main)).toBe('mine2\nbeta\ngamma\n');
+    const result = await restarted.publish(ctx, { revision: next.revision, files: [main] });
+    expect(result.results[0].ok).toBe(true);
+    expect(docs[0].text).toBe(merged);
+    expect(read(main)).toBe(merged);
+    expect(state.writes).toBe(2);
+  });
+}
+
+for (const stage of ['tree', 'join', 'generation', 'draft']) {
+  test(`SDK dispatch rechecks approval after an asynchronous change during ${stage}`, async () => {
+    const { ctx, state, docs, write, preview, publish, service } = fixture();
+    const controller = new AbortController();
+    ctx.signal = controller.signal;
+    write(main, 'approved');
+    const { revision } = await preview();
+    let trees = 0;
+    state.onTree = () => {
+      if (++trees === 2 && stage === 'tree') controller.abort();
+    };
+    state.onJoin = () => {
+      if (trees !== 2) return;
+      if (stage === 'join') controller.abort();
+      if (stage === 'generation') ctx.generation = 'g2';
+      if (stage === 'draft') write(main, 'new draft');
+    };
+    expect((await publish(revision)).results[0].ok).toBe(false);
+    expect(trees).toBe(2);
+    expect(state.attempts).toBe(0);
+    expect(docs[0].text).toBe(base);
+    const original = { ...ctx, generation: 'g1', signal: undefined };
+    expect((await service.history(original))[0].files[0].status).toBe('failed');
+  });
+}
+
+test('cancelling a rate-limited OT prevents retries and keeps the attempted write pending', async () => {
+  const { ctx, state, write, preview, publish, service } = fixture();
+  const controller = new AbortController();
+  ctx.signal = controller.signal;
+  write(main, 'approved');
+  state.rateLimitOnce = true;
+  state.onRateLimit = () => {
+    setTimeout(() => controller.abort(), 5);
+  };
+  const outcome = await publish((await preview()).revision);
+  expect(outcome.results[0].error).toContain('Pending verification');
+  expect(state.attempts).toBe(1);
+  expect(state.writes).toBe(0);
+  ctx.signal = undefined;
+  expect((await service.history(ctx))[0].files[0].status).toBe('pending');
+  await preview();
+  expect((await service.history(ctx))[0].files[0].status).toBe('retry');
+});
+
+test('a generation change during rate limiting prevents a second OT attempt', async () => {
+  const { ctx, state, write, preview, publish } = fixture();
+  write(main, 'approved');
+  state.rateLimitOnce = true;
+  state.onRateLimit = () => {
+    ctx.generation = 'g2';
+  };
+  const outcome = await publish((await preview()).revision);
+  expect(outcome.results[0].error).toContain('Pending verification');
+  expect(state.attempts).toBe(1);
+  expect(state.writes).toBe(0);
+});
+
+test('cancelling an in-flight write requires readback before verification', async () => {
+  const { ctx, state, write, preview, publish, service } = fixture();
+  const controller = new AbortController();
+  ctx.signal = controller.signal;
+  write(main, 'approved');
+  state.onWrite = () => controller.abort();
+  const outcome = await publish((await preview()).revision);
+  expect(outcome.results[0].error).toContain('Pending verification');
+  ctx.signal = undefined;
+  expect((await service.history(ctx))[0].files[0].status).toBe('pending');
+  expect((await preview()).files).toEqual([]);
+  expect((await service.history(ctx))[0].files[0].status).toBe('verified');
+  expect(state.attempts).toBe(1);
+});
+
+test('creation rejects case-only renames and normalized parent collisions before any POST', async () => {
+  const { ctx, docs, state, write, preview, publish } = fixture();
+  await preview();
+  renameSync(join(ctx.directory, main), join(ctx.directory, 'Main.tex'));
+  mkdirSync(join(ctx.directory, 'café'));
+  write('café/new.tex', 'chapter');
+  const review = await preview();
+  const selected = review.files.filter((file) => file.kind === 'new').map((file) => file.path);
+  expect(selected).toHaveLength(2);
+  let trees = 0;
+  state.onTree = () => {
+    if (++trees === 2) state.folders.push('CAFE\u0301');
+  };
+  const outcome = await publish(review.revision, selected);
+  expect(outcome.results.map((r) => r.error)).toEqual([
+    'Ambiguous project path',
+    'Ambiguous project path',
+  ]);
+  expect(state.creates).toBe(0);
+  expect(state.forbidden).toBe(0);
+  expect(docs).toHaveLength(1);
+  expect((await preview()).files).toHaveLength(3);
+});
+
+test('the serialized OT size limit is checked before creating a new document', async () => {
+  const { ctx, docs, state, write, preview, publish, service } = fixture();
+  write('new.tex', '字'.repeat(90_000));
+  const result = await publish((await preview()).revision, ['new.tex']);
+  expect(result.results[0].error).toContain('single OT batch limit');
+  expect(state.creates).toBe(0);
+  expect(docs).toHaveLength(1);
+  expect((await service.history(ctx))[0].files[0].status).toBe('failed');
+  expect((await preview()).files[0].kind).toBe('new');
+});
+
+test('new document identity is durable before OT and survives missing ACK and replacement', async () => {
+  const { ctx, state, docs, write, preview, publish, index } = fixture();
+  const path = 'chapter.tex';
+  write(path, 'chapter');
+  state.loseAck = path;
+  let id: string | undefined;
+  state.onWrite = () => {
+    id = JSON.parse(readFileSync(index, 'utf8')).history[0].files[0].id;
+  };
+  expect((await publish((await preview()).revision, [path])).results[0].ok).toBe(false);
+  expect(id).toBe('created');
+  expect(docs[1].text).toBe('chapter');
+  docs[1]._id = 'replacement';
+  const restarted = new PaperSyncService();
+  await restarted.preview(ctx);
+  expect((await restarted.history(ctx))[0].files[0].status).toBe('review');
+  expect(state.writes).toBe(1);
+});
+
+test('aborting during creation keeps the returned ID but sends no document body', async () => {
+  const { ctx, state, write, preview, publish, index } = fixture();
+  const controller = new AbortController();
+  ctx.signal = controller.signal;
+  write('new.tex', 'text');
+  state.onCreate = () => controller.abort();
+  const result = await publish((await preview()).revision, ['new.tex']);
+  expect(result.results[0].error).toContain('Pending verification');
+  expect(JSON.parse(readFileSync(index, 'utf8')).history[0].files[0]).toMatchObject({
+    id: 'created',
+    status: 'pending',
+  });
+  expect(state.attempts).toBe(0);
 });
 
 test('document identity links remote renames, with manual review for unguarded deletion', async () => {
