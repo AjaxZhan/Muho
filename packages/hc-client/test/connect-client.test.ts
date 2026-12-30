@@ -469,4 +469,304 @@ describe('@muho/hc-client HcConnectClient (mock transport)', () => {
 
     await client.close();
   });
+
+  test('REL-1: recovers without deadlock when transport drops before events.subscribe reply during reconnect', async () => {
+    const sampleTerminal2: HcTerminal = { ...sampleTerminal, address: 't2', name: 'runner' };
+    let conn2Dropped = false;
+    const server = createFakeHcServer((conn, req) => {
+      const connIdx = server.connections.indexOf(conn);
+      if (req.method === 'events.subscribe') {
+        if (connIdx === 1 && !conn2Dropped) {
+          conn2Dropped = true;
+          conn.crash(137);
+          return new Promise(() => {}); // Never replies because transport crashed
+        }
+        return {
+          channel: 1,
+          seq: (connIdx + 1) * 100,
+          terminals: [sampleTerminal, sampleTerminal2],
+        };
+      }
+      if (req.method === 'terminal.attach') {
+        const isT1 = req.params.terminal === 't1';
+        return {
+          channel: isT1 ? 2 : 3,
+          terminal: isT1 ? sampleTerminal : sampleTerminal2,
+          resize_notifications: false,
+          automatic_input: false,
+        };
+      }
+      return {};
+    });
+
+    const client = new HcConnectClient({
+      transportFactory: server.factory,
+      creditWindowBytes: 40, // 50% threshold = 20 bytes
+      autoReconnect: true,
+      reconnectBaseDelayMs: 5,
+      reconnectMaxDelayMs: 15,
+      rpcTimeoutMs: 50,
+    });
+
+    const sub = await client.eventsSubscribe({ labels: { 'muho.mission': 'm1' } });
+    const attach1 = await client.terminalAttach({ terminal: 't1', cols: 120, rows: 40 });
+    const attach2 = await client.terminalAttach({ terminal: 't2', cols: 100, rows: 30 });
+    attach1.pause();
+
+    const missedSeqs: number[] = [];
+    const receivedEventSeqs: number[] = [];
+    sub.onMissed((snap) => missedSeqs.push(snap.seq));
+    sub.onEvent((ev) => receivedEventSeqs.push(ev.seq));
+
+    const t1Chunks: string[] = [];
+    const t2Chunks: string[] = [];
+    attach1.onData((chunk) => t1Chunks.push(new TextDecoder().decode(chunk)));
+    attach2.onData((chunk) => t2Chunks.push(new TextDecoder().decode(chunk)));
+
+    let reconnectCount = 0;
+    const reconnected = new Promise<void>((resolve) => {
+      client.onReconnect(() => {
+        reconnectCount += 1;
+        resolve();
+      });
+    });
+
+    // Drop connection 1; connection 2 will drop during events.subscribe restore.
+    server.connections[0].crash(137);
+
+    // Wait for reconnect on connection 3 with a tight guard against deadlock.
+    await Promise.race([
+      reconnected,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('reconnect deadlocked after mid-restore drop')), 500),
+      ),
+    ]);
+
+    // External connect() must resolve immediately and never deadlock.
+    const externalHello = await Promise.race([
+      client.connect(),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('external connect() deadlocked')), 200),
+      ),
+    ]);
+    expect(externalHello.framed).toBe(true);
+
+    expect(reconnectCount).toBe(1);
+    expect(server.connections).toHaveLength(3);
+    expect(sub.closed).toBe(false);
+    expect(attach1.closed).toBe(false);
+    expect(attach2.closed).toBe(false);
+
+    // Connection 2 aborted immediately after events.subscribe dropped (never attempted attaches).
+    expect(
+      server.connections[1].receivedRpcs.filter((r) => r.method === 'terminal.attach'),
+    ).toHaveLength(0);
+
+    // Connection 3 restored each stream exactly once, with resumed: true on both PTYs.
+    const conn3 = server.connections[2];
+    const conn3Subs = conn3.receivedRpcs.filter((r) => r.method === 'events.subscribe');
+    const conn3Attaches = conn3.receivedRpcs.filter((r) => r.method === 'terminal.attach');
+    expect(conn3Subs).toHaveLength(1);
+    expect(conn3Attaches).toHaveLength(2);
+    expect(conn3Attaches.map((r) => r.params.terminal).sort()).toEqual(['t1', 't2']);
+    expect(conn3Attaches.every((r) => r.params.resumed === true)).toBe(true);
+
+    // Verify seq deduplication, missed snapshot, and CREDIT flow control on connection 3.
+    expect(missedSeqs).toEqual([300]);
+    expect(sub.lastSeq).toBe(300);
+    conn3.sendToClient(
+      encodeDataFrame(1, '{"jsonrpc":"2.0","method":"event","params":{"seq":299,"kind":"turn"}}\n'),
+    );
+    conn3.sendToClient(
+      encodeDataFrame(1, '{"jsonrpc":"2.0","method":"event","params":{"seq":300,"kind":"turn"}}\n'),
+    );
+    conn3.sendToClient(
+      encodeDataFrame(
+        1,
+        '{"jsonrpc":"2.0","method":"event","params":{"seq":301,"kind":"status"}}\n',
+      ),
+    );
+    expect(receivedEventSeqs).toEqual([301]);
+    expect(sub.lastSeq).toBe(301);
+    expect(
+      conn3.receivedFrames.filter((f) => f.channel === 1 && f.kind === HcFrameKind.CREDIT).length,
+    ).toBeGreaterThanOrEqual(1);
+
+    // Verify pause/resume & CREDIT on restored PTY streams.
+    conn3.sendToClient(encodeDataFrame(2, 'T1-PAUSED-OUTPUT-OVER-20-BYTES'));
+    conn3.sendToClient(encodeDataFrame(3, 'T2-ACTIVE-OUTPUT-OVER-20-BYTES'));
+    expect(t1Chunks.join('')).toBe('T1-PAUSED-OUTPUT-OVER-20-BYTES');
+    expect(t2Chunks.join('')).toBe('T2-ACTIVE-OUTPUT-OVER-20-BYTES');
+    expect(
+      conn3.receivedFrames.filter((f) => f.channel === 2 && f.kind === HcFrameKind.CREDIT),
+    ).toHaveLength(0);
+    expect(
+      conn3.receivedFrames.filter((f) => f.channel === 3 && f.kind === HcFrameKind.CREDIT),
+    ).toHaveLength(1);
+
+    attach1.resume();
+    const t1Credits = conn3.receivedFrames.filter(
+      (f) => f.channel === 2 && f.kind === HcFrameKind.CREDIT,
+    );
+    expect(t1Credits).toHaveLength(1);
+    expect(decodeCreditPayload(t1Credits[0].payload)).toBe(
+      Buffer.byteLength('T1-PAUSED-OUTPUT-OVER-20-BYTES'),
+    );
+
+    await client.close();
+  });
+
+  test('REL-1: recovers without deadlock when transport drops before first terminal.attach reply during reconnect', async () => {
+    const sampleTerminal2: HcTerminal = { ...sampleTerminal, address: 't2', name: 'runner' };
+    let conn2AttachDropped = false;
+    const externalConnectsDuringRestore: Array<Promise<unknown>> = [];
+
+    const server = createFakeHcServer((conn, req) => {
+      const connIdx = server.connections.indexOf(conn);
+      if (req.method === 'events.subscribe') {
+        return {
+          channel: 1,
+          seq: (connIdx + 1) * 100,
+          terminals: [sampleTerminal, sampleTerminal2],
+        };
+      }
+      if (req.method === 'terminal.attach') {
+        if (connIdx === 1 && !conn2AttachDropped) {
+          conn2AttachDropped = true;
+          conn.crash(137);
+          // Trigger an external connect() right as connection 2 dies mid-restore.
+          externalConnectsDuringRestore.push(client.connect().catch((err) => err));
+          return new Promise(() => {});
+        }
+        const isT1 = req.params.terminal === 't1';
+        return {
+          channel: isT1 ? 2 : 3,
+          terminal: isT1 ? sampleTerminal : sampleTerminal2,
+          resize_notifications: false,
+          automatic_input: false,
+        };
+      }
+      return {};
+    });
+
+    const client = new HcConnectClient({
+      transportFactory: server.factory,
+      autoReconnect: true,
+      reconnectBaseDelayMs: 5,
+      reconnectMaxDelayMs: 15,
+      rpcTimeoutMs: 50,
+    });
+
+    const sub = await client.eventsSubscribe({ labels: { 'muho.mission': 'm1' } });
+    const attach1 = await client.terminalAttach({ terminal: 't1', cols: 120, rows: 40 });
+    const attach2 = await client.terminalAttach({ terminal: 't2', cols: 100, rows: 30 });
+
+    const missedSeqs: number[] = [];
+    sub.onMissed((snap) => missedSeqs.push(snap.seq));
+
+    const reconnected = new Promise<void>((resolve) => {
+      client.onReconnect(() => resolve());
+    });
+
+    server.connections[0].crash(137);
+
+    await Promise.race([
+      reconnected,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('reconnect deadlocked on attach drop')), 500),
+      ),
+    ]);
+
+    expect(externalConnectsDuringRestore).toHaveLength(1);
+    const settledExternal = await Promise.race([
+      externalConnectsDuringRestore[0],
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('in-flight external connect() deadlocked')), 200),
+      ),
+    ]);
+    expect(settledExternal).toBeInstanceOf(HcRpcError);
+
+    expect(server.connections).toHaveLength(3);
+    expect(sub.closed).toBe(false);
+    expect(attach1.closed).toBe(false);
+    expect(attach2.closed).toBe(false);
+
+    // Connection 2 aborted after the first attach dropped (did not send second attach).
+    expect(
+      server.connections[1].receivedRpcs.filter((r) => r.method === 'terminal.attach'),
+    ).toHaveLength(1);
+
+    // Connection 3 restored subscription and both attaches exactly once with resumed: true.
+    const conn3 = server.connections[2];
+    expect(conn3.receivedRpcs.filter((r) => r.method === 'events.subscribe')).toHaveLength(1);
+    const conn3Attaches = conn3.receivedRpcs.filter((r) => r.method === 'terminal.attach');
+    expect(conn3Attaches).toHaveLength(2);
+    expect(conn3Attaches.map((r) => r.params.terminal).sort()).toEqual(['t1', 't2']);
+    expect(conn3Attaches.every((r) => r.params.resumed === true)).toBe(true);
+    expect(missedSeqs).toEqual([200, 300]);
+    expect(sub.lastSeq).toBe(300);
+
+    await client.close();
+  });
+
+  test('REL-1: permanent RPC rejection closes only failed stream while explicit close() halts reconnects', async () => {
+    const sampleTerminal2: HcTerminal = { ...sampleTerminal, address: 't2', name: 'runner' };
+    const server = createFakeHcServer((conn, req) => {
+      const connIdx = server.connections.indexOf(conn);
+      if (req.method === 'events.subscribe') {
+        return { channel: 1, seq: (connIdx + 1) * 10, terminals: [sampleTerminal2] };
+      }
+      if (req.method === 'terminal.attach') {
+        if (connIdx >= 1 && req.params.terminal === 't1') {
+          throw new HcRpcError({ code: -32000, kind: 'not_found', message: 'terminal gone' });
+        }
+        const isT1 = req.params.terminal === 't1';
+        return {
+          channel: isT1 ? 2 : 3,
+          terminal: isT1 ? sampleTerminal : sampleTerminal2,
+          resize_notifications: false,
+          automatic_input: false,
+        };
+      }
+      return {};
+    });
+
+    const client = new HcConnectClient({
+      transportFactory: server.factory,
+      autoReconnect: true,
+      reconnectBaseDelayMs: 5,
+      reconnectMaxDelayMs: 15,
+    });
+
+    const sub = await client.eventsSubscribe();
+    const attach1 = await client.terminalAttach({ terminal: 't1', cols: 80, rows: 24 });
+    const attach2 = await client.terminalAttach({ terminal: 't2', cols: 80, rows: 24 });
+
+    const attach1Closes: Array<{ reason?: string; raw?: unknown }> = [];
+    attach1.onClose((ev) => attach1Closes.push(ev));
+
+    const reconnected = new Promise<void>((resolve) => {
+      client.onReconnect(() => resolve());
+    });
+
+    server.connections[0].crash(1);
+    await reconnected;
+
+    // Permanent not_found closed only attach1; sub and attach2 remained healthy.
+    expect(attach1.closed).toBe(true);
+    expect(attach1Closes).toEqual([{ reason: 'not_found', raw: expect.any(HcRpcError) }]);
+    expect(sub.closed).toBe(false);
+    expect(attach2.closed).toBe(false);
+
+    // Explicit close() during reconnect prevents any further connections.
+    const countBeforeClose = server.connections.length;
+    server.connections[1].crash(1);
+    await client.close();
+    await new Promise((resolve) => setTimeout(resolve, 60));
+
+    expect(server.connections).toHaveLength(countBeforeClose);
+    expect(sub.closed).toBe(true);
+    expect(attach2.closed).toBe(true);
+    await expect(client.connect()).rejects.toMatchObject({ kind: 'closed' });
+  });
 });

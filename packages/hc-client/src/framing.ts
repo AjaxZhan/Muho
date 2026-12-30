@@ -129,17 +129,24 @@ export function decodeClosePayload(payload: Uint8Array): { reason?: string; raw?
   }
 }
 
+const EMPTY_UINT8 = new Uint8Array(0);
+
 /**
  * Incremental decoder supporting the pre-handshake newline-delimited `hello` reply
  * followed seamlessly by framed binary messages without losing trailing bytes in
- * the same chunk. Uses a chunk queue to avoid O(N^2) reallocation on fragmented frames
- * and enforces strict buffer ceilings to prevent memory-exhaustion DoS.
+ * the same chunk. Uses a cursor-addressed chunk queue so fragmented frames never
+ * trigger O(k^2) flattening before a complete frame has arrived, and enforces
+ * strict buffer ceilings to prevent memory-exhaustion DoS.
  */
 export class FrameDecoder {
   private chunks: Uint8Array[] = [];
+  private headIndex = 0;
+  private headOffset = 0;
   private totalBytes = 0;
   private readonly maxFrameBytes: number;
   private readonly maxBufferedBytes: number;
+  private readonly headerScratch = new Uint8Array(FRAME_HEADER_BYTES);
+  private readonly headerView = new DataView(this.headerScratch.buffer);
 
   constructor(maxFrameBytes = DEFAULT_MAX_FRAME_BYTES) {
     this.maxFrameBytes = maxFrameBytes;
@@ -161,27 +168,128 @@ export class FrameDecoder {
     this.totalBytes += chunk.byteLength;
   }
 
-  private flatten(): Uint8Array {
-    if (this.chunks.length === 0) return new Uint8Array(0);
-    if (this.chunks.length === 1) return this.chunks[0] as Uint8Array;
-    const merged = new Uint8Array(this.totalBytes);
-    let offset = 0;
-    for (const c of this.chunks) {
-      merged.set(c, offset);
-      offset += c.byteLength;
+  private compactChunks(): void {
+    if (this.totalBytes === 0) {
+      this.chunks = [];
+      this.headIndex = 0;
+      this.headOffset = 0;
+    } else if (
+      this.headIndex > 0 &&
+      this.headIndex >= 32 &&
+      this.headIndex * 2 >= this.chunks.length
+    ) {
+      this.chunks = this.chunks.slice(this.headIndex);
+      this.headIndex = 0;
     }
-    this.chunks = [merged];
-    return merged;
   }
 
-  private setRemaining(buf: Uint8Array): void {
-    if (buf.byteLength === 0) {
-      this.chunks = [];
-      this.totalBytes = 0;
-    } else {
-      this.chunks = [buf];
-      this.totalBytes = buf.byteLength;
+  /**
+   * Peeks the 9-byte little-endian frame header across chunk boundaries without
+   * mutating or flattening buffered chunks. Caller must ensure
+   * `this.totalBytes >= FRAME_HEADER_BYTES`.
+   */
+  private peekHeader(): { channel: number; kind: number; length: number } {
+    const head = this.chunks[this.headIndex] as Uint8Array;
+    if (head.byteLength - this.headOffset >= FRAME_HEADER_BYTES) {
+      const o = this.headOffset;
+      const channel =
+        ((head[o] as number) |
+          ((head[o + 1] as number) << 8) |
+          ((head[o + 2] as number) << 16) |
+          ((head[o + 3] as number) << 24)) >>>
+        0;
+      const kind = head[o + 4] as number;
+      const length =
+        ((head[o + 5] as number) |
+          ((head[o + 6] as number) << 8) |
+          ((head[o + 7] as number) << 16) |
+          ((head[o + 8] as number) << 24)) >>>
+        0;
+      return { channel, kind, length };
     }
+
+    let copied = 0;
+    let ci = this.headIndex;
+    let co = this.headOffset;
+    while (copied < FRAME_HEADER_BYTES) {
+      const c = this.chunks[ci] as Uint8Array;
+      const avail = c.byteLength - co;
+      const take = Math.min(FRAME_HEADER_BYTES - copied, avail);
+      this.headerScratch.set(c.subarray(co, co + take), copied);
+      copied += take;
+      ci += 1;
+      co = 0;
+    }
+    return {
+      channel: this.headerView.getUint32(0, true),
+      kind: this.headerView.getUint8(4),
+      length: this.headerView.getUint32(5, true),
+    };
+  }
+
+  private skipBytes(count: number): void {
+    let remaining = count;
+    while (remaining > 0) {
+      const c = this.chunks[this.headIndex] as Uint8Array;
+      const avail = c.byteLength - this.headOffset;
+      if (remaining < avail) {
+        this.headOffset += remaining;
+        this.totalBytes -= remaining;
+        return;
+      }
+      remaining -= avail;
+      this.totalBytes -= avail;
+      this.chunks[this.headIndex] = EMPTY_UINT8;
+      this.headIndex += 1;
+      this.headOffset = 0;
+    }
+    this.compactChunks();
+  }
+
+  private readBytes(count: number): Uint8Array {
+    if (count === 0) return new Uint8Array(0);
+    const head = this.chunks[this.headIndex] as Uint8Array;
+    const headAvail = head.byteLength - this.headOffset;
+    if (headAvail >= count) {
+      if (this.headOffset === 0 && headAvail === count) {
+        this.chunks[this.headIndex] = EMPTY_UINT8;
+        this.headIndex += 1;
+        this.headOffset = 0;
+        this.totalBytes -= count;
+        this.compactChunks();
+        return head;
+      }
+      const out = head.slice(this.headOffset, this.headOffset + count);
+      this.headOffset += count;
+      this.totalBytes -= count;
+      if (this.headOffset === head.byteLength) {
+        this.chunks[this.headIndex] = EMPTY_UINT8;
+        this.headIndex += 1;
+        this.headOffset = 0;
+        this.compactChunks();
+      }
+      return out;
+    }
+
+    const out = new Uint8Array(count);
+    let written = 0;
+    while (written < count) {
+      const c = this.chunks[this.headIndex] as Uint8Array;
+      const avail = c.byteLength - this.headOffset;
+      const take = Math.min(count - written, avail);
+      out.set(c.subarray(this.headOffset, this.headOffset + take), written);
+      written += take;
+      this.totalBytes -= take;
+      if (take < avail) {
+        this.headOffset += take;
+      } else {
+        this.chunks[this.headIndex] = EMPTY_UINT8;
+        this.headIndex += 1;
+        this.headOffset = 0;
+      }
+    }
+    this.compactChunks();
+    return out;
   }
 
   /**
@@ -190,23 +298,34 @@ export class FrameDecoder {
    */
   readLine(): string | null {
     if (this.totalBytes === 0) return null;
-    const buf = this.flatten();
-    const nlIndex = buf.indexOf(0x0a);
-    if (nlIndex === -1) {
-      if (buf.byteLength > MAX_PRE_HANDSHAKE_LINE_BYTES) {
+    let bytesBeforeNl = 0;
+    let found = false;
+    for (let ci = this.headIndex; ci < this.chunks.length; ci++) {
+      const c = this.chunks[ci] as Uint8Array;
+      const start = ci === this.headIndex ? this.headOffset : 0;
+      const idx = c.indexOf(0x0a, start);
+      if (idx !== -1) {
+        bytesBeforeNl += idx - start;
+        found = true;
+        break;
+      }
+      bytesBeforeNl += c.byteLength - start;
+      if (bytesBeforeNl > MAX_PRE_HANDSHAKE_LINE_BYTES) {
         throw new Error(
           `Pre-handshake line exceeds max allowed ${MAX_PRE_HANDSHAKE_LINE_BYTES} bytes`,
         );
       }
+    }
+    if (!found) {
       return null;
     }
-    if (nlIndex > MAX_PRE_HANDSHAKE_LINE_BYTES) {
+    if (bytesBeforeNl > MAX_PRE_HANDSHAKE_LINE_BYTES) {
       throw new Error(
-        `Pre-handshake line length ${nlIndex} exceeds max allowed ${MAX_PRE_HANDSHAKE_LINE_BYTES} bytes`,
+        `Pre-handshake line length ${bytesBeforeNl} exceeds max allowed ${MAX_PRE_HANDSHAKE_LINE_BYTES} bytes`,
       );
     }
-    const lineBytes = buf.subarray(0, nlIndex);
-    this.setRemaining(buf.slice(nlIndex + 1));
+    const lineBytes = this.readBytes(bytesBeforeNl);
+    this.skipBytes(1);
     return textDecoder.decode(lineBytes).replace(/\r$/, '');
   }
 
@@ -215,15 +334,10 @@ export class FrameDecoder {
    */
   readFrames(): HcFrame[] {
     if (this.totalBytes < FRAME_HEADER_BYTES) return [];
-    const buf = this.flatten();
     const frames: HcFrame[] = [];
-    let offset = 0;
 
-    while (buf.byteLength - offset >= FRAME_HEADER_BYTES) {
-      const view = new DataView(buf.buffer, buf.byteOffset + offset);
-      const channel = view.getUint32(0, true);
-      const rawKind = view.getUint8(4);
-      const length = view.getUint32(5, true);
+    while (this.totalBytes >= FRAME_HEADER_BYTES) {
+      const { channel, kind: rawKind, length } = this.peekHeader();
 
       if (length > this.maxFrameBytes) {
         throw new Error(
@@ -236,22 +350,19 @@ export class FrameDecoder {
       }
 
       const total = FRAME_HEADER_BYTES + length;
-      if (buf.byteLength - offset < total) {
+      if (this.totalBytes < total) {
         break;
       }
 
-      const payload = buf.slice(offset + FRAME_HEADER_BYTES, offset + total);
+      this.skipBytes(FRAME_HEADER_BYTES);
+      const payload = this.readBytes(length);
       frames.push({
         channel,
         kind: rawKind as HcFrameKindValue,
         payload,
       });
-      offset += total;
     }
 
-    if (offset > 0) {
-      this.setRemaining(buf.slice(offset));
-    }
     return frames;
   }
 }

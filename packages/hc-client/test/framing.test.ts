@@ -158,4 +158,166 @@ describe('@muho/hc-client framing codec', () => {
       /exceeds max allowed/,
     );
   });
+
+  test('OPT-6: decodes a 1 MiB fragmented frame without flattening before completion', () => {
+    const payloadSize = 1024 * 1024;
+    const payload = new Uint8Array(payloadSize);
+    for (let i = 0; i < payloadSize; i++) {
+      payload[i] = (i * 31 + 7) & 0xff;
+    }
+    const encoded = encodeDataFrame(42, payload);
+
+    const chunkSize = 4096;
+    const decoder = new FrameDecoder();
+    const received = [];
+    for (let offset = 0; offset < encoded.byteLength; offset += chunkSize) {
+      const end = Math.min(offset + chunkSize, encoded.byteLength);
+      decoder.append(encoded.subarray(offset, end));
+      const frames = decoder.readFrames();
+      if (end < encoded.byteLength) {
+        expect(frames).toHaveLength(0);
+        expect(decoder.bufferedBytes).toBe(end);
+      } else {
+        received.push(...frames);
+      }
+    }
+
+    expect(received).toHaveLength(1);
+    expect(received[0].channel).toBe(42);
+    expect(received[0].kind).toBe(HcFrameKind.DATA);
+    expect(received[0].payload).toEqual(payload);
+    expect(decoder.bufferedBytes).toBe(0);
+  });
+
+  test('OPT-6: decodes 9-byte headers split across chunk boundaries at every offset including high-bit channels', () => {
+    const payload = new TextEncoder().encode('cross-boundary-payload');
+    const encoded = encodeDataFrame(0x80000005, payload);
+
+    for (let split = 1; split < FRAME_HEADER_BYTES; split++) {
+      const decoder = new FrameDecoder();
+      decoder.append(encoded.subarray(0, split));
+      expect(decoder.readFrames()).toHaveLength(0);
+
+      decoder.append(encoded.subarray(split, FRAME_HEADER_BYTES));
+      expect(decoder.readFrames()).toHaveLength(0);
+
+      decoder.append(encoded.subarray(FRAME_HEADER_BYTES, FRAME_HEADER_BYTES + 5));
+      expect(decoder.readFrames()).toHaveLength(0);
+
+      decoder.append(encoded.subarray(FRAME_HEADER_BYTES + 5));
+      const frames = decoder.readFrames();
+      expect(frames).toHaveLength(1);
+      expect(frames[0].channel).toBe(0x80000005);
+      expect(frames[0].kind).toBe(HcFrameKind.DATA);
+      expect(frames[0].payload).toEqual(payload);
+      expect(decoder.bufferedBytes).toBe(0);
+    }
+  });
+
+  test('OPT-6: preserves coalesced multi-frame ordering and trailing partial frame bytes', () => {
+    const f1 = encodeDataFrame(1, 'frame-one');
+    const f2 = encodeCloseFrame(2); // 0-byte payload
+    const f3 = encodeResizeFrame(3, 132, 43);
+    const f4Payload = new Uint8Array(32 * 1024).fill(0x5a);
+    const f4 = encodeDataFrame(4, f4Payload);
+
+    const combined = new Uint8Array(f1.byteLength + f2.byteLength + f3.byteLength + f4.byteLength);
+    let pos = 0;
+    for (const f of [f1, f2, f3, f4]) {
+      combined.set(f, pos);
+      pos += f.byteLength;
+    }
+
+    const decoder = new FrameDecoder();
+    // Chunk 1: all of f1, f2, f3 + first 100 bytes of f4 (header + partial payload)
+    const cut1 = f1.byteLength + f2.byteLength + f3.byteLength + 100;
+    decoder.append(combined.subarray(0, cut1));
+    const batch1 = decoder.readFrames();
+    expect(batch1).toHaveLength(3);
+    expect(new TextDecoder().decode(batch1[0].payload)).toBe('frame-one');
+    expect(batch1[1].kind).toBe(HcFrameKind.CLOSE);
+    expect(batch1[1].payload.byteLength).toBe(0);
+    expect(decodeResizePayload(batch1[2].payload)).toEqual({ cols: 132, rows: 43 });
+    expect(decoder.bufferedBytes).toBe(100);
+
+    // Chunk 2: middle slice of f4 (still incomplete)
+    const cut2 = cut1 + 8192;
+    decoder.append(combined.subarray(cut1, cut2));
+    expect(decoder.readFrames()).toHaveLength(0);
+    expect(decoder.bufferedBytes).toBe(100 + 8192);
+
+    // Chunk 3: remainder of f4
+    decoder.append(combined.subarray(cut2));
+    const batch2 = decoder.readFrames();
+    expect(batch2).toHaveLength(1);
+    expect(batch2[0].channel).toBe(4);
+    expect(batch2[0].payload).toEqual(f4Payload);
+    expect(decoder.bufferedBytes).toBe(0);
+  });
+
+  test('OPT-6: rejects oversized length and invalid kind across split 9-byte headers before payload completes', () => {
+    const oversizedHeader = new Uint8Array(FRAME_HEADER_BYTES);
+    const oversizedView = new DataView(oversizedHeader.buffer);
+    oversizedView.setUint32(0, 1, true);
+    oversizedView.setUint8(4, HcFrameKind.DATA);
+    oversizedView.setUint32(5, 0xffffffff, true); // high-bit uint32 length
+
+    const dec1 = new FrameDecoder(1024);
+    dec1.append(oversizedHeader.subarray(0, 4));
+    expect(dec1.readFrames()).toHaveLength(0);
+    dec1.append(oversizedHeader.subarray(4));
+    expect(() => dec1.readFrames()).toThrow(/exceeds max allowed/);
+
+    const badKindHeader = new Uint8Array(FRAME_HEADER_BYTES);
+    const badKindView = new DataView(badKindHeader.buffer);
+    badKindView.setUint32(0, 1, true);
+    badKindView.setUint8(4, 7); // HcFrameKind.AUTOMATIC_INPUT is 6
+    badKindView.setUint32(5, 4, true);
+
+    const dec2 = new FrameDecoder();
+    dec2.append(badKindHeader.subarray(0, 5));
+    expect(dec2.readFrames()).toHaveLength(0);
+    dec2.append(badKindHeader.subarray(5));
+    expect(() => dec2.readFrames()).toThrow(/Unknown hc frame kind/);
+  });
+
+  test('OPT-6: handles chunk-split hello line with CRLF and coalesced trailing binary frames', () => {
+    const helloBytes = new TextEncoder().encode(
+      '{"jsonrpc":"2.0","id":1,"result":{"framed":true}}\r\n',
+    );
+    const frame1 = encodeDataFrame(0, '{"jsonrpc":"2.0","id":2,"result":{}}');
+    const frame2 = encodeFocusFrame(5, true);
+
+    const decoder = new FrameDecoder();
+    // Chunk 1: first half of hello line
+    decoder.append(helloBytes.subarray(0, 20));
+    expect(decoder.readLine()).toBeNull();
+
+    // Chunk 2: rest of hello line + first 5 bytes of frame1 header
+    const chunk2 = new Uint8Array(helloBytes.byteLength - 20 + 5);
+    chunk2.set(helloBytes.subarray(20), 0);
+    chunk2.set(frame1.subarray(0, 5), helloBytes.byteLength - 20);
+    decoder.append(chunk2);
+
+    expect(decoder.readLine()).toBe('{"jsonrpc":"2.0","id":1,"result":{"framed":true}}');
+    expect(decoder.bufferedBytes).toBe(5);
+    expect(decoder.readFrames()).toHaveLength(0);
+
+    // Chunk 3: rest of frame1 + complete frame2
+    const chunk3 = new Uint8Array(frame1.byteLength - 5 + frame2.byteLength);
+    chunk3.set(frame1.subarray(5), 0);
+    chunk3.set(frame2, frame1.byteLength - 5);
+    decoder.append(chunk3);
+
+    const frames = decoder.readFrames();
+    expect(frames).toHaveLength(2);
+    expect(frames[0].channel).toBe(0);
+    expect(new TextDecoder().decode(frames[0].payload)).toBe(
+      '{"jsonrpc":"2.0","id":2,"result":{}}',
+    );
+    expect(frames[1].channel).toBe(5);
+    expect(frames[1].kind).toBe(HcFrameKind.FOCUS);
+    expect(frames[1].payload).toEqual(new Uint8Array([1]));
+    expect(decoder.bufferedBytes).toBe(0);
+  });
 });
