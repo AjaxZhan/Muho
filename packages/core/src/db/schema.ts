@@ -84,6 +84,7 @@ export const nodes = sqliteTable(
     /** Local Harness CLI version active when this node's terminal was launched/resumed. */
     harnessVersion: text('harness_version'),
     deliveryHold: text('delivery_hold'),
+    idleReleasedAt: integer('idle_released_at'),
     /** Serialized NodePermissions JSON (e.g. `{ spawn_machines: 'self' | 'all' | string[] }`). */
     permissionsJson: text('permissions_json'),
     /** Monotonic token generation counter rotated on archive/delete to revoke old MUHO_NODE_TOKENs. */

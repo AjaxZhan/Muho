@@ -518,6 +518,7 @@ export interface RawDaemonSnapshot {
     running_app?: string | null;
     agent_lost?: boolean;
     agent_lost_reason?: 'shell_fallback' | 'terminal_finished' | 'terminal_missing' | null;
+    idle_released_at?: number | null;
     session_id: string | null;
     session_binding_state?: MuhoNode['sessionBindingState'];
     binding_version?: number;
@@ -1262,6 +1263,7 @@ export function mapDaemonSnapshotToMission(
       latestHarnessVersion: n.latest_harness_version ?? null,
       harnessVersionStale: Boolean(n.harness_version_stale),
       agentLost: Boolean(n.agent_lost),
+      idleReleasedAt: n.idle_released_at ?? null,
       agentLostReason: n.agent_lost_reason ?? null,
       nodeRole: n.node_role ?? 'normal',
       lifecycle: n.lifecycle ?? 'normal',

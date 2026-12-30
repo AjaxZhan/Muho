@@ -35,6 +35,8 @@ Desktop 能力 `proxy_traffic` 对应只读 IPC `get_proxy_traffic()`。命令�
 
 `/ws/system/events` 推送 `mission.node_status` 和 `mission.changed`，工作台直接合并其他 Mission 的状态，合并处理其他变更通知。当前 Mission 沿用专属事件通道。可见页面每 30 秒进行增量校准，重连或回到前台也会校准。列表与详情的大型 JSON 响应按请求协商 gzip。终端仍用独立的二进制 WebSocket，支持协商 permessage-deflate，对至少 1 KiB 的 PTY 输出启用压缩。
 
+节点快照的 `idle_released_at` 表示空闲回收时间。工作台显示「已休眠」，打开节点时通过现有 `ensure-alive` 恢复原生会话。
+
 ### 1.3 Desktop 端口转发的启动偏好（ADR-0014 后续扩展）
 
 Desktop 提供 `port_forward_auto_start` 能力。`start_port_forward` 接收可选的 `autoStart`，新建时默认关闭。重复转发复用已有监听，传入 `true` 可开启自动转发。`set_port_forward_auto_start({id, enabled})` 修改已有转发并返回当前条目。两者均校验窗口来源及 Server 归属。`list_port_forwards` 和 `muho:port-forwards-changed` 的条目包含 `autoStart`，旧版缺省时按关闭显示。

@@ -167,6 +167,8 @@ export interface ReconcileMissionOptions {
   dryRun?: boolean;
   /** Respawn/resume nodes in `stopped` state (default: false — requires explicit align). */
   respawnStopped?: boolean;
+  /** Intentionally released Agents resume only on demand, even when hc forgets their address. */
+  idleReleased?: ReadonlySet<string>;
   /** Optional pre-resolved effective workspace paths keyed by nodeId (e.g. git worktrees). */
   effectiveWorkspaces?: Record<string, string>;
   /** Optional map of Herdr App space display name (or ID) -> `sp...` ID for live Herdr App sidebar visibility. */
@@ -311,6 +313,7 @@ export function computeReconcilePlan(
   machines: HcMachine[],
   options?: {
     recentLaunchAtByNode?: ReadonlyMap<string, number>;
+    idleReleased?: ReadonlySet<string>;
     nowMs?: number;
   },
 ): ReconcileEntry[] {
@@ -379,6 +382,16 @@ export function computeReconcilePlan(
       addrMatch ??
       (node.hc.address ? finishedTerminalByNodeId.get(node.id) : undefined);
 
+    if (node.agent && options?.idleReleased?.has(node.id) && matched?.state !== 'live') {
+      results.push({
+        nodeId: node.id,
+        state: 'stopped',
+        hcAddress: node.hc.address,
+        action: 'none',
+        detail: 'Idle Agent released. Open the node or deliver a message to resume.',
+      });
+      continue;
+    }
     if (!matched) {
       if (node.ownership === 'adopted') {
         results.push({
@@ -623,6 +636,7 @@ export async function reconcileMission(
   );
   const before = computeReconcilePlan(missionId, sortedNodes, observedBefore, machinesBefore, {
     recentLaunchAtByNode: options.recentLaunchAtByNode,
+    idleReleased: options.idleReleased,
   });
 
   // Resolve paths in launch order so children can inherit a newly provisioned worktree.
@@ -788,7 +802,7 @@ export async function reconcileMission(
     topologicalSortNodes(updatedNodes),
     observedAfter,
     machinesAfter,
-    { recentLaunchAtByNode: spawnedAtByNode },
+    { recentLaunchAtByNode: spawnedAtByNode, idleReleased: options.idleReleased },
   );
 
   return {

@@ -2929,6 +2929,8 @@ export const english = {
   '置顶到顶部焦点区': 'Pin to top focus dock',
   '取消置顶': 'Unpin',
   '休眠 · {0} 个': 'Idle · {0}',
+  '已休眠': 'Sleeping',
+  '空闲两小时后已释放进程，点击恢复原会话': 'Process released after two idle hours. Click to resume the session.',
   '收起休眠节点': 'Collapse idle nodes',
   '展开 {0} 个超过 24 小时未活跃的节点': 'Expand {0} nodes idle for over 24h',
   '暂无匹配的活跃节点': 'No matching active nodes',

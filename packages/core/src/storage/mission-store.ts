@@ -970,6 +970,7 @@ export class MissionStore {
             sessionId,
             rolloutPath,
             ...(bindingChanged && prev ? {
+              idleReleasedAt: null,
               bindingVersion: prev.bindingVersion + 1,
               sessionBindingState: null,
               sessionLaunchId: randomBytes(16).toString('hex'),
@@ -1025,6 +1026,7 @@ export class MissionStore {
       rolloutPath?: string | null;
       effectiveWorkspacePath?: string | null;
       reconcileState?: string;
+      idleReleasedAt?: number | null;
       hcStatus?: string | null;
       lastTurn?: number;
       baseTreeRef?: string | null;
@@ -1065,6 +1067,8 @@ export class MissionStore {
       dbSet.effectiveWorkspacePath = patch.effectiveWorkspacePath;
     }
     if (patch.reconcileState !== undefined) dbSet.reconcileState = patch.reconcileState;
+    if (patch.reconcileState === 'synced') dbSet.idleReleasedAt = null;
+    if (patch.idleReleasedAt !== undefined) dbSet.idleReleasedAt = patch.idleReleasedAt;
     if (patch.hcStatus !== undefined) dbSet.hcStatus = patch.hcStatus;
     if (patch.lastTurn !== undefined) dbSet.lastTurn = patch.lastTurn;
     if (patch.baseTreeRef !== undefined) dbSet.baseTreeRef = patch.baseTreeRef;

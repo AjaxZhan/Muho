@@ -306,6 +306,7 @@ export interface MuhoNode {
   harnessVersionStale?: boolean;
   /** True when an Agent Node's CLI process exited or fell back to a bare shell (e.g. after reboot). */
   agentLost?: boolean;
+  idleReleasedAt?: number | null;
   agentLostReason?: 'shell_fallback' | 'terminal_finished' | 'terminal_missing' | null;
   nodeRole?: 'normal' | 'dispatcher' | 'review';
   lifecycle?: 'normal' | 'ephemeral';

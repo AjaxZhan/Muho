@@ -1054,6 +1054,10 @@ export class MuhoDaemon {
   private static readonly INTENTIONAL_KILL_TTL_MS = 60_000;
   /** Timestamp (ms) of latest intentional launch/resume per Mission Node (`${missionId}:${nodeId}`). */
   private readonly recentNodeLaunchAt = new Map<string, number>();
+  private readonly idleAgents = new Map<string, { since: number; turn: number; binding: number }>();
+  private readonly idleReleases = new Map<string, Promise<void>>();
+  private idleSweepTimer: ReturnType<typeof setInterval> | null = null;
+  private idleSweep: Promise<void> | null = null;
   /** Timestamp (ms) of latest intentional launch/resume per Operator (`operatorId`). */
   private readonly recentOperatorLaunchAt = new Map<string, number>();
   private readonly workspaceTrust = new WorkspaceTrustAutoConfirmer();
@@ -1756,7 +1760,7 @@ export class MuhoDaemon {
       const terminalFinished = Boolean(live && live.state !== 'live');
       const terminalMissing = Boolean(options?.liveQueried && !live && !isMachineOffline);
       const agentLostReason: 'shell_fallback' | 'terminal_finished' | 'terminal_missing' | null =
-        !isAgentNode || isMachineOffline
+        !isAgentNode || isMachineOffline || n.idleReleasedAt !== null
           ? null
           : shellFallback
             ? 'shell_fallback'
@@ -1850,6 +1854,7 @@ export class MuhoDaemon {
         agent: parsedAgent ? { ...parsedAgent, session_id: n.sessionId } : null,
         running_app: runningApp,
         agent_lost: agentLost,
+        idle_released_at: n.idleReleasedAt,
         agent_lost_reason: agentLostReason,
         node_role: n.nodeRole ?? 'normal',
         lifecycle: n.lifecycle ?? 'normal',
@@ -3048,7 +3053,7 @@ export class MuhoDaemon {
       }
     }
     // Kill old live managed PTY (or stale bare-shell fallback PTY on adopted Agent Nodes) before launching replacement
-    if (nodeRow.hcAddress) {
+    if (nodeRow.hcAddress && !nodeRow.idleReleasedAt) {
       if (nodeCfg.ownership !== 'adopted' || options?.killStaleTerminal) {
         await this.killAndCleanManagedTerminal(nodeRow.hcAddress);
       } else {
@@ -3138,6 +3143,113 @@ export class MuhoDaemon {
     return { address: spawned.address, action, sessionId: current.sessionId };
   }
 
+  private idleReleasedNodes(missionId: string): Set<string> {
+    return new Set(this.store.listNodeRows(missionId)
+      .filter((row) => row.idleReleasedAt !== null)
+      .map((row) => row.id));
+  }
+
+  private hasPendingAgentWork(missionId: string, nodeId: string): boolean {
+    return !!this.dbHandle.sqlite.query(`
+      SELECT 1 FROM messages WHERE mission_id = ?1 AND to_node = ?2
+        AND status IN ('pending', 'queued', 'delivering', 'unconfirmed')
+      UNION ALL SELECT 1 FROM inbox_items WHERE mission_id = ?1 AND node_id = ?2 AND status = 'open'
+      UNION ALL SELECT 1 FROM kanban_cards WHERE mission_id = ?1 AND assignee_node = ?2 AND status = 'running'
+      LIMIT 1
+    `).get(missionId, nodeId);
+  }
+
+  private idleCandidate(row: ReturnType<MissionStore['listAllNodeRows']>[number]): boolean {
+    const client = resolveHarnessClientAlias(row.client);
+    if (!client || client !== row.client) return false;
+    const { emitsOsc7501, supportsResume } = getHarnessAdapter(client).capabilities;
+    return Boolean(
+      row.hcAddress && row.sessionId && row.ownership === 'managed' &&
+      emitsOsc7501 && supportsResume && row.nodeRole !== 'dispatcher' &&
+      row.reconcileState === 'synced' && !row.deliveryHold && !row.interruptReason &&
+      (!row.sessionBindingState || row.sessionBindingState === 'confirmed') &&
+      (row.hcStatus === 'idle' || row.hcStatus === 'done') &&
+      !this.terminalSocketsByNode.has(`${row.missionId}:${row.id}`) &&
+      this.store.isMissionActive(row.missionId),
+    );
+  }
+
+  /** Only count observed, detached idle time. Never infer inactivity from process age. */
+  async sweepIdleAgents(now = Date.now()): Promise<void> {
+    const candidates = this.store.listAllNodeRows().filter(
+      (row) => this.idleCandidate(row) && !this.bindings.isChanging(row.missionId, row.id),
+    );
+    const addresses = new Set(candidates.map((row) => row.hcAddress));
+    for (const address of this.idleAgents.keys()) {
+      if (!addresses.has(address)) this.idleAgents.delete(address);
+    }
+    if (!candidates.length) return;
+    const terminals = await this.hc.terminalList({ labels: { 'muho.managed': '1' } }).catch(() => []);
+    const liveByAddress = new Map(terminals.map((term) => [term.address, term]));
+    for (const row of candidates) {
+      const { missionId, id: nodeId, hcAddress: address, sessionId } = row;
+      if (!address || !sessionId) continue;
+      const key = `${missionId}:${nodeId}`;
+      const eligible = (term?: HcTerminal) =>
+        term?.state === 'live' && term.address === address &&
+        term.labels['muho.managed'] === '1' && term.labels['muho.mission'] === missionId &&
+        term.labels['muho.node'] === nodeId && term.labels['muho.ownership'] !== 'adopted' &&
+        (term.status?.state === 'idle' || term.status?.state === 'done') &&
+        resolveHarnessClientAlias(term.status.app) === row.client &&
+        !this.terminalSocketsByNode.has(key) && !this.nodeRecoveryInflight.has(key) &&
+        !this.hcEventLocks.has(address);
+      const term = liveByAddress.get(address);
+      if (!term || !eligible(term)) {
+        this.idleAgents.delete(address);
+        continue;
+      }
+      const idle = this.idleAgents.get(address);
+      if (!idle || idle.turn !== term.turn || idle.binding !== row.bindingVersion) {
+        this.idleAgents.set(address, { since: now, turn: term.turn, binding: row.bindingVersion });
+        continue;
+      }
+      if (now - idle.since < 2 * 60 * 60 * 1000 || this.idleReleases.has(key)) continue;
+      const release = this.bindings.exclusive(missionId, nodeId, async () => {
+        // Require an exact native resume target even for pre-binding-migration nodes.
+        const scheduler = this.store.readMissionYaml(missionId).scheduler;
+        if (scheduler?.enabled && (scheduler.dispatcher_node ?? 'dispatcher') === nodeId) return;
+        if (this.hasPendingAgentWork(missionId, nodeId)) return;
+        await this.bindings.checkTarget(row, sessionId, true);
+        const fresh = await this.hc.terminalGet(address);
+        const current = this.store.getNodeRow(missionId, nodeId);
+        if (!current || !this.idleCandidate(current) || current.sessionBindingState !== row.sessionBindingState) return;
+        if (this.idleAgents.get(address) !== idle || !eligible(fresh) || fresh.turn !== idle.turn) return;
+        if (this.hasPendingAgentWork(missionId, nodeId)) return;
+        this.bindings.sealTerminal(row);
+        this.markAddressIntentionallyKilled(address);
+        try {
+          await this.hc.terminalKill(address);
+        } catch (error) {
+          this.intentionallyKilledAddresses.delete(address);
+          throw error;
+        }
+        this.terminalAddrToNode.delete(address);
+        if (!this.bindings.isCurrent(row)) return;
+        this.store.patchNodeRuntime(missionId, nodeId, {
+          reconcileState: 'stopped', hcStatus: null, idleReleasedAt: now,
+        });
+        this.bumpNodeStatusVersion(missionId, nodeId);
+        this.broadcastMissionEvent(missionId, { type: 'node.idle_released', nodeId });
+        await stripMuhoLabels(this.hc, address).catch(() => {});
+        this.store.appendEvent({
+          missionId, targetNode: nodeId, actorNode: 'system:idle',
+          kind: 'node.idle_released', payload: { address, idleMs: now - idle.since },
+        });
+      }).catch(() => {
+        // Missing native records, concurrent session changes and failed RPCs keep the node live.
+      });
+      this.idleReleases.set(key, release);
+      await release;
+      this.idleReleases.delete(key);
+      this.idleAgents.delete(address);
+    }
+  }
+
   /**
    * Idempotent on-demand recovery for Agent Nodes (triggered when clicking into a Node
    * or right before DeliveryEngine sends a message). Pure Terminal Nodes are skipped.
@@ -3157,10 +3269,18 @@ export class MuhoDaemon {
     reason?: 'shell_fallback' | 'terminal_finished' | 'terminal_missing';
     error?: string;
   }> {
+    const key = `${missionId}:${nodeId}`;
+    const releasing = this.idleReleases.get(key);
+    if (releasing) {
+      const address = this.store.getNodeRow(missionId, nodeId)?.hcAddress;
+      if (address) this.idleAgents.delete(address);
+      await releasing;
+    }
     const nodeRow = this.store.getNodeRow(missionId, nodeId);
     if (!nodeRow) {
       throw new Error(`Node "${nodeId}" not found`);
     }
+    if (nodeRow.hcAddress) this.idleAgents.delete(nodeRow.hcAddress);
     if (nodeRow.client === null) {
       return {
         ok: true,
@@ -3170,7 +3290,6 @@ export class MuhoDaemon {
       };
     }
 
-    const key = `${missionId}:${nodeId}`;
     const inflight = this.nodeRecoveryInflight.get(key);
     if (inflight) {
       return inflight;
@@ -3206,7 +3325,7 @@ export class MuhoDaemon {
       }
 
       let live: HcTerminal | null = null;
-      if (nodeRow.hcAddress) {
+      if (nodeRow.hcAddress && !nodeRow.idleReleasedAt) {
         live = await this.hc.terminalGet(nodeRow.hcAddress).catch(() => null);
       }
       if (!live) {
@@ -8046,6 +8165,7 @@ export class MuhoDaemon {
             rec = await reconcileMission({
               missionId: plan.targetMissionId,
               desiredNodes: this.store.readMissionYaml(plan.targetMissionId).nodes,
+              idleReleased: this.idleReleasedNodes(plan.targetMissionId),
               hc: this.hc,
               effectiveWorkspaces: {
                 [plan.node.id]:
@@ -8220,6 +8340,7 @@ export class MuhoDaemon {
         const result = await reconcileMission({
           missionId: id,
           desiredNodes: missionFile.nodes,
+          idleReleased: this.idleReleasedNodes(id),
           hc: this.hc,
           dryRun,
           respawnStopped,
@@ -8957,6 +9078,7 @@ export class MuhoDaemon {
             const rec = await reconcileMission({
               missionId: id,
               desiredNodes: this.store.readMissionYaml(id).nodes,
+              idleReleased: this.idleReleasedNodes(id),
               hc: this.hc,
               effectiveWorkspaces: this.initialWorkspaces(id),
               herdrSpaceByName,
@@ -11326,6 +11448,7 @@ export class MuhoDaemon {
               rec = await reconcileMission({
                 missionId,
                 desiredNodes: this.store.readMissionYaml(missionId).nodes,
+                idleReleased: this.idleReleasedNodes(missionId),
                 hc: this.hc,
                 herdrSpaceByName,
                 herdrSync: this.activeHerdrSync,
@@ -11638,6 +11761,7 @@ export class MuhoDaemon {
           rec = await reconcileMission({
             missionId,
             desiredNodes: this.store.readMissionYaml(missionId).nodes,
+            idleReleased: this.idleReleasedNodes(missionId),
             hc: this.hc,
             effectiveWorkspaces: {
               [nodeId]:
@@ -13125,6 +13249,8 @@ export class MuhoDaemon {
 
     const ingressSeq = ++this.hcIngressSeq;
     if (ev.type === 'status') {
+      const state = (ev.data?.status as HcTerminal['status'])?.state;
+      if (state !== 'idle' && state !== 'done') this.idleAgents.delete(addr);
       this.latestStatusIngressByAddr.set(addr, ingressSeq);
     }
 
@@ -14318,6 +14444,13 @@ export class MuhoDaemon {
       this.delivery.start();
       this.superagent.startBackgroundPolling();
       await this.startHcEventBridge();
+      this.idleSweepTimer = setInterval(() => {
+        if (this.idleSweep) return;
+        this.idleSweep = this.sweepIdleAgents().catch(() => {
+          this.idleAgents.clear();
+        }).finally(() => { this.idleSweep = null; });
+      }, 60_000);
+      this.idleSweepTimer.unref();
       this.startKanbanWatchers();
       this.sleepMonitorTimer = setInterval(() => {
         if (this.sleepPollInFlight) return;
@@ -14391,7 +14524,7 @@ export class MuhoDaemon {
     const nodeRow = this.store.getNodeRow(data.missionId, data.nodeId);
     return {
       key: `${data.missionId}:${data.nodeId}`,
-      address: nodeRow?.hcAddress ?? null,
+      address: nodeRow?.idleReleasedAt ? null : nodeRow?.hcAddress ?? null,
       label: `Node "${data.nodeId}"`,
     };
   }
@@ -14400,6 +14533,12 @@ export class MuhoDaemon {
     if (ws.data.kind !== 'node_terminal' && ws.data.kind !== 'operator_terminal') return;
     if (ws.data.closed || ws.readyState !== 1) return;
     const { cols, rows, observe, history } = ws.data;
+    if (ws.data.kind === 'node_terminal') {
+      const { missionId, nodeId } = ws.data;
+      const releasing = this.idleReleases.get(`${missionId}:${nodeId}`);
+      if (releasing) await releasing;
+      if (ws.data.closed || ws.readyState !== 1) return;
+    }
     const target = this.resolveTerminalWsTarget(ws.data);
     if (!target.address) {
       ws.send(
@@ -14410,6 +14549,7 @@ export class MuhoDaemon {
     }
 
     const key = target.key;
+    this.idleAgents.delete(target.address);
     const peers = this.terminalSocketsByNode.get(key) ?? new Set();
     peers.add(ws);
     this.terminalSocketsByNode.set(key, peers);
@@ -14962,6 +15102,10 @@ export class MuhoDaemon {
   }
 
   async stop(): Promise<void> {
+    if (this.idleSweepTimer) clearInterval(this.idleSweepTimer);
+    this.idleSweepTimer = null;
+    this.idleAgents.clear();
+    await this.idleSweep;
     await this.memory.stop();
     await this.feishu.stop();
     for (const t of this.startupTrustTimers.values()) {

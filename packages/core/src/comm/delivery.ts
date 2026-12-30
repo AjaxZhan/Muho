@@ -835,7 +835,7 @@ export class DeliveryEngine {
       const ensureForPendingWork = () => {
         if (!noticeOnly) void this.onEnsureAgentAlive?.(missionId, toNode)?.catch(() => {});
       };
-      if (!nodeRow.hcAddress) {
+      if (nodeRow.idleReleasedAt || !nodeRow.hcAddress) {
         if (nodeRow.reconcileState !== 'machine_offline') {
           ensureForPendingWork();
         }

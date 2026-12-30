@@ -90,6 +90,101 @@ function ui(session_id: string, muho_sequence: number, source = 'switch') {
   return { session_id, muho_sequence, source, muho_foreground: true };
 }
 
+const twoHours = 2 * 60 * 60 * 1000;
+
+async function detachedAgent(client: 'codex' | 'agy' | 'claude') {
+  const f = await fixture(client, 'root');
+  expect((await f.post('/reconcile', {})).ok).toBe(true);
+  const address = f.row().hcAddress!;
+  f.daemon.store.patchNodeRuntime('lab', 'worker', { hcStatus: 'idle' });
+  f.hc.setTerminalStatus(address, { state: 'idle', app: client === 'agy' ? 'antigravity' : client });
+  f.hc.execHandler = () => ({
+    code: 0, signal: null, stderr: '', timed_out: false, truncated: false, ms: 1,
+    stdout: Buffer.from(JSON.stringify({ sessionId: 'root', logPath: '/tmp/root.jsonl' })).toString('base64'),
+  });
+  return { f, address };
+}
+
+for (const client of ['codex', 'agy', 'claude'] as const) {
+  test(client + ' releases only after two idle hours and resumes once across Server restart', async () => {
+    const { f, address } = await detachedAgent(client);
+    await f.daemon.sweepIdleAgents(0);
+    await f.daemon.sweepIdleAgents(twoHours - 1);
+    expect((await f.hc.terminalGet(address)).state).toBe('live');
+    await f.daemon.sweepIdleAgents(twoHours);
+    expect((await f.hc.terminalGet(address)).state).toBe('finished');
+    expect(f.row().idleReleasedAt).toBe(twoHours);
+    expect(f.yamlId()).toBe('root');
+    await f.hc.terminalRm(address);
+    await f.restartServer();
+    expect((await f.post('/reconcile?respawn_stopped=true', {})).ok).toBe(true);
+    expect(f.row().idleReleasedAt).toBe(twoHours);
+    const [entered, delivered] = await Promise.all([
+      f.daemon.ensureAgentNodeAlive('lab', 'worker'),
+      f.daemon.ensureAgentNodeAlive('lab', 'worker', { trigger: 'delivery' }),
+    ]);
+    expect(entered.action).toBe('resume');
+    expect(delivered.address).toBe(entered.address);
+    expect(f.hc.getTerminalArgv(entered.address!)).toContain('root');
+    expect(f.row().idleReleasedAt).toBeNull();
+  });
+}
+
+test('activity, blocked prompts, unverified sessions and failed kills protect the running terminal', async () => {
+  const { f, address } = await detachedAgent('codex');
+  const term = await f.hc.terminalGet(address);
+  await f.daemon.sweepIdleAgents(0);
+  term.turn++;
+  await f.daemon.sweepIdleAgents(twoHours);
+  expect(term.state).toBe('live');
+  term.status = { app: 'codex', state: 'blocked', kind: 'permission' };
+  await f.daemon.sweepIdleAgents(2 * twoHours);
+  term.status = { app: 'codex', state: 'done' };
+  await f.daemon.sweepIdleAgents(3 * twoHours);
+  const verify = f.hc.execHandler;
+  f.hc.execHandler = undefined;
+  await f.daemon.sweepIdleAgents(4 * twoHours);
+  expect(term.state).toBe('live');
+  f.hc.execHandler = verify;
+  f.hc.terminalKill = async () => { throw new Error('offline'); };
+  await f.daemon.sweepIdleAgents(5 * twoHours);
+  await f.daemon.sweepIdleAgents(6 * twoHours);
+  expect(f.row().idleReleasedAt).toBeNull();
+  expect(term.labels['muho.node']).toBe('worker');
+});
+
+test('queued work wakes a released Agent and is delivered once to the replacement', async () => {
+  const { f, address } = await detachedAgent('codex');
+  await f.daemon.sweepIdleAgents(0);
+  await f.daemon.sweepIdleAgents(twoHours);
+  expect(f.row().idleReleasedAt).toBe(twoHours);
+  f.daemon.delivery.enqueueMessage({
+    missionId: 'lab', fromNode: 'user:web', toNode: 'worker', content: 'verify after wake',
+  });
+  for (let attempt = 0; attempt < 100 && f.row().idleReleasedAt; attempt++) {
+    await Bun.sleep(20);
+  }
+  expect(f.row().hcAddress).not.toBe(address);
+  await f.daemon.delivery.flushTarget('lab', 'worker');
+  await f.daemon.delivery.flushTarget('lab', 'worker');
+  expect(f.hc.sentMessages).toHaveLength(1);
+  expect(f.row().hcAddress).toBe(f.hc.sentMessages[0]!.terminal);
+  expect(f.hc.sentMessages[0]?.text).toContain('verify after wake');
+});
+
+test('new activity during native session verification cancels idle release', async () => {
+  const { f, address } = await detachedAgent('agy');
+  await f.daemon.sweepIdleAgents(0);
+  const verify = f.hc.execHandler!;
+  f.hc.execHandler = (params) => {
+    f.hc.setTerminalStatus(address, { app: 'antigravity', state: 'working' });
+    return verify(params);
+  };
+  await f.daemon.sweepIdleAgents(twoHours);
+  expect((await f.hc.terminalGet(address)).status?.state).toBe('working');
+  expect(f.row().idleReleasedAt).toBeNull();
+});
+
 for (const client of HARNESS_CLIENT_IDS) {
   test(client + ' keeps the root through delegation, new, resume and archive', async () => {
     const f = await fixture(client);

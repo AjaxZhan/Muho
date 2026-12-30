@@ -89,6 +89,7 @@ export function mergeSnapshotNodeRuntime(
       reconcileState: prev.reconcileState,
       statusReason: prev.statusReason,
       agentLost: prev.agentLost,
+      idleReleasedAt: prev.idleReleasedAt,
       agentLostReason: prev.agentLostReason,
       lastTurn: prev.lastTurn,
       completionId: prev.completionId,
@@ -170,6 +171,7 @@ export function applyWsNodeStatus(
       ...node,
       hc: { ...node.hc, paneId: nextPaneId },
       status: payload.status,
+      ...(node.idleReleasedAt && payload.reconcileState === 'synced' ? { idleReleasedAt: null } : {}),
       reconcileState: payload.reconcileState,
       ...(typeof payload.agentLost === 'boolean'
         ? { agentLost: payload.agentLost, agentLostReason: payload.agentLostReason ?? null }
@@ -206,6 +208,7 @@ export function applyWsNodeStatus(
     ...node,
     hc: { ...node.hc, paneId: nextPaneId },
     status: payload.status,
+    ...(node.idleReleasedAt && payload.reconcileState === 'synced' ? { idleReleasedAt: null } : {}),
     reconcileState: payload.reconcileState,
     ...(typeof payload.agentLost === 'boolean'
       ? { agentLost: payload.agentLost, agentLostReason: payload.agentLostReason ?? null }

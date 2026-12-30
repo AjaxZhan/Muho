@@ -94,7 +94,7 @@ export class SessionBindingService {
 
   private readonly operations = new Set<string>();
   private readonly legacyChecks = new Set<string>();
-  private readonly archiving = new Set<string>();
+  private readonly sealed = new Set<string>();
   private readonly observations = new Map<string, Promise<boolean>>();
   private readonly legacyCandidates = new Map<
     string,
@@ -106,10 +106,14 @@ export class SessionBindingService {
     return this.operations.has(key) || this.legacyChecks.has(key);
   }
 
-  /** Once destructive archive cleanup starts, the selected transcript is sealed. */
-  sealArchive(row: NodeRow) {
+  /** Pin the selected transcript until the exclusive terminal cleanup finishes. */
+  sealTerminal(row: NodeRow) {
     this.assertCurrent(row);
-    this.archiving.add(row.missionId + ':' + row.id);
+    const target = row.missionId + ':' + row.id;
+    if (this.observations.has(target + ':' + row.sessionLaunchId)) {
+      throw new SessionConflict('A foreground session report is still being verified. Retry.');
+    }
+    this.sealed.add(target);
   }
 
   async exclusive<T>(missionId: string, nodeId: string, action: () => Promise<T>): Promise<T> {
@@ -123,7 +127,7 @@ export class SessionBindingService {
       if (pending) await pending;
       return await action();
     } finally {
-      this.archiving.delete(target);
+      this.sealed.delete(target);
       this.operations.delete(target);
     }
   }
@@ -240,7 +244,7 @@ export class SessionBindingService {
   private commit(row: NodeRow, selection: Selection): boolean {
     const { missionId, id: nodeId } = row;
     const { id, path, state, sequence, reason } = selection;
-    if (this.archiving.has(missionId + ':' + nodeId)) return false;
+    if (this.sealed.has(missionId + ':' + nodeId)) return false;
     const changed =
       id !== row.sessionId || path !== row.rolloutPath || state !== row.sessionBindingState;
     const committed = this.store.db.transaction(
@@ -317,7 +321,7 @@ export class SessionBindingService {
 
   /** Returns false for internal events, so they also skip primary-only instructions. */
   async observe(row: NodeRow, launchId: string | null, body: Hook): Promise<boolean> {
-    if (!row.client || this.archiving.has(row.missionId + ':' + row.id)) return false;
+    if (!row.client || this.sealed.has(row.missionId + ':' + row.id)) return false;
     const path = transcriptPath(body, row.client);
     if (path && !this.validPath(path))
       throw new InvalidTranscript('Invalid or disallowed transcript_path in SessionStart hook');

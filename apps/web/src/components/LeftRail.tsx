@@ -347,7 +347,7 @@ function summarizeMissionStatuses(mission: Mission) {
       needHuman += 1;
       needHumanNodeIds.add(n.id);
     } else if (getNodeDisplayStatus(n) === 'done') done += 1;
-    else if (n.status === 'disconnected') disconnected += 1;
+    else if (n.status === 'disconnected' && !n.idleReleasedAt) disconnected += 1;
     else idle += 1;
   }
   const openInboxItems = mission.inboxItems.filter((i) => !i.resolved && !i.autoResolved);
@@ -1703,7 +1703,11 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                     <GripVertical className="size-3.5" />
                                   </span>
                                 )}
-                                <StatusDot status={getNodeDisplayStatus(node)} size="sm" />
+                                {node.idleReleasedAt ? (
+                                  <span className="text-[11px] text-muted" title={tr('空闲两小时后已释放进程，点击恢复原会话')}>
+                                    {tr('已休眠')}
+                                  </span>
+                                ) : <StatusDot status={getNodeDisplayStatus(node)} size="sm" />}
                                 <NodeAppIcon node={node} />
                                 <span className="truncate text-[13.5px]">{displayName}</span>
                                 {isSplitNode && (

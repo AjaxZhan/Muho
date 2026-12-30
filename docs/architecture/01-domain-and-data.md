@@ -84,6 +84,8 @@ $MUHO_HOME/
 
 ### 主会话绑定与迁移
 
+`nodes.idle_released_at` 是可空的毫秒时间戳。旧库迁移后为 NULL。回收时保留主会话、工作区和上次终端坐标，用于恢复时替换原 Herdr 标签页。重新绑定运行中的终端或更换会话配置时清空时间戳。
+
 `nodes` 新增可空的 `session_launch_id` 和 `session_binding_state`，以及初值为 0 的 `binding_version`、`session_sequence`、`session_yaml_pending`。旧节点保留原 ID。一个节点在任意时刻至多有一个主会话，原生子代理由 Harness 持有。选择变化同步提交当前 ID、路径、镜像指针和 `session.binding` 审计事件，事件复用现有账本，记录前后 ID、原因、状态、启动标识与版本。SQLite 提交后按最新版本原子更新 YAML，失败时通过待写标记在后续刷新或启动时重试。新 ID 缺失路径时清理旧指针。镜像读取按代次、路径和游标核对，切换期间的旧结果作废。
 
 ### 可选长期记忆

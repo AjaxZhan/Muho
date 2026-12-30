@@ -41,6 +41,12 @@ diagram: ../diagrams/03-reconcile-state-machine.html
 | **`machine_offline`** | `hc machine.list()` 报告 `needs_login` / `unreachable` | **绝不标为 `stopped`**！暂停投递与镜像，向 Priority Inbox 推送 `hc machine login <m>` 卡片，机器恢复后自动重连隧道 |
 | **`orphaned`** | `hc` 有带 `muho.mission` 标签的活终端但 yaml 已删 | 绝不静默误杀，提供【收编回 yaml】或【终止】 |
 
+### 4.1 空闲进程回收
+
+Server 每分钟检查活跃 Mission 中由 Muho 启动、支持原生恢复且可靠上报 OSC 7501 的 Agent（Codex、AGY、Claude）。自首次观察到终端没有 Muho PTY 连接且原生状态为 `idle` 或 `done` 开始计时。出现工作、阻塞、终端接入、回合变化或会话切换时重新计时。Server 重启后重新观察尚在运行的节点。
+
+满两小时后在会话锁中核验原生主会话、地址、标签、应用、回合和状态。跳过常驻 Dispatcher、接管、中断、活动任务、未决 Inbox、排队消息和待核实投递。核验失败时保留进程。回收成功记录 `node.idle_released`，节点沿用 `stopped`，常规 Reconcile 和新增节点都跳过已回收的进程。打开节点或投递实际工作时通过 `ensure-alive` 按原会话恢复，并发恢复共用一次启动。
+
 ## 5. 捕获未跟踪文件的安全 Turn Diff 快照
 `git stash create` 会丢弃新建未跟踪文件（如新建的 `rebuttal.md`）。Muho 改用**隔离临时索引 + 大文件过滤**：
 - 在节点启动时记录 `refs/muho/<m>/<n>/base`；每次 `hc` 推送 `Terminal.turn` 递增时，经 `machine.exec` 以 `GIT_INDEX_FILE=/tmp/muho-idx-...` 执行 `git read-tree HEAD` + 排除 `*.pt / *.pth / *.ckpt / *.safetensors / >5MB` 的 `git add -A` + `git write-tree`，写入 `refs/muho/<m>/<n>/turn-<N>`。

@@ -253,7 +253,7 @@ export class SessionArchiveService {
       mirrorRelPath = globalMirror;
     }
 
-    this.bindings.sealArchive(selected);
+    this.bindings.sealTerminal(selected);
 
     // Step 2: Handle git-worktree cleanup safely (NEVER touch non-worktree business directories)
     let worktreePreserved = false;

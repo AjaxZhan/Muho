@@ -2577,7 +2577,7 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
     // Multi-mission rail: focuses active mission, keeps node row hover clean (Pin + More, no inline split icon), folds >24h cold idle nodes
     const primaryNodes: MuhoNode[] = [
       { ...makeMinimalNode('active-worker', null), status: 'working', lastActiveAt: now - 60_000 },
-      { ...makeMinimalNode('fresh-idle', null), status: 'idle', lastActiveAt: now - 30 * 60_000 },
+      { ...makeMinimalNode('fresh-idle', null), status: 'disconnected', idleReleasedAt: now, lastActiveAt: now - 30 * 60_000 },
       { ...makeMinimalNode('fresh-done', null), status: 'done', lastActiveAt: now - 2 * 60 * 60_000 },
       { ...makeMinimalNode('cold-1', null), status: 'idle', lastActiveAt: oldTs },
       {
@@ -2652,6 +2652,7 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
       />,
     );
     expect(smartHtml).toContain('mission-navigation-compact');
+    expect(smartHtml).toContain('空闲两小时后已释放进程，点击恢复原会话');
     // Kanban and Audit tabs hide noisy numeric counts while Workbench keeps node count
     expect(smartHtml).not.toContain('>95<');
     expect(smartHtml).not.toContain('>100<');
