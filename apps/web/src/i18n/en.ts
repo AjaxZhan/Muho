@@ -2824,6 +2824,7 @@ export const english = {
   '{0}{1} · {2} ({3}) — Alt+点击右侧分屏，右键打开菜单': '{0}{1} · {2} ({3}) — Alt+Click to split right, right-click for menu',
   '打开文件视图': 'Open Files View',
   '当前没有可分屏的其他会话': 'No other sessions available to split',
+  '最多同时显示 {0} 个节点，请先关闭一个分屏': 'Up to {0} nodes can be visible at once. Close a split pane first.',
   '分屏': 'Split',
   '分屏查看另一个会话 (⌘\\)': 'Split view with another session (⌘\\)',
   '分屏会话': 'Split Session',

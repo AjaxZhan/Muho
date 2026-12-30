@@ -50,6 +50,7 @@ export interface PositionedDivider {
 }
 
 export const MAX_SPLIT_LEAVES = 8;
+export const MAX_NODE_TABS = 3;
 export const MIN_SPLIT_RATIO = 0.15;
 export const MAX_SPLIT_RATIO = 0.85;
 
@@ -108,6 +109,22 @@ export function getVisibleNodeIds(node: PaneLayoutNode): Set<string> {
     }
   }
   return ids;
+}
+
+/** Protect the new layout, then keep recent background terminals in their original tab order. */
+export function nextNodeTabs(
+  previous: string[],
+  visible: Set<string>,
+  recent: string[],
+  adopted: string[] = [],
+): string[] {
+  const tabs = new Set([...previous, ...adopted, ...visible]);
+  const keep = new Set(visible);
+  for (const id of [...adopted, ...recent, ...previous.slice().reverse()]) {
+    if (keep.size >= MAX_NODE_TABS) break;
+    if (tabs.has(id)) keep.add(id);
+  }
+  return [...tabs].filter(id => keep.has(id));
 }
 
 export function isSameContent(a: PaneContent, b: PaneContent): boolean {

@@ -44,6 +44,8 @@ import {
   findLeafById,
   findLeafByNodeId,
   getVisibleNodeIds,
+  MAX_NODE_TABS,
+  nextNodeTabs,
   PaneContent,
   PaneLayoutNode,
   pruneInvalidNodeLeaves,
@@ -2670,37 +2672,51 @@ export const App: React.FC<AppProps> = ({
     });
   };
 
+  const applyNodeLayout = useCallback(
+    (tree: PaneLayoutNode, leafId: string, nodeId: string, adopted?: string[]) => {
+      const visible = getVisibleNodeIds(tree);
+      if (visible.size > MAX_NODE_TABS) {
+        pushToast({ tone: 'warning', title: tr('最多同时显示 {0} 个节点，请先关闭一个分屏', MAX_NODE_TABS) });
+        return;
+      }
+      const recent = recentNodes.filter(item => item.missionId === activeMissionId).map(item => item.nodeId);
+      setOpenNodeTabs(prev => nextNodeTabs(prev, visible, recent, adopted));
+      setSelectedNodeId(nodeId);
+      setPaneTree(tree);
+      focusLeafWithTerminal(leafId);
+    },
+    [activeMissionId, recentNodes, focusLeafWithTerminal, pushToast],
+  );
+
   const handleOpenNodeTab = useCallback(
-    (nodeId: string) => {
+    (nodeId: string, adopted?: string[]) => {
       closeAllOverlays();
       setActiveView('console');
       setActiveTab('topology');
-      setSelectedNodeId(nodeId);
-      setOpenNodeTabs((prev) => (prev.includes(nodeId) ? prev : [...prev, nodeId]));
       const curTree = paneTreeRef.current;
       const existingLeaf = findLeafByNodeId(curTree, nodeId);
       if (existingLeaf) {
         if (zoomedLeafId && zoomedLeafId !== existingLeaf.id) {
           setZoomedLeafId(existingLeaf.id);
         }
-        focusLeafWithTerminal(existingLeaf.id);
+        applyNodeLayout(curTree, existingLeaf.id, nodeId, adopted);
         return;
       }
       const leaves = collectLeaves(curTree);
       const curFocused = findLeafById(curTree, focusedLeafIdRef.current) ?? leaves[0];
-      // Avoid overwriting a companion Files or Activity pane when clicking a node tab.
-      const preferredTarget =
-        curFocused && (curFocused.content.kind === 'node' || curFocused.content.kind === 'topology' || curFocused.content.kind === 'picker')
-          ? curFocused
-          : leaves.find((l) => l.content.kind === 'node' || l.content.kind === 'topology' || l.content.kind === 'picker') ?? curFocused;
-      if (!preferredTarget) {
-        resetPaneTree({ kind: 'node', nodeId });
-        return;
-      }
-      setPaneTree(setLeafContent(curTree, preferredTarget.id, { kind: 'node', nodeId }));
-      focusLeafWithTerminal(preferredTarget.id);
+      // At capacity, reuse a terminal pane even when focus is on the topology or picker.
+      const atCapacity = getVisibleNodeIds(curTree).size >= MAX_NODE_TABS;
+      const canReplace = (leaf: typeof curFocused) => leaf && (
+        leaf.content.kind === 'node' ||
+        (!atCapacity && (leaf.content.kind === 'topology' || leaf.content.kind === 'picker'))
+      );
+      const target = canReplace(curFocused) ? curFocused : leaves.find(canReplace) ?? curFocused;
+      if (!target) return;
+      if (zoomedLeafId && zoomedLeafId !== target.id) setZoomedLeafId(target.id);
+      const next = setLeafContent(curTree, target.id, { kind: 'node', nodeId });
+      applyNodeLayout(next, target.id, nodeId, adopted);
     },
-    [closeAllOverlays, zoomedLeafId, focusLeafWithTerminal, resetPaneTree]
+    [closeAllOverlays, zoomedLeafId, applyNodeLayout]
   );
 
   const handleCloseNodeTab = useCallback((nodeId: string) => {
@@ -2800,15 +2816,15 @@ export const App: React.FC<AppProps> = ({
         return;
       }
       if (nextContent.kind === 'node') {
-        const nid = nextContent.nodeId;
-        setOpenNodeTabs((prev) => (prev.includes(nid) ? prev : [...prev, nid]));
-        setSelectedNodeId(nid);
+        applyNodeLayout(res.root, res.newLeafId, nextContent.nodeId);
+        return;
       }
       setPaneTree(res.root);
       focusLeafWithTerminal(res.newLeafId);
     },
     [
       closeAllOverlays,
+      applyNodeLayout,
       openNodeTabs,
       activeMission,
       activePane,
@@ -2835,13 +2851,13 @@ export const App: React.FC<AppProps> = ({
     (leafId: string, content: PaneContent) => {
       if (content.kind === 'files') setSplitFilesMounted(true);
       if (content.kind === 'node') {
-        setOpenNodeTabs((prev) => (prev.includes(content.nodeId) ? prev : [...prev, content.nodeId]));
-        setSelectedNodeId(content.nodeId);
+        applyNodeLayout(setLeafContent(paneTreeRef.current, leafId, content), leafId, content.nodeId);
+        return;
       }
       setPaneTree((prev) => setLeafContent(prev, leafId, content));
       focusLeafWithTerminal(leafId);
     },
-    [focusLeafWithTerminal]
+    [applyNodeLayout, focusLeafWithTerminal]
   );
 
   const handleUpdateSplitRatio = useCallback((splitId: string, ratio: number) => {
@@ -3679,10 +3695,11 @@ export const App: React.FC<AppProps> = ({
     }
   }, [hasFilesSplit]);
 
-  // Prune any node leaves deleted/disappeared from the active Mission snapshot
+  // Removed nodes must not occupy tab slots or be chosen as a fallback on close.
   useEffect(() => {
     if (!activeMission) return;
     const validIds = new Set(activeMission.nodes.map((n) => n.id));
+    setOpenNodeTabs(prev => prev.every(id => validIds.has(id)) ? prev : prev.filter(id => validIds.has(id)));
     setPaneTree((prev) => pruneInvalidNodeLeaves(prev, validIds));
   }, [activeMission]);
 
@@ -4607,16 +4624,7 @@ export const App: React.FC<AppProps> = ({
       await refreshActiveMissionFromDaemon(missionId);
       const adoptedIds = (res.adopted ?? []).map((n) => n.id).filter(Boolean);
       const firstId = adoptedIds[0];
-      if (firstId) {
-        setOpenNodeTabs((prev) => {
-          const next = [...prev];
-          for (const id of adoptedIds) {
-            if (!next.includes(id)) next.push(id);
-          }
-          return next;
-        });
-        handleOpenNodeTab(firstId);
-      }
+      if (firstId) handleOpenNodeTab(firstId, adoptedIds);
       pushToast({
         tone: 'success',
         title: tr('已无损接入 {0} 个现有终端', adoptedIds.length || items.length),

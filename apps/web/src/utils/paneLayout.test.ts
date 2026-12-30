@@ -7,12 +7,27 @@ import {
   cycleLeaf,
   equalizeSplits,
   findAdjacentLeaf,
+  nextNodeTabs,
   pruneInvalidNodeLeaves,
   setLeafContent,
   splitLeaf,
   swapTwoLeaves,
   updateSplitRatio,
 } from './paneLayout';
+
+test('a fourth tab evicts the least recently used background terminal without reordering tabs', () => {
+  const previous = ['a', 'b', 'c'];
+  const recent = ['a', 'c', 'closed', 'b'];
+  expect(nextNodeTabs(previous, new Set(['a']), recent)).toEqual(previous);
+  expect(nextNodeTabs(previous, new Set(['d']), recent)).toEqual(['a', 'c', 'd']);
+  expect(nextNodeTabs(previous, new Set(['b', 'd']), recent)).toEqual(['a', 'b', 'd']);
+});
+
+test('batch adoption keeps visible splits and the first new terminals within the tab limit', () => {
+  const adopted = ['a', 'b', 'c', 'd'];
+  expect(nextNodeTabs([], new Set(['a']), [], adopted)).toEqual(['a', 'b', 'c']);
+  expect(nextNodeTabs(['x', 'y'], new Set(['x', 'a']), ['y'], adopted)).toEqual(['x', 'a', 'b']);
+});
 
 describe('paneLayout binary split tree engine', () => {
   test('splits right, down, left, up into exact non-overlapping rects and navigates spatially', () => {
