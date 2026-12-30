@@ -147,6 +147,11 @@ async function setup(empty = false) {
         body: body && JSON.stringify(body),
       }),
     control,
+    memoryTools: (body: object) => fetch(info.url + '/api/ui/superagent/openviking/tools', {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + info.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    }),
     task: (action: string, body: object, expected = 0) =>
       cli(['superagent', 'task', action, '-'], true, expected, JSON.stringify(body)),
     url: info.url,
@@ -191,6 +196,88 @@ test('OpenViking is opt-in, protects credentials and preserves damaged config', 
   expect(daemon.memory.status().invalid).toBe(true);
   expect((await memoryApi('PUT', config)).status).toBe(400);
   expect(readFileSync(file, 'utf8')).toBe('{broken');
+});
+
+test('OpenViking tools restrict commands, keep keys on stdin, and verify installation', async () => {
+  const { memoryTools, hc } = await setup();
+  let connected = false;
+  let installed = false;
+  const key = 'private-test-key';
+  const commands: string[] = [];
+  hc.execHandler = async params => {
+    const cmd = params.argv!.join(' ');
+    commands.push(cmd);
+    let output = '';
+    if (cmd.includes('scan-complete')) {
+      output = 'tool:ov\ntool:node\ntool:codex\ntool:claude\nscan-complete';
+      if (installed) output += '\nplugin:codex\nenabled:codex';
+    }
+    if (cmd.includes('ov config add')) {
+      connected = Buffer.from(params.input!, 'base64').toString() === key && cmd.includes('--api-key-stdin');
+    }
+    if (cmd.includes('ov config show')) output = JSON.stringify({result: {url: 'https://ov.example', api_key: key}});
+    if (cmd.includes('ov --version')) output = 'openviking 0.6.0';
+    if (cmd.includes('openviking.ai/install')) installed = params.argv?.at(-1) === 'codex';
+    if (cmd.includes('claude plugin list')) output = '[{"id":"openviking-memory@openviking","enabled":false}]';
+    return { code: 0, signal: null, stdout: Buffer.from(output).toString('base64'),
+      stderr: Buffer.from(key).toString('base64'), truncated: false, timed_out: false, ms: 1 };
+  };
+  const machine = 'local';
+  expect((await memoryTools({ action: 'install', machine, target: 'codex;exit' })).status).toBe(400);
+  expect((await memoryTools({ action: 'inspect', machine: 'unregistered' })).status).toBe(400);
+  expect(commands).toHaveLength(0);
+  const state = await (await memoryTools({ action: 'connect', machine, endpoint: 'https://ov.example', apiKey: key })).json();
+  expect(connected).toBe(true);
+  expect(commands.join(' ')).not.toContain(key);
+  expect(JSON.stringify(state)).not.toContain(key);
+  expect(state.version).toBe('0.6.0');
+  expect(state.plugins.codex).toBe('missing');
+  expect(state.plugins.claude).toBe('disabled');
+  const next = await (await memoryTools({action: 'install', machine, target: 'codex'})).json();
+  expect(next.plugins.codex).toBe('enabled');
+});
+
+test('OpenViking managed plugins scope new processes, exclude envelopes and locate the same folder', async () => {
+  const { memoryApi, restart } = await setup();
+  const second = MissionFileSchema.parse({ version: 1, mission: { id: 'paper', name: 'Paper' }, nodes: [] });
+  daemon.store.createMission(second);
+  const env = (id: string | null) => daemon.memory.pluginEnv('codex', id);
+  expect(env('demo')).toEqual({});
+  const save = async (scope: string, missions: string[] | null = null) => {
+    const response = await memoryApi('PUT', {
+      revision: daemon.memory.status().revision,
+      enabled: false, endpoint: 'http://127.0.0.1:1933', missions,
+      plugin: { scope, filter: true, userOnly: true },
+    });
+    expect(response.status).toBe(200);
+  };
+  await save('mission');
+  const initial = env('demo');
+  expect(initial.OPENVIKING_PEER_ID).toMatch(/^muho-[a-f0-9]{32}$/);
+  expect(env('paper').OPENVIKING_PEER_ID).not.toBe(initial.OPENVIKING_PEER_ID);
+  expect(initial.OPENVIKING_RECALL_PEER_SCOPE).toBe('actor');
+  expect(initial.OPENVIKING_CAPTURE_ASSISTANT_TURNS).toBe('0');
+  expect(initial.OPENVIKING_RECALL_QUERY_FILTERS).toBe(initial.OPENVIKING_CAPTURE_FILTERS);
+  const filter = new RegExp(initial.OPENVIKING_CAPTURE_FILTERS!.split('#')[1]!, 'i');
+  for (const text of ['<muho_msg id="1">', '  <muho_inbox mission="demo">', '[muho_batch id=SAB-1]', '<muho_event>']) {
+    expect(filter.test(text)).toBe(true);
+  }
+  expect(filter.test('请说明 <muho_msg> 的格式')).toBe(false);
+  expect(daemon.memory.pluginEnv('terminal', 'demo')).toEqual({});
+  expect(env(null).OPENVIKING_BYPASS_SESSION).toBe('1');
+  expect(daemon.memory.locations('demo').paths[0]?.uri).toBe(
+    'viking://~/peers/' + initial.OPENVIKING_PEER_ID + '/memories/',
+  );
+  await restart();
+  expect(env('demo')).toEqual(initial);
+  await save('shared');
+  expect(env('paper').OPENVIKING_PEER_ID).toBe(env('demo').OPENVIKING_PEER_ID);
+  await save('mission', ['paper']);
+  expect(env('demo').OPENVIKING_AUTO_CAPTURE).toBe('0');
+  await save('off');
+  expect(env('paper').OPENVIKING_AUTO_RECALL).toBe('0');
+  await save('inherit');
+  expect(env('demo')).toEqual({});
 });
 
 test('OpenViking scopes Router and Node recall, syncs verified work and resumes a lost receipt', async () => {
@@ -274,6 +361,7 @@ test('OpenViking scopes Router and Node recall, syncs verified work and resumes 
       roundId: round.roundId, coveredEntryIds: [a.entry_id], conclusion: '已检查', evidence: '服务正常',
     });
     expect(daemon.memory.status().pending).toBe(2);
+    expect(daemon.memory.locations('demo').paths[0]?.kind).toBe('bot');
     await Promise.all([daemon.memory.flush(), daemon.memory.flush()]);
     expect(writes).toBe(1);
     expect(messages.map(m => m.role)).toEqual(['user', 'assistant']);

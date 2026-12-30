@@ -1,5 +1,5 @@
 import { useId } from 'react';
-import { ArrowRight, Check, ChevronDown, ChevronRight, Plus, SlidersHorizontal } from 'lucide-react';
+import { ArrowRight, Brain, Check, ChevronDown, ChevronRight, Plus, SlidersHorizontal } from 'lucide-react';
 import { tr } from '../i18n';
 import type { Mission, ConsoleTab } from '../types/muho';
 import { MissionMonogram } from './MissionMonogram';
@@ -14,6 +14,7 @@ interface MissionNavigationProps {
   onChangeTab: (tab: ConsoleTab) => void;
   onSelectMission: (missionId: string) => void;
   onSelectOverview: () => void;
+  onOpenMemory?: (missionId: string) => void;
   onEditMission?: (missionId: string) => void;
   onOpenWizard: () => void;
 }
@@ -26,6 +27,7 @@ export function MissionNavigation({
   onChangeTab,
   onSelectMission,
   onSelectOverview,
+  onOpenMemory,
   onEditMission,
   onOpenWizard,
 }: MissionNavigationProps) {
@@ -65,6 +67,13 @@ export function MissionNavigation({
             <ChevronDown size={14} />
           </span>
         </button>
+        {onOpenMemory && (
+          <button type="button" className="mission-settings"
+            title={tr('查看 {0} 的记忆', missionName)}
+            onClick={() => { setOpen(false); onOpenMemory(mission.id); }}>
+            <Brain size={15} />
+          </button>
+        )}
         {onEditMission && (
           <button
             type="button"

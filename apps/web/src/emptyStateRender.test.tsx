@@ -1,5 +1,8 @@
 import { RequirementReview, requirementLabel } from './components/RequirementReview';
 import { OpenVikingPanel } from './components/superagent/OpenVikingPanel';
+import { MemoryMachinePanel } from './components/superagent/MemoryMachinePanel';
+import { studioLocation } from './components/superagent/MemoryLocations';
+import { SettingsView } from './components/SettingsView';
 import { describe, expect, test } from 'bun:test';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -75,6 +78,21 @@ test('OpenViking renders before settings arrive with an empty Mission list', () 
   const html = renderToStaticMarkup(<OpenVikingPanel missions={[]} />);
   expect(html).toContain('OpenViking');
   expect(html).not.toContain('undefined');
+  const noop = () => {};
+  const settings = renderToStaticMarkup(<SettingsView missions={[]} initialSection="memory"
+    onClose={noop} onChangeTheme={noop} theme="frost-light" daemonConnected />);
+  expect(settings).toContain('执行机与记忆插件');
+  const panel = renderToStaticMarkup(<MemoryMachinePanel machine="local" machines={['local']}
+    onChange={noop} onStatus={noop} state={{machine: 'local', version: null, hasNode: true, online: false,
+      hasServer: false, hasUv: false, endpoint: null, hasCli: true, plugins: {codex: 'future' as never} }} />);
+  expect(panel).toContain('未知');
+  expect(panel).not.toContain('undefined');
+  const uri = 'viking://~/peers/muho-demo/memories/';
+  const link = new URL(studioLocation('https://ov.example/proxy/', uri)!);
+  expect(link.pathname).toBe('/proxy/studio/filesystem');
+  expect(link.searchParams.get('uri')).toBe(uri);
+  expect(studioLocation('https://user:pass@ov.example', uri)).toBeUndefined();
+  expect(studioLocation('javascript:alert(1)', uri)).toBeUndefined();
 });
 
 function makeEmptyMission(id = 'empty-mission', nodes: MuhoNode[] = []): Mission {

@@ -28,7 +28,9 @@ muho superagent history --search "消融"
 
 总控对话一聊就是几天，上下文越滚越大既烧钱又丢 Prompt Cache。Muho Bot 的解法很克制：
 - **空闲自动轮转**：每累计 `40` 轮对话（可调），在空闲时切一个干净新会话，保证单周期内前缀只追加不篡改，吃满 Prefix Cache。
-- **自动召回 + 长期笔记**：每次发新消息前，Server 会从 SQLite 自动带出同来源、同 Mission 的近期记录和关键词片段；跨 Mission 的长期人工笔记放在 `$MUHO_HOME/superagent/MEMORY.md`（也可在设置里按需接入 OpenViking）。
+- **自动召回 + 长期笔记**：每次发新消息前，Server 会从 SQLite 自动带出同来源、同 Mission 的近期记录和关键词片段；跨 Mission 的长期人工笔记放在 `$MUHO_HOME/superagent/MEMORY.md`（也可在「设置 → 记忆 → Muho Bot 记忆」按需接入 OpenViking）。
+
+在「设置 → 记忆」选择执行机，安装 OpenViking CLI、配置连接并安装对应 Agent 的官方插件。要按项目回忆，可选「个人偏好 + 当前 Mission」，勾选「过滤 Muho 内部通信」，保存并重启 Agent。点击 Mission 旁的记忆图标，再选「打开 Studio」即可查看对应目录。
 
 ## 安静通知与零幽灵 Live Attention
 

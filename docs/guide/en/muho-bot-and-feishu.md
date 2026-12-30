@@ -20,7 +20,9 @@ muho superagent history --search "ablation"
 
 Long orchestrator chats get slow and lose prompt cache hits. Muho Bot keeps each session prefix append-only and automatically rotates into a fresh native session once idle after `auto_rotate_turns` (default `40`).
 
-Before new user input arrives, Muho Server automatically recalls relevant recent and keyword-matched turns (`<muho_history>`). Curated cross-Mission notes live in `$MUHO_HOME/superagent/MEMORY.md` (append explicitly via `muho superagent rotate --summary "..."`), and an optional external OpenViking memory service can be enabled in **Settings → SuperAgent Router**.
+Before new user input arrives, Muho Server automatically recalls relevant recent and keyword-matched turns (`<muho_history>`). Curated cross-Mission notes live in `$MUHO_HOME/superagent/MEMORY.md` (append explicitly via `muho superagent rotate --summary "..."`), and an optional external OpenViking memory service can be enabled in **Settings → Memory → Muho Bot memory**.
+
+In **Settings → Memory**, select an execution machine to install and connect the OpenViking CLI and the official Agent plugins. Use **Personal preferences + current Mission** for project-specific recall. Save and restart the Agent. The memory button next to a Mission opens its folder list. Choose **Open Studio** to inspect the saved entries.
 
 ## Quiet Event Gate & Live Attention
 

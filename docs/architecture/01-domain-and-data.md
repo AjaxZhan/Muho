@@ -90,6 +90,8 @@ $MUHO_HOME/
 
 ### 可选长期记忆
 
+`openviking.json` 可选 `plugin: {scope: "inherit"|"off"|"mission"|"shared", filter: boolean, userOnly: boolean}`。缺省为沿用原生插件。旧客户端保存时省略 plugin 将保留已有策略。插件开启 Muho 作用域后与 Bot 共用 `missions` 名单，执行机连接独立保存在执行机用户的原生 ov 配置。插件目录由 Server ID、Mission ID 和创建时间派生，共享模式仅按 Server ID 及固定标识派生。更改作用域只影响后续启动。
+
 `openviking_queue` 以 `entry_id` 唯一引用原始输入或验收条目，随原记录或关联 Mission 删除。记录连接 ID、Mission、peer、下次尝试时间、已固定的远端会话、异步任务 ID、重试次数和完成时间。队列与原条目共用 SQLite 事务，正文按需从原条目读取并脱敏。地址或密钥变化生成新的连接 ID。禁用时保留积压，重新启用同一连接时按所选项目恢复。单独存放在 Server 的 `openviking.json` 使用随机临时文件和原子替换写入。读取失败、解析异常或外部改动会阻止覆盖。
 
 ### Bot 任务与轮次（ADR-0015）

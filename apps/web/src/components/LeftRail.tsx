@@ -10,6 +10,7 @@ import {
   PanelLeftOpen,
   Lightbulb,
   Sparkles,
+  Brain,
   Pencil,
   Trash2,
   Settings,
@@ -117,6 +118,7 @@ interface LeftRailProps {
   onSelectNode: (nodeId: string, missionId?: string) => void;
   onOpenNodeInSplit?: (nodeId: string, missionId?: string) => void;
   onAddNode?: (missionId: string) => void;
+  onOpenMemory?: (missionId: string) => void;
   onEditMission?: (missionId: string) => void;
   onArchiveMission?: (target: Mission | 'list') => void;
   onDeleteMission?: (missionId: string) => void;
@@ -384,6 +386,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onSelectNode,
   onOpenNodeInSplit,
   onAddNode,
+  onOpenMemory,
   onEditMission,
   onArchiveMission,
   onDeleteMission,
@@ -973,6 +976,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
           onChangeTab={onChangeTab}
           onSelectMission={onSelectMission}
           onSelectOverview={onSelectOverview}
+          onOpenMemory={onOpenMemory}
           onEditMission={onEditMission}
           onOpenWizard={onOpenWizard}
         />
@@ -1460,7 +1464,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                       )}
                     </span>
 
-                    {(onAddNode || onEditMission || onArchiveMission || onDeleteMission) && (
+                    {(onAddNode || onOpenMemory || onEditMission || onArchiveMission || onDeleteMission) && (
                       <span className="mission-actions hidden group-hover:flex items-center gap-0.5 shrink-0">
                         {onAddNode && (
                           <span
@@ -1501,6 +1505,19 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                           >
                             <Pencil className="h-3 w-3" />
                           </span>
+                        )}
+                        {onOpenMemory && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onOpenMemory(mission.id);
+                            }}
+                            title={tr('查看 {0} 的记忆', mission.id)}
+                            className="flex h-5 w-5 items-center justify-center rounded-md text-muted hover:bg-surface hover:text-primary cursor-pointer"
+                          >
+                            <Brain className="h-3.5 w-3.5" />
+                          </button>
                         )}
                         {onArchiveMission && (
                           <button

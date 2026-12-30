@@ -528,6 +528,7 @@ export const App: React.FC<AppProps> = ({
   const [prevNonOperatorView, setPrevNonOperatorView] = useState<'overview' | 'console' | 'machines'>('console');
   const [machinesTab, setMachinesTab] = useState<MachinesTabId>('overview');
   const [machineStats, setMachineStats] = useState<{ online: number; total: number } | undefined>(undefined);
+  const [memoryMissionId, setMemoryMissionId] = useState<string>();
   const [settingsSection, setSettingsSection] = useState<SettingsSectionId>('models');
   const [activeMissionId, setActiveMissionId] = useState<string>(resolvedInitialMissions[0]?.id ?? '');
   const [activeTab, setActiveTab] = useState<ConsoleTab>('topology');
@@ -5692,7 +5693,8 @@ export const App: React.FC<AppProps> = ({
   };
 
   const openSettings = useCallback(
-    (section: SettingsSectionId = 'models') => {
+    (section: SettingsSectionId = 'models', missionId?: string) => {
+      setMemoryMissionId(missionId);
       closeAllOverlays();
       if (activeView !== 'settings') {
         setPrevNonSettingsView(activeView);
@@ -7196,6 +7198,7 @@ export const App: React.FC<AppProps> = ({
             setSpawnParentId(null);
           }}
           onEditMission={(mid) => setEditMissionId(mid)}
+          onOpenMemory={daemonConnected && !isTourActive ? mid => openSettings('memory', mid) : undefined}
           onArchiveMission={daemonConnected && !isTourActive ? setMissionArchive : undefined}
           onDeleteMission={(mid) => setDeleteMissionId(mid)}
           onEditNode={(nid) => setEditTargetNodeId(nid)}
@@ -7259,6 +7262,7 @@ export const App: React.FC<AppProps> = ({
               theme={theme}
               missions={missions}
               initialSection={settingsSection}
+              memoryMissionId={memoryMissionId ?? activeMissionId}
               onChangeTheme={setTheme}
               onClose={() => setActiveView(prevNonSettingsView)}
               onEditMission={(mid) => setEditMissionId(mid)}
@@ -7318,6 +7322,7 @@ export const App: React.FC<AppProps> = ({
               missions={missions}
               onSelectMission={handleSelectMission}
               onEditMission={(mid) => setEditMissionId(mid)}
+              onOpenMemory={daemonConnected ? mid => openSettings('memory', mid) : undefined}
               onArchiveMission={daemonConnected ? setMissionArchive : undefined}
               onDeleteMission={(mid) => setDeleteMissionId(mid)}
               onOpenWizard={() => setShowWizard(true)}

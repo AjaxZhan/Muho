@@ -218,6 +218,7 @@ import { buildThinClientScript, pushThinClientIfChanged } from '../tunnel/thin-c
 import { TunnelManager } from '../tunnel/tunnel-manager.ts';
 import { FeishuService } from '../feishu/service.ts';
 import { OpenVikingMemory } from '../superagent/openviking.ts';
+import { OpenVikingTools } from '../superagent/openviking-tools.ts';
 import { MemoryError } from '../superagent/openviking-client.ts';
 import type { FeishuTransport } from '../feishu/transport.ts';
 import {
@@ -1443,7 +1444,7 @@ export class MuhoDaemon {
       modelCatalog: this.modelCatalog,
       runner: options.glossaryRunner,
     });
-    this.memory = new OpenVikingMemory(this.muhoHome, this.dbHandle.sqlite);
+    this.memory = new OpenVikingMemory(this.muhoHome, this.dbHandle.sqlite, this.identity.server_id);
     this.superagent = new SuperAgentService({
       onAutoConfirmTrust: (term) => this.tryAutoConfirmOperatorTrust(SUPERAGENT_OPERATOR_ID, term),
       memory: this.memory,
@@ -4046,6 +4047,7 @@ export class MuhoDaemon {
     })();
     const envWithTheme: Record<string, string> = {
       ...built.env,
+      ...this.memory.pluginEnv(client, ctx.missionId),
       MUHO_LAUNCH_ID: launchId,
       COLORFGBG: isLightBg ? '0;15' : '15;0',
       ...(ctx.node.hc.machine === 'local' && client === 'omp'
@@ -4333,6 +4335,7 @@ export class MuhoDaemon {
     })();
     const envWithTheme: Record<string, string> = {
       ...built.env,
+      ...(isSuperAgent ? this.memory.pluginEnv(client, null) : {}),
       COLORFGBG: isLightBg ? '0;15' : '15;0',
       ...(isSuperAgent
         ? {
@@ -4923,6 +4926,7 @@ export class MuhoDaemon {
     };
 
     // Helper to register Operator/UI routes under both `/api/ui` and `/api` prefixes
+    const memoryTools = new OpenVikingTools(this.hc);
     const registerUiRoutes = (prefix: string) => {
       app.get(`${prefix}/health`, async (c) => {
         const [hcStatus, machines, allTerminals] = await Promise.all([
@@ -7314,6 +7318,24 @@ export class MuhoDaemon {
       });
 
       app.get(`${prefix}/superagent/openviking`, (c) => c.json(this.memory.status()));
+      app.post(`${prefix}/superagent/openviking/tools`, async (c) => {
+        if (isSuperAgentRequest(c)) return gateError(c, new GateError('仅用户可管理记忆插件', 403));
+        try {
+          return c.json(await memoryTools.run(await c.req.json()));
+        } catch (error) {
+          const message = error instanceof MemoryError ? error.message : '执行机操作失败，请检查连接';
+          return c.json({ error: { kind: 'memory_tools', message } }, 400);
+        }
+      });
+      app.get(`${prefix}/superagent/openviking/locations`, (c) => {
+        if (isSuperAgentRequest(c)) return gateError(c, new GateError('仅用户可查看记忆目录', 403));
+        try {
+          return c.json(this.memory.locations(c.req.query('mission') ?? ''));
+        } catch (error) {
+          const message = error instanceof MemoryError ? error.message : '无法定位记忆目录';
+          return c.json({ error: { kind: 'memory_locations', message } }, 400);
+        }
+      });
       app.post(`${prefix}/superagent/openviking/test`, async (c) => {
         if (isSuperAgentRequest(c))
           return gateError(c, new GateError('仅用户可测试记忆服务', 403));

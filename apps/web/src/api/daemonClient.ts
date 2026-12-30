@@ -1563,6 +1563,35 @@ export interface OpenVikingSettings {
   endpoint: string;
   missions: string[] | null;
   apiKey?: string;
+  plugin?: {
+    scope: 'inherit' | 'off' | 'mission' | 'shared';
+    filter: boolean;
+    userOnly: boolean;
+  };
+}
+
+export type MemoryHost = 'codex' | 'claude' | 'opencode' | 'agy' | 'kimi' | 'pi' | 'mcode';
+type PluginState = 'enabled' | 'disabled' | 'installed' | 'missing' | 'unknown' | 'unavailable';
+export interface MemoryMachine {
+  machine: string;
+  hasCli: boolean;
+  hasNode: boolean;
+  hasServer: boolean;
+  hasUv: boolean;
+  version: string | null;
+  online: boolean | null;
+  endpoint: string | null;
+  plugins: Partial<Record<MemoryHost, PluginState>>;
+}
+
+export type MemoryToolRequest =
+  | { action: 'inspect'; machine: string }
+  | { action: 'install'; machine: string; target: MemoryHost | 'cli' | 'server' }
+  | { action: 'connect'; machine: string; endpoint: string; apiKey: string };
+
+export interface MemoryLocations {
+  revision: string;
+  paths: Array<{kind: 'mission' | 'shared' | 'bot' | 'personal'; uri: string}>;
 }
 
 export interface OpenVikingStatus extends Omit<OpenVikingSettings, 'apiKey'> {
@@ -1582,6 +1611,14 @@ export interface MissionSync {
 }
 
 export const daemonApi = {
+  openVikingTools(request: MemoryToolRequest) {
+    return daemonFetch<MemoryMachine>(memoryPath + '/tools', {
+      method: 'POST', body: JSON.stringify(request),
+    });
+  },
+  openVikingLocations(mission: string) {
+    return daemonFetch<MemoryLocations>(memoryPath + '/locations?mission=' + encodeURIComponent(mission));
+  },
   getOpenViking() {
     return daemonFetch<OpenVikingStatus>(memoryPath);
   },

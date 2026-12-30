@@ -7,11 +7,13 @@ import {
 } from '../config/harnesses';
 import { LanguagePicker } from './LanguagePicker';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ToggleSwitch } from './ToggleSwitch';
 import { OpenVikingPanel } from './superagent/OpenVikingPanel';
 import {
   ArrowLeft,
   Search,
   X,
+  Brain,
   Cpu,
   SlidersHorizontal,
   Palette,
@@ -61,6 +63,7 @@ import { isTauriDesktop } from '../utils/desktopBridge';
 
 export type SettingsSectionId =
   | 'operator'
+  | 'memory'
   | 'models'
   | 'scheduler'
   | 'glossary'
@@ -91,7 +94,7 @@ const NAV_ITEMS: SettingsNavItem[] = [
     id: 'operator',
     group: '总控',
     get label() { return tr('SuperAgent 路由'); },
-    keywords: 'superagent operator 总控 全局 路由 harness model effort rotate memory codex claude agy kimi pi opencode omp mcode minimax 飞书 feishu openviking 长期记忆',
+    keywords: 'superagent operator 总控 全局 路由 harness model effort rotate codex claude agy kimi pi opencode omp mcode minimax 飞书 feishu',
     icon: <Sparkles className="h-4 w-4" />,
   },
   {
@@ -107,6 +110,13 @@ const NAV_ITEMS: SettingsNavItem[] = [
     get label() { return tr('调度策略'); },
     keywords: 'dispatch scheduler recovery auto resume 调度 自愈 断网 休眠 并发 返工',
     icon: <SlidersHorizontal className="h-4 w-4" />,
+  },
+  {
+    id: 'memory',
+    group: 'Agent',
+    get label() { return tr('记忆'); },
+    keywords: 'openviking ov memory plugin recall 记忆 插件 消息过滤 作用域',
+    icon: <Brain className="h-4 w-4" />,
   },
   {
     id: 'glossary',
@@ -182,6 +192,7 @@ interface SettingsViewProps {
   theme: ThemeId;
   missions: Mission[];
   initialSection?: SettingsSectionId;
+  memoryMissionId?: string;
   onChangeTheme: (theme: ThemeId) => void;
   onClose: () => void;
   onEditMission?: (missionId: string) => void;
@@ -198,36 +209,12 @@ interface SettingsViewProps {
   onNotify?: (title: string, description?: string, tone?: 'info' | 'success' | 'warning') => void;
 }
 
-const ToggleSwitch: React.FC<{
-  checked: boolean;
-  disabled?: boolean;
-  onChange: (next: boolean) => void;
-  label?: string;
-}> = ({ checked, disabled = false, onChange, label }) => (
-  <button
-    type="button"
-    role="switch"
-    aria-checked={checked}
-    aria-label={label}
-    disabled={disabled}
-    onClick={() => onChange(!checked)}
-    className={`relative inline-flex h-5.5 w-10 shrink-0 items-center rounded-full transition-colors disabled:opacity-45 cursor-pointer ${
-      checked ? 'bg-accent' : 'bg-elevated border border-hairline'
-    }`}
-  >
-    <span
-      className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
-        checked ? 'translate-x-5' : 'translate-x-0.5'
-      }`}
-    />
-  </button>
-);
-
 export const SettingsView: React.FC<SettingsViewProps> = ({
   daemonConnected,
   theme,
   missions,
   initialSection = 'operator',
+  memoryMissionId,
   onChangeTheme,
   onClose,
   onEditMission,
@@ -810,6 +797,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
         {/* Scrollable Content */}
         <div className="flex-1 overflow-y-auto px-8 py-7 select-text">
           <div className="mx-auto max-w-3xl space-y-6">
+            {section === 'memory' && (
+              <OpenVikingPanel missions={missions} initialMission={memoryMissionId} connected={daemonConnected} />
+            )}
             {/* OPERATOR -> SUPERAGENT ROUTER CONFIG */}
             {section === 'operator' && (
               <>
@@ -936,7 +926,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                     </button>
                   </div>
                 </form>
-                {daemonConnected && <OpenVikingPanel missions={missions.map(m => m.id)} />}
                 {daemonConnected && feishu && (
                   <section className="max-w-xl rounded-xl border border-hairline bg-canvas/50 p-5">
                     <div className="flex items-center justify-between gap-3 text-[13px]">

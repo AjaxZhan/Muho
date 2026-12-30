@@ -7,12 +7,30 @@ import { sha256Hex, writeAtomicFile } from '../storage/mission-store.ts';
 import { redactSecrets } from '../storage/redact.ts';
 import { connection, MemoryError, OpenVikingClient } from './openviking-client.ts';
 
+const pluginPolicy = z
+  .object({
+    scope: z.enum(['inherit', 'off', 'mission', 'shared']),
+    filter: z.boolean(),
+    userOnly: z.boolean(),
+  })
+  .strict();
+
+// Older configurations managed only the Bot. A missing policy preserves native plugin settings.
+const defaultPluginPolicy: z.output<typeof pluginPolicy> = {
+  scope: 'inherit',
+  filter: true,
+  userOnly: true,
+};
+
+const internalMessage = String.raw`user:d#^\s*(?:<muho(?:_[a-z0-9_]+)?\b|\[muho_batch\b)#i`;
+
 const settings = connection
   .extend({
     enabled: z.boolean(),
     id: z.string().uuid(),
     revision: z.string().uuid(),
     missions: z.array(z.string().min(1)).min(1).nullable(),
+    plugin: pluginPolicy.optional(),
   })
   .strict();
 const input = settings.omit({ id: true }).extend({ apiKey: connection.shape.apiKey.optional() });
@@ -48,6 +66,7 @@ export class OpenVikingMemory {
   constructor(
     home: string,
     private db: Database,
+    private serverId: string,
   ) {
     this.file = join(home, 'openviking.json');
     try {
@@ -94,6 +113,7 @@ export class OpenVikingMemory {
       .get(this.bindings());
     return {
       enabled,
+      plugin: this.config.plugin ?? defaultPluginPolicy,
       endpoint,
       revision,
       missions,
@@ -115,7 +135,7 @@ export class OpenVikingMemory {
     const same = next.endpoint === this.config.endpoint;
     const apiKey = next.apiKey ?? (same ? this.config.apiKey : '');
     const id = same && apiKey === this.config.apiKey ? this.config.id : randomUUID();
-    return { ...next, id, apiKey };
+    return { ...next, id, apiKey, plugin: next.plugin ?? this.config.plugin };
   }
 
   async test(body: unknown) {
@@ -135,6 +155,77 @@ export class OpenVikingMemory {
     this.syncError = null;
     this.recallError = false;
     return this.status();
+  }
+
+  private pluginPeer(mission: string) {
+    const row = this.db
+      .query<{ created_at: number }, [string]>(
+        'SELECT created_at FROM missions WHERE id=? AND archived_at IS NULL',
+      )
+      .get(mission);
+    if (!row) return;
+    const scope = this.config.plugin?.scope;
+    if (scope === 'shared') return this.pluginNamespace('shared');
+    return this.pluginNamespace(mission, row.created_at);
+  }
+
+  private pluginNamespace(mission: string, created?: number) {
+    return 'muho-' + sha256Hex(JSON.stringify([this.serverId, mission, created])).slice(0, 32);
+  }
+
+  pluginEnv(client: string, mission: string | null): Record<string, string> {
+    const policy = this.config.plugin;
+    if (!policy || policy.scope === 'inherit' || client === 'terminal') return {};
+    // The Router already indexes original user entries before they are wrapped and batched.
+    if (
+      !mission ||
+      policy.scope === 'off' ||
+      (this.config.missions && !this.config.missions.includes(mission))
+    ) {
+      return {
+        OPENVIKING_BYPASS_SESSION: '1',
+        OPENVIKING_AUTO_CAPTURE: '0',
+        OPENVIKING_AUTO_RECALL: '0',
+      };
+    }
+    const peer = this.pluginPeer(mission);
+    if (!peer) return { OPENVIKING_BYPASS_SESSION: '1' };
+    const env: Record<string, string> = {
+      OPENVIKING_PEER_ID: peer,
+      OPENVIKING_RECALL_PEER_SCOPE: 'actor',
+    };
+    if (policy.filter) {
+      env.OPENVIKING_CAPTURE_FILTERS = internalMessage;
+      env.OPENVIKING_RECALL_QUERY_FILTERS = internalMessage;
+    }
+    if (policy.userOnly) {
+      env.OPENVIKING_CAPTURE_ASSISTANT_TURNS = '0';
+      env.OPENVIKING_CAPTURE_LAST_ASSISTANT_ON_STOP = '0';
+      env.OPENVIKING_CAPTURE_TOOL_RESULTS = '0';
+    }
+    return env;
+  }
+
+  locations(mission: string) {
+    const peer = this.pluginPeer(mission);
+    if (!peer) throw new MemoryError('Mission 不存在或已归档');
+    const scope = this.config.plugin?.scope;
+    const included = !this.config.missions || this.config.missions.includes(mission);
+    const paths: Array<{ kind: 'mission' | 'shared' | 'bot' | 'personal'; uri: string }> = [];
+    if (included && (scope === 'shared' || scope === 'mission')) {
+      paths.push({ kind: scope, uri: `viking://~/peers/${peer}/memories/` });
+    }
+    const rows = this.db
+      .query<{ peer: string }, [string, string]>(
+        'SELECT DISTINCT peer FROM openviking_queue WHERE connection_id=? AND mission_id=? ORDER BY peer',
+      )
+      .all(this.config.id, mission);
+    for (const row of rows) {
+      if (/^muho-[a-f0-9]{32}$/.test(row.peer))
+        paths.push({ kind: 'bot', uri: `viking://~/peers/${row.peer}/memories/` });
+    }
+    paths.push({ kind: 'personal', uri: 'viking://~/memories/' });
+    return { revision: this.config.revision, paths };
   }
 
   private peer({ source, mission }: Scope) {

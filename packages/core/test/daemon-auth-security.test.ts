@@ -74,6 +74,15 @@ describe('Daemon auth, SuperAgent token scoping, pairing, and WS security harden
       body: JSON.stringify({ enabled: true, endpoint: 'http://127.0.0.1:1933', missions: ['sec-m'] }),
     });
     expect(ovPutRes.status).toBe(403);
+    for (const prefix of ['/api', '/api/ui']) {
+      expect((await fetch(info.url + prefix + '/superagent/openviking/tools', {
+        method: 'POST', headers: saNoHeader,
+        body: JSON.stringify({ action: 'install', machine: 'local', target: 'cli' }),
+      })).status).toBe(403);
+      expect((await fetch(info.url + prefix + '/superagent/openviking/locations?mission=sec-m', {
+        headers: saNoHeader,
+      })).status).toBe(403);
+    }
 
     const mintRes = await fetch(`${info.url}/api/ui/server/tokens`, {
       method: 'POST',

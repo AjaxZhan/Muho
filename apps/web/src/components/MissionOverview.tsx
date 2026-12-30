@@ -11,6 +11,7 @@ import {
   Inbox,
   Kanban,
   Layers,
+  Brain,
   Pencil,
   Plus,
   Search,
@@ -26,6 +27,7 @@ import { shortHost, StatusDot } from './StatusBadge';
 interface MissionOverviewProps {
   missions: Mission[];
   onSelectMission: (missionId: string) => void;
+  onOpenMemory?: (missionId: string) => void;
   onEditMission?: (missionId: string) => void;
   onArchiveMission?: (target: Mission | 'list') => void;
   onDeleteMission?: (missionId: string) => void;
@@ -37,6 +39,7 @@ interface MissionOverviewProps {
 export const MissionOverview: React.FC<MissionOverviewProps> = ({
   missions,
   onSelectMission,
+  onOpenMemory,
   onEditMission,
   onArchiveMission,
   onDeleteMission,
@@ -386,6 +389,19 @@ export const MissionOverview: React.FC<MissionOverviewProps> = ({
                               className="flex h-7 w-7 items-center justify-center rounded-md text-muted opacity-0 group-hover:opacity-100 hover:bg-elevated hover:text-primary transition-all cursor-pointer"
                             >
                               <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                          {onOpenMemory && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onOpenMemory(mission.id);
+                              }}
+                              title={tr('查看 {0} 的记忆', mission.id)}
+                              className="flex h-7 w-7 items-center justify-center rounded-md text-muted opacity-0 group-hover:opacity-100 focus-visible:opacity-100 hover:bg-elevated hover:text-primary transition-all cursor-pointer"
+                            >
+                              <Brain className="h-3.5 w-3.5" />
                             </button>
                           )}
                           {onArchiveMission && (

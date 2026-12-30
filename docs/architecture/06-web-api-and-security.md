@@ -102,9 +102,12 @@ Windows Desktop 在 `GET /api/ui/system/update/status` 的 `ready_to_restart` �
 
 ### OpenViking 连接
 
-- `GET /api/ui/superagent/openviking` 返回 `enabled, endpoint, missions, revision, hasKey, invalid, pending, lastSync, syncError, recallError`，时间为毫秒。密钥留在 Server。
-- `PUT /api/ui/superagent/openviking` 保存 `enabled, endpoint, missions, revision, apiKey?` 并热应用。范围为 null（全部）或非空 Mission ID 数组。省略密钥仅在地址相同时沿用，空字符串清除。revision 取自最近读取结果。陈旧配置、无效参数或无法安全写入返回 400。
+- `GET /api/ui/superagent/openviking` 返回 `enabled, endpoint, missions, plugin, revision, hasKey, invalid, pending, lastSync, syncError, recallError`，时间为毫秒。密钥留在 Server。
+- `PUT /api/ui/superagent/openviking` 保存 `enabled, endpoint, missions, plugin?, revision, apiKey?` 并热应用。范围为 null（全部）或非空 Mission ID 数组。省略密钥仅在地址相同时沿用，空字符串清除。revision 取自最近读取结果。陈旧配置、无效参数或无法安全写入返回 400。
 - `POST /api/ui/superagent/openviking/test` 接收同一结构，只请求健康、就绪和固定文本检索，成功返回 version。测试与保存限用户，使用既有 UI 鉴权。回环地址允许 HTTP，远端需 HTTPS，拒绝跳转和内嵌凭据。
+
+- `POST /api/ui/superagent/openviking/tools` 仅人工 Operator。请求含 `machine` 和 `action`。inspect 探测 CLI 版本、服务健康、插件与安装依赖。install 额外指定 target（cli、server、codex、claude、agy、opencode、kimi、pi、mcode），通过固定命令调用官方安装器或 uv。connect 提交 endpoint 与 apiKey，通过 ov CLI 标准输入传入用户密钥并激活新连接。每台机器串行修改，安装或连接后重新检测。返回 `{machine,hasCli,hasNode,hasUv,hasServer,version,endpoint,online,plugins}`，插件状态为 installed、enabled、disabled、missing、unknown 或 unavailable。命令输出与密钥仅用于执行，响应只包含状态字段。
+- `GET /api/ui/superagent/openviking/locations?mission=ID` 仅人工 Operator，返回活动 Mission 的 `{revision,paths:[{kind,uri}]}`。按已保存策略和当前 Bot 连接的队列记录列出 mission/shared、bot 及 personal 目录。工作台用对应服务的 `/studio/filesystem?uri=...` 打开；远端回环地址需匹配当前 Server、执行机、端口的已有转发。用户在 Studio 独立认证。
 
 ### 2.1 Bot 引用与人工决定（ADR-0015）
 
