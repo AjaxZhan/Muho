@@ -67,6 +67,168 @@ async function fetchCodexLinks(missionId: string, nodeId: string, tail: number, 
   return codexDocumentLinks(turns);
 }
 
+export const CODEX_LINK_PREFETCH_DEBOUNCE_MS = 250;
+
+export function makeCodexPrefetchKey(
+  missionId: string,
+  nodeId: string,
+  sessionId?: string | null,
+): string {
+  return `${missionId}\0${nodeId}\0${sessionId ?? ''}`;
+}
+
+export function shouldTriggerCodexTurnPrefetch(
+  hadWorkingSincePrefetch: boolean,
+  status: MuhoNode['status'],
+): boolean {
+  return hadWorkingSincePrefetch && (status === 'idle' || status === 'done');
+}
+
+export type CodexLinkPrefetchFn = (
+  missionId: string,
+  nodeId: string,
+  tail: number,
+  signal: AbortSignal,
+) => Promise<Map<string, string>>;
+
+interface CodexPrefetchEntry {
+  missionId: string;
+  nodeId: string;
+  debounceTimer: ReturnType<typeof setTimeout> | null;
+  inFlight: Promise<void> | null;
+  controller: AbortController | null;
+  pendingTrailing: boolean;
+  subscribers: Set<(links: Map<string, string>) => void>;
+}
+
+/**
+ * Debounces and coalesces concurrent 40-turn Codex document-link prefetches across
+ * rapid status/visibility transitions and split panes sharing `(missionId, nodeId, sessionId)`.
+ * If an active subscriber triggers a new turn boundary while a fetch is in flight, schedules
+ * one trailing refresh after completion rather than aborting or fanning out concurrent requests.
+ */
+export class CodexLinkPrefetchCoordinator {
+  private readonly entries = new Map<string, CodexPrefetchEntry>();
+  private readonly fetchLinks: CodexLinkPrefetchFn;
+  private readonly debounceMs: number;
+  private readonly tail: number;
+
+  constructor(options?: {
+    fetchLinks?: CodexLinkPrefetchFn;
+    debounceMs?: number;
+    tail?: number;
+  }) {
+    this.fetchLinks = options?.fetchLinks ?? fetchCodexLinks;
+    this.debounceMs = options?.debounceMs ?? CODEX_LINK_PREFETCH_DEBOUNCE_MS;
+    this.tail = options?.tail ?? 40;
+  }
+
+  request(
+    missionId: string,
+    nodeId: string,
+    sessionId: string | null | undefined,
+    subscriber: (links: Map<string, string>) => void,
+  ): string {
+    const key = makeCodexPrefetchKey(missionId, nodeId, sessionId);
+    let entry = this.entries.get(key);
+    if (!entry) {
+      entry = {
+        missionId,
+        nodeId,
+        debounceTimer: null,
+        inFlight: null,
+        controller: null,
+        pendingTrailing: false,
+        subscribers: new Set(),
+      };
+      this.entries.set(key, entry);
+    }
+    const wasSubscribed = entry.subscribers.has(subscriber);
+    entry.subscribers.add(subscriber);
+
+    if (entry.inFlight) {
+      if (wasSubscribed) {
+        entry.pendingTrailing = true;
+      }
+      return key;
+    }
+
+    if (!wasSubscribed && entry.debounceTimer !== null) {
+      return key;
+    }
+
+    this.scheduleDebouncedFetch(key, entry);
+    return key;
+  }
+
+  unsubscribe(key: string, subscriber: (links: Map<string, string>) => void): void {
+    const entry = this.entries.get(key);
+    if (!entry) return;
+    entry.subscribers.delete(subscriber);
+    if (entry.subscribers.size > 0) return;
+
+    if (entry.debounceTimer !== null) {
+      clearTimeout(entry.debounceTimer);
+      entry.debounceTimer = null;
+    }
+    if (entry.controller) {
+      entry.controller.abort();
+      entry.controller = null;
+    }
+    entry.pendingTrailing = false;
+    this.entries.delete(key);
+  }
+
+  private scheduleDebouncedFetch(key: string, entry: CodexPrefetchEntry): void {
+    if (entry.debounceTimer !== null) {
+      clearTimeout(entry.debounceTimer);
+      entry.debounceTimer = null;
+    }
+    entry.debounceTimer = setTimeout(() => {
+      entry.debounceTimer = null;
+      this.startFetch(key, entry);
+    }, this.debounceMs);
+  }
+
+  private startFetch(key: string, entry: CodexPrefetchEntry): void {
+    if (this.entries.get(key) !== entry || entry.subscribers.size === 0 || entry.inFlight) {
+      return;
+    }
+    const ctrl = new AbortController();
+    entry.controller = ctrl;
+    const run = this.fetchLinks(entry.missionId, entry.nodeId, this.tail, ctrl.signal)
+      .then((links) => {
+        if (ctrl.signal.aborted || this.entries.get(key) !== entry) return;
+        for (const sub of entry.subscribers) {
+          sub(links);
+        }
+      })
+      .catch(() => {
+        // A click can retry a missing or late session mirror (200-turn fallback).
+      })
+      .finally(() => {
+        if (entry.controller === ctrl) {
+          entry.controller = null;
+        }
+        if (entry.inFlight === run) {
+          entry.inFlight = null;
+        }
+        if (this.entries.get(key) !== entry) return;
+        if (entry.subscribers.size === 0) {
+          this.entries.delete(key);
+          return;
+        }
+        if (entry.pendingTrailing) {
+          entry.pendingTrailing = false;
+          this.scheduleDebouncedFetch(key, entry);
+        }
+      });
+    entry.inFlight = run;
+  }
+}
+
+const sharedCodexLinkPrefetch = new CodexLinkPrefetchCoordinator();
+
 function decodeBase64ToUtf8(b64: string): string | null {
   try {
     const cleaned = b64.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
@@ -780,22 +942,66 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
     setPendingForwardPrompt(null);
   }, [missionId, node.id, node.hc.machine]);
 
-  // Keep the previous title map available during a same-session refresh.
+  const codexPrefetchRef = useRef<{
+    subscriber: ((links: Map<string, string>) => void) | null;
+    hadWorkingSincePrefetch: boolean;
+  }>({
+    subscriber: null,
+    hadWorkingSincePrefetch: false,
+  });
+
+  // Clear the cached title map only when the underlying Codex node/session binding changes.
   useEffect(() => {
     documentLinksRef.current.clear();
-    return () => linkLookupRef.current?.abort();
+  }, [missionId, node.id, isCodex, node.agent?.sessionId, liveWsUrl]);
+
+  // Codex can emit only the styled title. Coalesce initial/re-visible/session-change prefetches
+  // per `(missionId, node.id, sessionId)` without aborting on unrelated `node.status` changes.
+  useEffect(() => {
+    if (!missionId || !liveWsUrl || !visible || !isCodex) {
+      codexPrefetchRef.current.subscriber = null;
+      return () => {
+        linkLookupRef.current?.abort();
+      };
+    }
+    const sessionId = node.agent?.sessionId ?? null;
+    let active = true;
+    const subscriber = (links: Map<string, string>) => {
+      if (active) {
+        documentLinksRef.current = links;
+      }
+    };
+    codexPrefetchRef.current.hadWorkingSincePrefetch = false;
+    codexPrefetchRef.current.subscriber = subscriber;
+    const key = sharedCodexLinkPrefetch.request(missionId, node.id, sessionId, subscriber);
+    return () => {
+      active = false;
+      linkLookupRef.current?.abort();
+      sharedCodexLinkPrefetch.unsubscribe(key, subscriber);
+      if (codexPrefetchRef.current.subscriber === subscriber) {
+        codexPrefetchRef.current.subscriber = null;
+      }
+    };
   }, [missionId, node.id, isCodex, node.agent?.sessionId, liveWsUrl, visible]);
 
-  // Codex can emit only the styled title. Refresh at turn boundaries.
+  // Refresh prefetched Codex links only at meaningful turn boundaries (`working` -> `idle`/`done`).
   useEffect(() => {
     if (!missionId || !liveWsUrl || !visible || !isCodex) return;
-    const ctrl = new AbortController();
-    void fetchCodexLinks(missionId, node.id, 40, ctrl.signal).then((links) => {
-      if (!ctrl.signal.aborted) documentLinksRef.current = links;
-    }).catch(() => {
-      // A click can retry a missing or late session mirror.
-    });
-    return () => ctrl.abort();
+    if (node.status === 'working') {
+      codexPrefetchRef.current.hadWorkingSincePrefetch = true;
+      return;
+    }
+    const { subscriber, hadWorkingSincePrefetch } = codexPrefetchRef.current;
+    if (!subscriber || !shouldTriggerCodexTurnPrefetch(hadWorkingSincePrefetch, node.status)) {
+      return;
+    }
+    codexPrefetchRef.current.hadWorkingSincePrefetch = false;
+    sharedCodexLinkPrefetch.request(
+      missionId,
+      node.id,
+      node.agent?.sessionId ?? null,
+      subscriber,
+    );
   }, [missionId, node.id, isCodex, node.agent?.sessionId, node.status, liveWsUrl, visible]);
   const flashCapturedToast = (label: string, tone: 'success' | 'error' = 'success', duration?: number) => {
     setCapturedToast({ label, tone });

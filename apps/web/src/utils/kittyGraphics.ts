@@ -67,6 +67,24 @@ export class KittyApcStreamSplitter {
 
   push(chunk: Uint8Array): KittyStreamSegment[] {
     if (chunk.length === 0) return [];
+    // Fast path: in Normal state, avoid byte-by-byte array copying when no ESC or APC intro (`\x1b_`) is present.
+    if (this.state === SplitterState.Normal) {
+      let escIdx = chunk.indexOf(0x1b);
+      if (escIdx === -1) {
+        return [{ type: 'data', bytes: chunk }];
+      }
+      let hasPotentialApc = false;
+      while (escIdx !== -1) {
+        if (escIdx + 1 >= chunk.length || chunk[escIdx + 1] === 0x5f) {
+          hasPotentialApc = true;
+          break;
+        }
+        escIdx = chunk.indexOf(0x1b, escIdx + 1);
+      }
+      if (!hasPotentialApc) {
+        return [{ type: 'data', bytes: chunk }];
+      }
+    }
     const segments: KittyStreamSegment[] = [];
     let dataBytes: number[] = [];
 
@@ -1091,8 +1109,16 @@ export class KittyGraphicsController {
     return layer;
   }
 
+  private hasRenderableState(): boolean {
+    return (
+      this.images.size > 0 ||
+      this.directPlacements.size > 0 ||
+      this.domNodes.size > 0
+    );
+  }
+
   scheduleRender(): void {
-    if (this.disposed || this.rafId !== 0) return;
+    if (this.disposed || this.rafId !== 0 || !this.hasRenderableState()) return;
     this.rafId = requestAnimationFrame(() => {
       this.rafId = 0;
       this.renderNow();
@@ -1149,6 +1175,14 @@ export class KittyGraphicsController {
 
   private renderNow(): void {
     if (this.disposed) return;
+    if (this.images.size === 0 && this.directPlacements.size === 0) {
+      if (this.domNodes.size === 0) return;
+      for (const el of this.domNodes.values()) {
+        el.remove();
+      }
+      this.domNodes.clear();
+      return;
+    }
     const layer = this.ensureLayer();
     if (!layer) return;
 
@@ -1285,6 +1319,10 @@ export class KittyGraphicsController {
   }
 
   reset(): void {
+    if (this.rafId !== 0) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
     this.pendingTransfer = null;
     for (const placement of this.directPlacements.values()) {
       placement.marker?.dispose();

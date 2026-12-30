@@ -65,6 +65,7 @@ import {
   evaluateAutoAckEligibility,
   mergeSnapshotNodeRuntime,
   optimisticSeenKey,
+  type WsNodeStatusPayload,
 } from './utils/doneSeen';
 import type { PtyPresentationState } from './components/XtermCanvas';
 import { LeftRail } from './components/LeftRail';
@@ -202,6 +203,255 @@ function orderNodes(nodes: MuhoNode[], ids: string[]): MuhoNode[] {
     }
   }
   return ordered.concat(Array.from(remaining.values()));
+}
+
+function areValuesStructurallyEqual(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!areValuesStructurallyEqual(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA);
+  const keysB = Object.keys(objB);
+  let definedA = 0;
+  for (const key of keysA) {
+    const valA = objA[key];
+    if (valA === undefined) continue;
+    definedA += 1;
+    if (!areValuesStructurallyEqual(valA, objB[key])) return false;
+  }
+  let definedB = 0;
+  for (const key of keysB) {
+    if (objB[key] !== undefined) definedB += 1;
+  }
+  return definedA === definedB;
+}
+
+/**
+ * Preserves the previous `MuhoNode` object reference when every field (including
+ * `status`, `reconcileState`, `agentLost`, `agentLostReason`, `statusReason`,
+ * `statusVersion`, `completionId`, `seenCompletionId`, `completionPending`,
+ * `daemonInstanceId`, `lastTurn`, `hc.paneId`, etc.) is structurally unchanged.
+ */
+export function reconcileStableNode(prev: MuhoNode | undefined, next: MuhoNode): MuhoNode {
+  if (!prev) return next;
+  if (prev === next) return prev;
+  if (areValuesStructurallyEqual(prev, next)) return prev;
+  const hc = areValuesStructurallyEqual(prev.hc, next.hc) ? prev.hc : next.hc;
+  const workspace = areValuesStructurallyEqual(prev.workspace, next.workspace)
+    ? prev.workspace
+    : next.workspace;
+  const agent = areValuesStructurallyEqual(prev.agent, next.agent) ? prev.agent : next.agent;
+  const queuedMessages = areValuesStructurallyEqual(prev.queuedMessages, next.queuedMessages)
+    ? prev.queuedMessages
+    : next.queuedMessages;
+  if (
+    hc === next.hc &&
+    workspace === next.workspace &&
+    agent === next.agent &&
+    queuedMessages === next.queuedMessages
+  ) {
+    return next;
+  }
+  return {
+    ...next,
+    hc,
+    workspace,
+    agent,
+    queuedMessages,
+  };
+}
+
+function reconcileStableNodes(prevNodes: MuhoNode[], nextNodes: MuhoNode[]): MuhoNode[] {
+  const prevById = new Map(prevNodes.map((n) => [n.id, n]));
+  let changed = prevNodes.length !== nextNodes.length;
+  const resolved = nextNodes.map((n, idx) => {
+    const stable = reconcileStableNode(prevById.get(n.id), n);
+    if (!changed && prevNodes[idx] !== stable) {
+      changed = true;
+    }
+    return stable;
+  });
+  return changed ? resolved : prevNodes;
+}
+
+export function reconcileStableMission(prev: Mission | undefined, next: Mission): Mission {
+  if (!prev) return next;
+  if (prev === next) return prev;
+  const stableNodes = reconcileStableNodes(prev.nodes, next.nodes);
+  const candidate: Mission = stableNodes === next.nodes ? next : { ...next, nodes: stableNodes };
+  if (areValuesStructurallyEqual(prev, candidate)) {
+    return prev;
+  }
+  return {
+    ...candidate,
+    nodes: stableNodes,
+    knowledge: areValuesStructurallyEqual(prev.knowledge, candidate.knowledge)
+      ? prev.knowledge
+      : candidate.knowledge,
+    kanbanFields: areValuesStructurallyEqual(prev.kanbanFields, candidate.kanbanFields)
+      ? prev.kanbanFields
+      : candidate.kanbanFields,
+    kanbanCards: areValuesStructurallyEqual(prev.kanbanCards, candidate.kanbanCards)
+      ? prev.kanbanCards
+      : candidate.kanbanCards,
+    auditEvents: areValuesStructurallyEqual(prev.auditEvents, candidate.auditEvents)
+      ? prev.auditEvents
+      : candidate.auditEvents,
+    inboxItems: areValuesStructurallyEqual(prev.inboxItems, candidate.inboxItems)
+      ? prev.inboxItems
+      : candidate.inboxItems,
+    scheduler: areValuesStructurallyEqual(prev.scheduler, candidate.scheduler)
+      ? prev.scheduler
+      : candidate.scheduler,
+    recovery: areValuesStructurallyEqual(prev.recovery, candidate.recovery)
+      ? prev.recovery
+      : candidate.recovery,
+    schedulerStatus: areValuesStructurallyEqual(prev.schedulerStatus, candidate.schedulerStatus)
+      ? prev.schedulerStatus
+      : candidate.schedulerStatus,
+  };
+}
+
+export function mergePolledMissions(
+  prev: Mission[],
+  latest: Mission[],
+  opts: {
+    activeMissionId: string;
+    savingOrder: ReadonlySet<string>;
+    optimisticSeenIds: ReadonlySet<string>;
+    serverId: string | null;
+  },
+): Mission[] {
+  const prevById = new Map(prev.map((m) => [m.id, m]));
+  let listChanged = prev.length !== latest.length;
+  const nextMissions = latest.map((fresh, idx) => {
+    const existing = prevById.get(fresh.id);
+    const oldNodes = existing ? new Map(existing.nodes.map((n) => [n.id, n])) : null;
+    let resolved: Mission;
+    // Keep active Mission driven by real-time WS; merge runningApp + version-guarded completion fields
+    if (existing && fresh.id === opts.activeMissionId && oldNodes) {
+      const freshById = new Map(fresh.nodes.map((n) => [n.id, n]));
+      let nodesChanged = false;
+      const nextNodes = existing.nodes.map((n) => {
+        const incoming = freshById.get(n.id);
+        if (!incoming) return n;
+        const merged = mergeSnapshotNodeRuntime(
+          n,
+          {
+            ...n,
+            runningApp: incoming.runningApp ?? null,
+            completionId: incoming.completionId,
+            seenCompletionId: incoming.seenCompletionId,
+            completionPending: incoming.completionPending,
+            statusVersion: incoming.statusVersion,
+            daemonInstanceId: incoming.daemonInstanceId,
+            legacyCompletionMode: incoming.legacyCompletionMode,
+          },
+          opts.optimisticSeenIds,
+          opts.serverId,
+          fresh.id,
+        );
+        const stable = reconcileStableNode(n, merged);
+        if (stable !== n) {
+          nodesChanged = true;
+        }
+        return stable;
+      });
+      resolved = nodesChanged ? { ...existing, nodes: nextNodes } : existing;
+    } else {
+      const baseNodes =
+        existing && opts.savingOrder.has(fresh.id)
+          ? orderNodes(fresh.nodes, existing.nodes.map((n) => n.id))
+          : fresh.nodes;
+      const mergedNodes = baseNodes.map((n) =>
+        mergeSnapshotNodeRuntime(
+          oldNodes?.get(n.id),
+          n,
+          opts.optimisticSeenIds,
+          opts.serverId,
+          fresh.id,
+        ),
+      );
+      resolved = reconcileStableMission(existing, {
+        ...fresh,
+        nodes: mergedNodes,
+      });
+    }
+    if (!listChanged && prev[idx] !== resolved) {
+      listChanged = true;
+    }
+    return resolved;
+  });
+  return listChanged ? nextMissions : prev;
+}
+
+export function applyWsNodeStatusToMissions(
+  prev: Mission[],
+  missionId: string,
+  nodeId: string,
+  payload: WsNodeStatusPayload,
+  optimisticSeenIds: ReadonlySet<string>,
+  serverId: string | null,
+): Mission[] {
+  const missionIdx = prev.findIndex((m) => m.id === missionId);
+  if (missionIdx === -1) return prev;
+  const mission = prev[missionIdx];
+  if (!mission) return prev;
+  const nodeIdx = mission.nodes.findIndex((n) => n.id === nodeId);
+  if (nodeIdx === -1) return prev;
+  const prevNode = mission.nodes[nodeIdx];
+  if (!prevNode) return prev;
+
+  const updated = applyWsNodeStatus(prevNode, payload, optimisticSeenIds, serverId, missionId);
+  const stableNode = reconcileStableNode(prevNode, updated);
+  if (stableNode === prevNode) {
+    return prev;
+  }
+
+  const nextNodes = mission.nodes.slice();
+  nextNodes[nodeIdx] = stableNode;
+  const nextMissions = prev.slice();
+  nextMissions[missionIdx] = { ...mission, nodes: nextNodes };
+  return nextMissions;
+}
+
+export function applyPartialNodeSeenToMissions(
+  prev: Mission[],
+  missionId: string,
+  nodeId: string,
+  payload: {
+    completionId: string;
+    seenCompletionId: string;
+    daemonInstanceId?: string | null;
+  },
+): { missions: Mission[]; matched: boolean } {
+  const missionIdx = prev.findIndex((m) => m.id === missionId);
+  if (missionIdx === -1) return { missions: prev, matched: false };
+  const mission = prev[missionIdx];
+  if (!mission) return { missions: prev, matched: false };
+  const nodeIdx = mission.nodes.findIndex((n) => n.id === nodeId);
+  if (nodeIdx === -1) return { missions: prev, matched: false };
+  const prevNode = mission.nodes[nodeIdx];
+  if (!prevNode) return { missions: prev, matched: false };
+
+  const res = applyPartialNodeSeen(prevNode, payload);
+  if (res.node === prevNode) {
+    return { missions: prev, matched: res.matched };
+  }
+  const nextNodes = mission.nodes.slice();
+  nextNodes[nodeIdx] = res.node;
+  const nextMissions = prev.slice();
+  nextMissions[missionIdx] = { ...mission, nodes: nextNodes };
+  return { missions: nextMissions, matched: res.matched };
 }
 
 export const App: React.FC<AppProps> = ({
@@ -636,35 +886,39 @@ export const App: React.FC<AppProps> = ({
         setDaemonHealth((prev) => (prev ? { ...prev, machines } : prev));
       }
       setMissions((prev) => {
-        const exists = prev.some((m) => m.id === missionId);
-        if (!exists) return [latest, ...prev];
-        return prev.map((m) => {
-          if (m.id !== missionId) return m;
-          // Preserve locally loaded diffs & sessionMirror until explicitly refetched
-          const oldNodes = new Map(m.nodes.map((n) => [n.id, n]));
-          const nodes = preserveOrder ? orderNodes(latest.nodes, [...oldNodes.keys()]) : latest.nodes;
-          return {
-            ...latest,
-            nodes: nodes.map((n) => {
-              const old = oldNodes.get(n.id);
-              const merged = mergeSnapshotNodeRuntime(
-                old,
-                n,
-                optimisticSeenRef.current,
-                serverId,
-                missionId,
-              );
-              return {
-                ...merged,
-                diffs: merged.diffs ?? old?.diffs,
-                sessionMirror:
-                  merged.sessionMirror.length > 0 ? merged.sessionMirror : (old?.sessionMirror ?? []),
-                terminalLines:
-                  merged.terminalLines.length > 0 ? merged.terminalLines : (old?.terminalLines ?? []),
-              };
-            }),
-          };
-        });
+        const missionIdx = prev.findIndex((m) => m.id === missionId);
+        if (missionIdx === -1) return [latest, ...prev];
+        const m = prev[missionIdx];
+        if (!m) return prev;
+        // Preserve locally loaded diffs & sessionMirror until explicitly refetched
+        const oldNodes = new Map(m.nodes.map((n) => [n.id, n]));
+        const nodes = preserveOrder ? orderNodes(latest.nodes, [...oldNodes.keys()]) : latest.nodes;
+        const mergedMission: Mission = {
+          ...latest,
+          nodes: nodes.map((n) => {
+            const old = oldNodes.get(n.id);
+            const merged = mergeSnapshotNodeRuntime(
+              old,
+              n,
+              optimisticSeenRef.current,
+              serverId,
+              missionId,
+            );
+            return {
+              ...merged,
+              diffs: merged.diffs ?? old?.diffs,
+              sessionMirror:
+                merged.sessionMirror.length > 0 ? merged.sessionMirror : (old?.sessionMirror ?? []),
+              terminalLines:
+                merged.terminalLines.length > 0 ? merged.terminalLines : (old?.terminalLines ?? []),
+            };
+          }),
+        };
+        const stableMission = reconcileStableMission(m, mergedMission);
+        if (stableMission === m) return prev;
+        const next = prev.slice();
+        next[missionIdx] = stableMission;
+        return next;
       });
     } catch {
       // Ignore transient refresh failure
@@ -693,21 +947,11 @@ export const App: React.FC<AppProps> = ({
 
       const expectedInstance = daemonInstanceIdRef.current;
       setMissions((prev) =>
-        prev.map((m) => {
-          if (m.id !== missionId) return m;
-          return {
-            ...m,
-            nodes: m.nodes.map((n) => {
-              if (n.id !== nodeId) return n;
-              const { node: nextNode } = applyPartialNodeSeen(n, {
-                completionId,
-                seenCompletionId: completionId,
-                daemonInstanceId: expectedInstance,
-              });
-              return nextNode;
-            }),
-          };
-        }),
+        applyPartialNodeSeenToMissions(prev, missionId, nodeId, {
+          completionId,
+          seenCompletionId: completionId,
+          daemonInstanceId: expectedInstance,
+        }).missions,
       );
 
       if (legacyMode) return;
@@ -720,20 +964,11 @@ export const App: React.FC<AppProps> = ({
             void refreshActiveMissionFromDaemon(missionId);
           } else if (res.ok && res.seenCompletionId === completionId) {
             setMissions((prev) =>
-              prev.map((m) => {
-                if (m.id !== missionId) return m;
-                return {
-                  ...m,
-                  nodes: m.nodes.map((n) => {
-                    if (n.id !== nodeId) return n;
-                    return applyPartialNodeSeen(n, {
-                      completionId,
-                      seenCompletionId: completionId,
-                      daemonInstanceId: res.daemonInstanceId ?? expectedInstance,
-                    }).node;
-                  }),
-                };
-              }),
+              applyPartialNodeSeenToMissions(prev, missionId, nodeId, {
+                completionId,
+                seenCompletionId: completionId,
+                daemonInstanceId: res.daemonInstanceId ?? expectedInstance,
+              }).missions,
             );
           }
         })
@@ -1440,65 +1675,14 @@ export const App: React.FC<AppProps> = ({
         if (cancelled || version !== missionListVersion.current) return;
         for (const id of nodeOrderSaves.current.keys()) savingOrder.add(id);
         const serverId = daemonHealth?.serverIdentity?.server_id ?? null;
-        setMissions((prev) => {
-          const prevById = new Map(prev.map((m) => [m.id, m]));
-          return latest.map((fresh) => {
-            const existing = prevById.get(fresh.id);
-            const oldNodes = existing ? new Map(existing.nodes.map((n) => [n.id, n])) : null;
-            // Keep active Mission driven by real-time WS; merge runningApp + version-guarded completion fields
-            if (existing && fresh.id === activeMissionId && oldNodes) {
-              const freshById = new Map(fresh.nodes.map((n) => [n.id, n]));
-              let changed = false;
-              const nextNodes = existing.nodes.map((n) => {
-                const incoming = freshById.get(n.id);
-                if (!incoming) return n;
-                const merged = mergeSnapshotNodeRuntime(
-                  n,
-                  {
-                    ...n,
-                    runningApp: incoming.runningApp ?? null,
-                    completionId: incoming.completionId,
-                    seenCompletionId: incoming.seenCompletionId,
-                    completionPending: incoming.completionPending,
-                    statusVersion: incoming.statusVersion,
-                    daemonInstanceId: incoming.daemonInstanceId,
-                    legacyCompletionMode: incoming.legacyCompletionMode,
-                  },
-                  optimisticSeenRef.current,
-                  serverId,
-                  fresh.id,
-                );
-                if (
-                  (n.runningApp ?? null) !== (merged.runningApp ?? null) ||
-                  n.completionId !== merged.completionId ||
-                  n.seenCompletionId !== merged.seenCompletionId ||
-                  n.completionPending !== merged.completionPending
-                ) {
-                  changed = true;
-                  return merged;
-                }
-                return n;
-              });
-              return changed ? { ...existing, nodes: nextNodes } : existing;
-            }
-            const baseNodes =
-              existing && savingOrder.has(fresh.id)
-                ? orderNodes(fresh.nodes, existing.nodes.map((n) => n.id))
-                : fresh.nodes;
-            return {
-              ...fresh,
-              nodes: baseNodes.map((n) =>
-                mergeSnapshotNodeRuntime(
-                  oldNodes?.get(n.id),
-                  n,
-                  optimisticSeenRef.current,
-                  serverId,
-                  fresh.id,
-                ),
-              ),
-            };
-          });
-        });
+        setMissions((prev) =>
+          mergePolledMissions(prev, latest, {
+            activeMissionId,
+            savingOrder,
+            optimisticSeenIds: optimisticSeenRef.current,
+            serverId,
+          }),
+        );
       } catch {
         // Ignore transient polling failures
       } finally {
@@ -1635,24 +1819,15 @@ export const App: React.FC<AppProps> = ({
             const cid = parsed.completionId;
             const scid = parsed.seenCompletionId;
             let matchedAny = false;
-            setMissions((prev) =>
-              prev.map((m) => {
-                if (m.id !== activeMission.id) return m;
-                return {
-                  ...m,
-                  nodes: m.nodes.map((n) => {
-                    if (n.id !== targetId) return n;
-                    const res = applyPartialNodeSeen(n, {
-                      completionId: cid,
-                      seenCompletionId: scid,
-                      daemonInstanceId: parsed.daemonInstanceId ?? null,
-                    });
-                    if (res.matched) matchedAny = true;
-                    return res.node;
-                  }),
-                };
-              }),
-            );
+            setMissions((prev) => {
+              const res = applyPartialNodeSeenToMissions(prev, activeMission.id, targetId, {
+                completionId: cid,
+                seenCompletionId: scid,
+                daemonInstanceId: parsed.daemonInstanceId ?? null,
+              });
+              matchedAny = res.matched;
+              return res.missions;
+            });
             if (!matchedAny) scheduleRefresh();
             return;
           }
@@ -1663,35 +1838,26 @@ export const App: React.FC<AppProps> = ({
             const nextReason = parsed.hcStatusDetail?.msg;
             const serverId = daemonHealth?.serverIdentity?.server_id ?? null;
             setMissions((prev) =>
-              prev.map((m) => {
-                if (m.id !== activeMission.id) return m;
-                return {
-                  ...m,
-                  nodes: m.nodes.map((n) =>
-                    n.id === targetId
-                      ? applyWsNodeStatus(
-                          n,
-                          {
-                            hcAddress: parsed.hcAddress,
-                            status: nextStatus,
-                            reconcileState: nextReconcile,
-                            statusReason: nextReason,
-                            agentLost: parsed.agentLost,
-                            agentLostReason: parsed.agentLostReason,
-                            turn: parsed.turn,
-                            completionId: parsed.completionId,
-                            seenCompletionId: parsed.seenCompletionId,
-                            statusVersion: parsed.statusVersion,
-                            daemonInstanceId: parsed.daemonInstanceId,
-                          },
-                          optimisticSeenRef.current,
-                          serverId,
-                          activeMission.id,
-                        )
-                      : n,
-                  ),
-                };
-              }),
+              applyWsNodeStatusToMissions(
+                prev,
+                activeMission.id,
+                targetId,
+                {
+                  hcAddress: parsed.hcAddress,
+                  status: nextStatus,
+                  reconcileState: nextReconcile,
+                  statusReason: nextReason,
+                  agentLost: parsed.agentLost,
+                  agentLostReason: parsed.agentLostReason,
+                  turn: parsed.turn,
+                  completionId: parsed.completionId,
+                  seenCompletionId: parsed.seenCompletionId,
+                  statusVersion: parsed.statusVersion,
+                  daemonInstanceId: parsed.daemonInstanceId,
+                },
+                optimisticSeenRef.current,
+                serverId,
+              ),
             );
             return;
           }
@@ -1904,21 +2070,11 @@ export const App: React.FC<AppProps> = ({
             const cid = parsed.completionId;
             const scid = parsed.seenCompletionId;
             setMissions((prev) =>
-              prev.map((m) => {
-                if (m.id !== mid) return m;
-                return {
-                  ...m,
-                  nodes: m.nodes.map((n) =>
-                    n.id === nid
-                      ? applyPartialNodeSeen(n, {
-                          completionId: cid,
-                          seenCompletionId: scid,
-                          daemonInstanceId: parsed.daemonInstanceId ?? null,
-                        }).node
-                      : n,
-                  ),
-                };
-              }),
+              applyPartialNodeSeenToMissions(prev, mid, nid, {
+                completionId: cid,
+                seenCompletionId: scid,
+                daemonInstanceId: parsed.daemonInstanceId ?? null,
+              }).missions,
             );
             return;
           }
