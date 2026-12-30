@@ -43,11 +43,7 @@ import { PortsPopover } from './components/PortsPopover';
 import { NodeTerminalPanel } from './components/NodeTerminalPanel';
 import { SystemSettingsPanel } from './components/SystemSettingsPanel';
 import { resolveUpdateNotice, UpdateNoticeCard } from './components/UpdateNoticeCard';
-import type {
-  HarnessUpdateCheckResult,
-  HcUpdateCheckResult,
-  MuhoUpdateStatus,
-} from './api/daemonClient';
+import type { MuhoUpdateStatus } from './api/daemonClient';
 import { isUnsupportedDesktopIpcError } from './utils/desktopBridge';
 import { mergeSuperAgentEntries } from './api/daemonClient';
 import { SuperAgentStream } from './components/superagent/SuperAgentStream';
@@ -2885,7 +2881,7 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
     expect(emptySwitcherHtml).toContain('暂无最近访问记录');
   });
 
-  test('UpdateNoticeCard and resolveUpdateNotice handle all update phases, dismissals, and locales safely', () => {
+  test('corner notices show only Muho updates and respect dismissals in both locales', () => {
     const noop = () => {};
     const makeMuhoStatus = (patch: Partial<MuhoUpdateStatus> = {}): MuhoUpdateStatus => ({
       phase: 'up_to_date',
@@ -2908,46 +2904,27 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
       ...patch,
     });
 
-    const makeHcCheck = (patch: Partial<HcUpdateCheckResult> = {}): HcUpdateCheckResult => ({
-      checkedAt: Date.now(),
-      releasesUrl: 'https://releases.herdr.dev',
-      currentVersion: '0.9.4',
-      latestVersion: '0.9.4',
-      updateAvailable: false,
-      liveTerminals: 2,
-      finishedTerminals: 0,
-      updating: false,
-      remoteMachines: [],
-      error: null,
-      ...patch,
-    });
-
-    const makeHarnessCheck = (
-      harnesses: HarnessUpdateCheckResult['harnesses'] = [],
-    ): HarnessUpdateCheckResult => ({
-      checkedAt: Date.now(),
-      updateAvailableCount: harnesses.filter((h) => h.installed && h.updateAvailable).length,
-      staleNodeCount: 0,
-      harnesses,
-    });
-
-    // Empty / up-to-date / error should not display a corner prompt
-    expect(
-      resolveUpdateNotice({
-        muhoUpdate: null,
-        hcUpdate: null,
-        harnessUpdate: null,
-      }),
-    ).toBeNull();
+    // Component checks can finish before Muho's status arrives or alongside it.
+    const componentUpdates = {
+      hcUpdate: { updateAvailable: true, latestVersion: '0.9.5' },
+      harnessUpdate: {
+        updateAvailableCount: 1,
+        harnesses: [
+          { client: 'codex', installed: true, updateAvailable: true, latestVersion: '0.41.0' },
+        ],
+      },
+    };
+    expect(resolveUpdateNotice({ muhoUpdate: null, ...componentUpdates })).toBeNull();
+    const harnessOnly = { muhoUpdate: makeMuhoStatus(), harnessUpdate: componentUpdates.harnessUpdate };
+    expect(resolveUpdateNotice(harnessOnly)).toBeNull();
+    expect(resolveUpdateNotice({ muhoUpdate: makeMuhoStatus(), ...componentUpdates })).toBeNull();
     expect(
       resolveUpdateNotice({
         muhoUpdate: makeMuhoStatus({ phase: 'error', error: 'network timeout' }),
-        hcUpdate: makeHcCheck(),
-        harnessUpdate: makeHarnessCheck(),
+        ...componentUpdates,
       }),
     ).toBeNull();
 
-    // Muho available with self-update asset + extra component update
     const muhoAvail = makeMuhoStatus({
       phase: 'available',
       latestVersion: '1.2.0',
@@ -2964,64 +2941,30 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
         checksumAsset: null,
       },
     });
-    const hcAvail = makeHcCheck({ latestVersion: '0.9.5', updateAvailable: true });
-    const noticeMuho = resolveUpdateNotice({
-      muhoUpdate: muhoAvail,
-      hcUpdate: hcAvail,
-      harnessUpdate: makeHarnessCheck(),
-    });
+    const noticeMuho = resolveUpdateNotice({ muhoUpdate: muhoAvail, ...componentUpdates });
     expect(noticeMuho).toEqual({
       kind: 'muho_available',
       key: 'muho:1.2.0',
       currentVersion: '1.1.18',
       latestVersion: '1.2.0',
       canSelfUpdateNow: true,
-      extraComponentCount: 1,
     });
 
-    // Skipped Muho version falls through to hc-core component notice
-    const noticeFallback = resolveUpdateNotice({
-      muhoUpdate: makeMuhoStatus({
-        ...muhoAvail,
-        config: { autoCheck: true, channel: 'stable', skippedVersion: '1.2.0' },
+    expect(
+      resolveUpdateNotice({
+        muhoUpdate: {
+          ...muhoAvail,
+          config: { ...muhoAvail.config, skippedVersion: '1.2.0' },
+        },
+        ...componentUpdates,
       }),
-      hcUpdate: hcAvail,
-      harnessUpdate: makeHarnessCheck(),
-    });
-    expect(noticeFallback?.kind).toBe('components_available');
-    if (noticeFallback?.kind === 'components_available') {
-      // Ignoring that exact component fingerprint hides it
-      expect(
-        resolveUpdateNotice({
-          muhoUpdate: makeMuhoStatus({
-            ...muhoAvail,
-            config: { autoCheck: true, channel: 'stable', skippedVersion: '1.2.0' },
-          }),
-          hcUpdate: hcAvail,
-          harnessUpdate: makeHarnessCheck(),
-          ignoredComponentFingerprint: noticeFallback.fingerprint,
-        }),
-      ).toBeNull();
-      // A newer hc-core version overrides the old ignored fingerprint
-      expect(
-        resolveUpdateNotice({
-          muhoUpdate: makeMuhoStatus({
-            ...muhoAvail,
-            config: { autoCheck: true, channel: 'stable', skippedVersion: '1.2.0' },
-          }),
-          hcUpdate: makeHcCheck({ latestVersion: '0.9.6', updateAvailable: true }),
-          harnessUpdate: makeHarnessCheck(),
-          ignoredComponentFingerprint: noticeFallback.fingerprint,
-        })?.kind,
-      ).toBe('components_available');
-    }
+    ).toBeNull();
 
     // Session dismissal hides current key, but transition to ready_to_restart shows again
     expect(
       resolveUpdateNotice({
         muhoUpdate: muhoAvail,
-        hcUpdate: null,
-        harnessUpdate: null,
+        ...componentUpdates,
         dismissedKeys: new Set(['muho:1.2.0']),
       }),
     ).toBeNull();
@@ -3033,8 +2976,6 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
         installedVersion: '1.2.0',
         updateAvailable: true,
       }),
-      hcUpdate: null,
-      harnessUpdate: null,
       dismissedKeys: new Set(['muho:1.2.0']),
     });
     expect(readyNotice?.kind).toBe('ready_to_restart');
@@ -3048,123 +2989,13 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
         updateAvailable: true,
         message: '正在下载更新包 (42%)…',
       }),
-      hcUpdate: null,
-      harnessUpdate: null,
     });
     expect(progressNotice?.kind).toBe('in_progress');
 
-    // Multi-component notice (hc-core + 2 harnesses)
-    const multiNotice = resolveUpdateNotice({
-      muhoUpdate: makeMuhoStatus(),
-      hcUpdate: hcAvail,
-      harnessUpdate: makeHarnessCheck([
-        {
-          client: 'codex',
-          displayName: 'Codex',
-          binary: 'codex',
-          installed: true,
-          binaryPath: '/usr/local/bin/codex',
-          resolvedPath: '/usr/local/bin/codex',
-          installMethod: 'npm',
-          currentVersion: '0.40.0',
-          latestVersion: '0.41.0',
-          versionCheckSource: 'npm',
-          updateAvailable: true,
-          canAutoUpdate: true,
-          updateCommand: 'npm i -g @openai/codex',
-          installCommand: 'npm i -g @openai/codex',
-          updating: false,
-          runningNodeCount: 1,
-          staleNodes: [],
-          lastUpdatedAt: null,
-          lastUpdateOutput: null,
-          error: null,
-        },
-        {
-          client: 'claude',
-          displayName: 'Claude Code',
-          binary: 'claude',
-          installed: true,
-          binaryPath: '/usr/local/bin/claude',
-          resolvedPath: '/usr/local/bin/claude',
-          installMethod: 'native',
-          currentVersion: '2.0.0',
-          latestVersion: '2.1.0',
-          versionCheckSource: 'github',
-          updateAvailable: true,
-          canAutoUpdate: true,
-          updateCommand: 'claude update',
-          installCommand: 'claude install',
-          updating: false,
-          runningNodeCount: 0,
-          staleNodes: [],
-          lastUpdatedAt: null,
-          lastUpdateOutput: null,
-          error: null,
-        },
-      ]),
-    });
-    expect(multiNotice?.kind).toBe('components_available');
-    if (multiNotice?.kind === 'components_available') {
-      expect(multiNotice.canAutoUpdate).toBe(true);
-    }
-
-    // Background component updating progress & post-update idle session restart prompt
-    const updatingNotice = resolveUpdateNotice({
-      muhoUpdate: makeMuhoStatus(),
-      hcUpdate: hcAvail,
-      harnessUpdate: makeHarnessCheck(),
-      componentUpdateProgress: {
-        active: true,
-        total: 2,
-        completed: 1,
-        currentLabel: 'Codex',
-      },
-    });
-    expect(updatingNotice?.kind).toBe('components_updating');
-
-    const updatedIdleNotice = resolveUpdateNotice({
-      muhoUpdate: makeMuhoStatus(),
-      hcUpdate: makeHcCheck(),
-      harnessUpdate: makeHarnessCheck(),
-      componentUpdateSummary: {
-        id: 'done-1',
-        updatedLabels: ['Codex v0.41.0'],
-        failedLabels: [],
-        idleStaleClients: ['codex'],
-        idleStaleCount: 2,
-        workingStaleCount: 1,
-      },
-    });
-    expect(updatedIdleNotice?.kind).toBe('components_updated');
-
-    const updatedWorkingOnlyNotice = resolveUpdateNotice({
-      muhoUpdate: makeMuhoStatus(),
-      hcUpdate: makeHcCheck(),
-      harnessUpdate: makeHarnessCheck(),
-      componentUpdateSummary: {
-        id: 'done-2',
-        updatedLabels: ['Codex v0.41.0', 'Claude Code v2.1.0'],
-        failedLabels: [],
-        idleStaleClients: [],
-        idleStaleCount: 0,
-        workingStaleCount: 2,
-      },
-    });
-    expect(updatedWorkingOnlyNotice?.kind).toBe('components_updated');
-
-    // SSR smoke rendering across all notice kinds in both zh-CN and en locales
-    const notices = [
-      noticeMuho,
-      progressNotice,
-      readyNotice,
-      updatingNotice,
-      updatedIdleNotice,
-      updatedWorkingOnlyNotice,
-      noticeFallback,
-      multiNotice,
-    ].filter((n): n is NonNullable<typeof n> => n !== null);
-    expect(notices.length).toBe(8);
+    const notices = [noticeMuho, progressNotice, readyNotice].filter(
+      (n): n is NonNullable<typeof n> => n !== null,
+    );
+    expect(notices.length).toBe(3);
     try {
       for (const locale of ['zh-CN', 'en'] as const) {
         setLanguage(locale);
@@ -3173,23 +3004,18 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
             <UpdateNoticeCard
               notice={notice}
               onStartMuhoUpdate={noop}
-              onStartComponentUpdates={noop}
-              onRestartIdleSessions={noop}
-              onDismissComponentSummary={noop}
               onRestartToApply={noop}
               onOpenUpdates={noop}
               onSkipMuhoVersion={noop}
-              onIgnoreComponents={noop}
               onDismiss={noop}
             />,
           );
           expect(html).toContain(`data-update-notice="${notice.kind}"`);
           expect(html).not.toContain('undefined');
-          if (notice.kind === 'components_available' && notice.canAutoUpdate) {
+          if (notice.kind === 'muho_available') {
             expect(html).toContain(locale === 'zh-CN' ? '帮我更新' : 'Update for me');
-          }
-          if (notice.kind === 'components_updated' && notice.summary.idleStaleCount > 0) {
-            expect(html).toContain(locale === 'zh-CN' ? '重启空闲会话' : 'Restart idle sessions');
+            expect(html).toContain('v1.1.18 → v1.2.0');
+            expect(html).not.toMatch(/组件|component updates|Codex|hc-core/i);
           }
         }
       }
