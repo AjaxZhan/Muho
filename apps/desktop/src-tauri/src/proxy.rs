@@ -16,7 +16,10 @@ use rustls::{DigitallySignedStruct, Error as RustlsError, SignatureScheme};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -59,6 +62,7 @@ struct PooledUpstreamSender {
 }
 
 struct ProxyState {
+    traffic: Arc<TrafficCounters>,
     proxy_port: u16,
     cookie_name: String,
     cookie_secret: String,
@@ -76,6 +80,10 @@ pub struct LoopbackProxyHandle {
 }
 
 impl LoopbackProxyHandle {
+    pub fn traffic(&self) -> ProxyTraffic {
+        self.state.traffic.snapshot()
+    }
+
     pub fn mint_bootstrap_url(&self) -> String {
         let code = random_hex(32);
         let now = Instant::now();
@@ -239,6 +247,82 @@ fn get_or_build_tls_connector(
 
 trait AsyncStream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> AsyncStream for T {}
+
+#[derive(Default)]
+struct TrafficCounters {
+    sent: AtomicU64,
+    received: AtomicU64,
+}
+
+#[derive(serde::Serialize)]
+pub struct ProxyTraffic {
+    sent: u64,
+    received: u64,
+}
+
+impl TrafficCounters {
+    fn snapshot(&self) -> ProxyTraffic {
+        ProxyTraffic {
+            sent: self.sent.load(Ordering::Relaxed),
+            received: self.received.load(Ordering::Relaxed),
+        }
+    }
+}
+
+// Count completed upstream I/O, including partial writes and streaming WS frames.
+// Retain only the counters so pooled connections never keep ProxyState alive.
+struct MeteredStream {
+    inner: Box<dyn AsyncStream>,
+    traffic: Arc<TrafficCounters>,
+}
+
+impl AsyncRead for MeteredStream {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        std::task::ready!(Pin::new(&mut self.inner).poll_read(cx, buf))?;
+        let count = buf.filled().len() - before;
+        self.traffic.received.fetch_add(count as u64, Ordering::Relaxed);
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl AsyncWrite for MeteredStream {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let count = std::task::ready!(Pin::new(&mut self.inner).poll_write(cx, buf))?;
+        self.traffic.sent.fetch_add(count as u64, Ordering::Relaxed);
+        Poll::Ready(Ok(count))
+    }
+
+    fn is_write_vectored(&self) -> bool {
+        self.inner.is_write_vectored()
+    }
+
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        bufs: &[std::io::IoSlice<'_>],
+    ) -> Poll<std::io::Result<usize>> {
+        let count = std::task::ready!(Pin::new(&mut self.inner).poll_write_vectored(cx, bufs))?;
+        self.traffic.sent.fetch_add(count as u64, Ordering::Relaxed);
+        Poll::Ready(Ok(count))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
 
 async fn connect_upstream_stream_with_connector(
     parsed: &url::Url,
@@ -685,6 +769,7 @@ pub async fn start_loopback_proxy(
     let (shutdown_tx, mut shutdown_rx) = watch::channel(false);
     let initial_pin = upstream.tls_sha256.clone();
     let state = Arc::new(ProxyState {
+        traffic: Arc::default(),
         proxy_port,
         cookie_name: format!("__muho_p_{proxy_port}"),
         cookie_secret: random_hex(32),
@@ -993,9 +1078,10 @@ fn return_pooled_upstream_sender(
 async fn dial_upstream_http1_sender(
     parsed: &url::Url,
     tls_connector: Option<TlsConnector>,
+    traffic: Arc<TrafficCounters>,
 ) -> Result<hyper::client::conn::http1::SendRequest<BoxBody>, String> {
-    let stream = connect_upstream_stream_with_connector(parsed, tls_connector).await?;
-    let io = TokioIo::new(stream);
+    let inner = connect_upstream_stream_with_connector(parsed, tls_connector).await?;
+    let io = TokioIo::new(MeteredStream { inner, traffic });
     let (sender, conn) = hyper::client::conn::http1::handshake(io)
         .await
         .map_err(|e| {
@@ -1121,7 +1207,7 @@ async fn handle_http_proxy(
             // Stale idle connection died before sending anything; try next pooled or dial fresh.
             continue;
         }
-        match dial_upstream_http1_sender(&parsed, tls_connector.clone()).await {
+        match dial_upstream_http1_sender(&parsed, tls_connector.clone(), state.traffic.clone()).await {
             Ok(fresh) => break fresh,
             Err(err) => {
                 return if is_root_doc {
@@ -1146,7 +1232,7 @@ async fn handle_http_proxy(
     if from_pool && is_idempotent {
         if let Ok(Err(ref e)) = send_result {
             if e.is_closed() || e.is_incomplete_message() || e.is_canceled() {
-                match dial_upstream_http1_sender(&parsed, tls_connector.clone()).await {
+                match dial_upstream_http1_sender(&parsed, tls_connector.clone(), state.traffic.clone()).await {
                     Ok(fresh) => {
                         if let Ok(retry_req) = build_out_req() {
                             sender = fresh;
@@ -1305,7 +1391,10 @@ async fn handle_websocket_proxy(
     };
 
     let mut up_stream = match connect_upstream_stream_with_connector(&parsed, tls_connector).await {
-        Ok(s) => s,
+        Ok(inner) => MeteredStream {
+            inner,
+            traffic: state.traffic.clone(),
+        },
         Err(err) => return text_response(StatusCode::BAD_GATEWAY, &err),
     };
 
@@ -1685,6 +1774,7 @@ mod tests {
 
         // Issue 5 sequential API requests through the proxy; upstream should accept only 1 TCP connection
         for idx in 0..5 {
+            let before = proxy.traffic();
             let res = raw_http_call(
                 p,
                 &format!(
@@ -1694,6 +1784,9 @@ mod tests {
             .await;
             assert!(res.starts_with("HTTP/1.1 200"), "req {idx} failed: {res}");
             assert!(res.ends_with(&format!("ok:/api/ui/ping/{idx}")));
+            let after = proxy.traffic();
+            assert!(after.sent > before.sent);
+            assert!(after.received > before.received);
         }
 
         assert_eq!(
@@ -1703,6 +1796,24 @@ mod tests {
         );
 
         proxy.shutdown();
+    }
+
+    #[tokio::test]
+    async fn counts_only_transferred_bytes_in_each_direction_per_proxy() {
+        let (inner, mut peer) = tokio::io::duplex(4);
+        let mut stream = MeteredStream {
+            inner: Box::new(inner),
+            traffic: Arc::default(),
+        };
+        let other = TrafficCounters::default();
+        assert_eq!(stream.write(b"12345678").await.unwrap(), 4);
+        peer.write_all(b"abc").await.unwrap();
+        let mut dest = [0; 8];
+        assert_eq!(stream.read(&mut dest).await.unwrap(), 3);
+        assert_eq!(stream.traffic.snapshot().sent, 4);
+        assert_eq!(stream.traffic.snapshot().received, 3);
+        assert_eq!(other.snapshot().sent, 0);
+        assert_eq!(other.snapshot().received, 0);
     }
 
     #[test]

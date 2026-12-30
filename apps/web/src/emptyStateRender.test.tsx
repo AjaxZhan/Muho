@@ -18,6 +18,7 @@ import { ConsoleHeader } from './components/ConsoleHeader';
 import { CreateMissionWizard } from './components/CreateMissionWizard';
 import { KanbanTab } from './components/KanbanTab';
 import { LeftRail } from './components/LeftRail';
+import { RemoteConnectionStats, trafficRates } from './components/RemoteConnectionStats';
 import { RecentNodeSwitcher, resolveRecentNodes } from './components/RecentNodeSwitcher';
 import {
   Activity24hWidget,
@@ -244,6 +245,23 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       expect(rail).not.toContain('>使用技巧<');
       expect(rail).not.toContain('>新手引导<');
     }
+  });
+
+  test('remote connection stats tolerate missing samples, older Desktop and proxy resets', () => {
+    const waiting = renderToStaticMarkup(<RemoteConnectionStats socket={null} showTraffic />);
+    expect(waiting).toContain('正在等待 Server 连接');
+    const socket = {} as WebSocket;
+    const legacy = renderToStaticMarkup(<RemoteConnectionStats socket={socket} showTraffic={false} />);
+    expect(legacy).toContain('更新 Muho Desktop');
+    const initial = renderToStaticMarkup(<RemoteConnectionStats socket={socket} showTraffic />);
+    expect(initial).toContain('往返延迟 — ms，Muho 上行 —，下行 —');
+    const first = { time: 100, sent: 1000, received: 800 };
+    expect(trafficRates(first, { time: 2600, sent: 1250, received: 5800 })).toEqual({
+      up: 100, down: 2000,
+    });
+    expect(trafficRates(first, { ...first, time: 2500 })).toEqual({ up: 0, down: 0 });
+    expect(trafficRates(first, { ...first, time: 2500, sent: 0 })).toBeNull();
+    expect(trafficRates(first, first)).toBeNull();
   });
 
   test('LeftRail handles cyclic parent references without stack overflow', () => {

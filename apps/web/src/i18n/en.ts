@@ -1673,6 +1673,10 @@ export const english = {
   '使用自定义值': 'Use custom value',
 
   // ServerSwitcher
+  '超时': 'Timeout',
+  '正在等待 Server 连接': 'Waiting for Server connection',
+  '本机到 Server 往返延迟 {0}，Muho 上行 {1}，下行 {2}': 'Round trip to Server {0}, Muho upload {1}, download {2}',
+  '本机到 Server 往返延迟 {0}，更新 Muho Desktop 可查看上下行速率': 'Round trip to Server {0}. Update Muho Desktop to see transfer rates.',
   '切换 Server 失败': 'Failed to switch Server',
   '打开新窗口失败': 'Failed to open new window',
   '已移除 Server': 'Server removed',

@@ -23,6 +23,12 @@ Web 和 Desktop 按浏览器源保存 `muho_language_v1`。显式选择支持 `e
 
 Desktop 冷启动使用系统语言。Web 界面挂载或切换语言时，通过 Tauri IPC `set_ui_locale({ locale })` 同步已解析的 `en` 或 `zh-CN`。命令验证当前窗口绑定的回环代理地址与端口，每个窗口独立记忆语言，前台窗口控制应用菜单。移动端使用独立偏好 `muho_mobile_language_v1`（`system`、`en`、`zh`）。界面语言不参与 Server 请求与 Agent 指令的解析。
 
+### 1.2 Desktop 远端连接状态
+
+连接 SSH 或 Direct 远端 Server 时，展开的左侧栏每 2 秒通过已鉴权的 `/ws/system/events` 发送 `{"type":"ping","id":1}`。Server 仅对当前连接回复 `{"type":"pong","id":1}`，id 为安全整数。客户端按同一连接和 id 计算应用层往返时间。4 秒未收到匹配回复时显示超时。隐藏页面、收起侧栏或断开连接时停止采样，恢复后重新建立基线。
+
+Desktop 能力 `proxy_traffic` 对应只读 IPC `get_proxy_traffic()`。命令按已验证的窗口绑定选择 Server，返回该 LoopbackProxy 的累计字节数 `{sent, received}`。统计上游 HTTP 和 WebSocket 在 SSH 或 TLS 封装前的字节，包含协议头。各 Server 独立计数，独立的原生通知和端口转发连接在统计范围外。前端按两次读数差和实际间隔计算本机上行、下行速率，旧版 Desktop 仅显示延迟。
+
 ## 2. Web 工作台核心 REST & WebSocket 契约
 
 ### Mission 归档与恢复

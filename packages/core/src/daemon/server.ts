@@ -14257,6 +14257,18 @@ export class MuhoDaemon {
           }
         },
         message: (ws, message) => {
+          if (ws.data.kind === 'system_events') {
+            if (typeof message !== 'string' || message.length > 96) return;
+            try {
+              const probe = JSON.parse(message);
+              if (probe?.type === 'ping' && Number.isSafeInteger(probe.id)) {
+                ws.send(JSON.stringify({ type: 'pong', id: probe.id }));
+              }
+            } catch {
+              // Ignore malformed probes on the event channel.
+            }
+            return;
+          }
           if (ws.data.kind === 'port_tunnel') {
             ws.data.portTunnel?.handleWsMessage(message);
             return;

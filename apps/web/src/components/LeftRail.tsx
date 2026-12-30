@@ -49,6 +49,7 @@ import { shortHost, StatusDot, WorkingSpinner } from './StatusBadge';
 import { formatCompactRelativeTime, formatLastActiveTitle } from '../utils/relativeTime';
 import { NodeAppIcon } from './NodeAppIcon';
 import { ServerSwitcher } from './ServerSwitcher';
+import { RemoteConnectionStats } from './RemoteConnectionStats';
 import { Activity24hWidget } from './Activity24hWidget';
 import { useNodeReorder } from './useNodeReorder';
 import { MissionNavigation } from './MissionNavigation';
@@ -137,6 +138,7 @@ interface LeftRailProps {
   onboardingMissionId?: string | null;
   onOpenCommandPalette: () => void;
   desktopBridge?: DesktopBridgeInfo | null;
+  systemSocket?: WebSocket | null;
   serverDisplayName?: string | null;
   restartingServer?: boolean;
   onRestartServer?: () => Promise<void> | void;
@@ -403,6 +405,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onboardingMissionId = null,
   onOpenCommandPalette,
   desktopBridge = null,
+  systemSocket = null,
   serverDisplayName = null,
   restartingServer = false,
   onRestartServer,
@@ -854,6 +857,13 @@ export const LeftRail: React.FC<LeftRailProps> = ({
         onRestartServer={onRestartServer}
         onNotify={onNotify}
       />
+      {desktopBridge?.isRemoteServer && (
+        <RemoteConnectionStats
+          key={desktopBridge.activeServerId}
+          socket={systemSocket}
+          showTraffic={Boolean(desktopBridge.capabilities?.includes('proxy_traffic'))}
+        />
+      )}
 
       {/* Generous Search Bar (+ Quick Recent MRU trigger in Smart Mode) */}
       <div className="flex items-center gap-1.5 px-3 pb-3">

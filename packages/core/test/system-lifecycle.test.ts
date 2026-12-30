@@ -576,6 +576,10 @@ describe('Phase 1: System runtime info & graceful daemon restart', () => {
     });
 
     try {
+      ws.send('null');
+      ws.send(JSON.stringify({ type: 'ping', id: 'invalid' }));
+      ws.send(JSON.stringify({ type: 'ping', id: 42 }));
+
       // Provider switches to desktop_native while desktop client is connected
       const statusRes = await fetch(`${info.url}/api/ui/system/notifications`, {
         headers: { Authorization: `Bearer ${info.token}` },
@@ -600,6 +604,7 @@ describe('Phase 1: System runtime info & graceful daemon restart', () => {
       await new Promise((r) => setTimeout(r, 50));
 
       // Desktop WS client received the structured notification; osascript fallback was NOT invoked!
+      expect(received.filter((m) => m.type === 'pong')).toEqual([{ type: 'pong', id: 42 }]);
       const pushed = received.find((m) => m.type === 'system.notification') as
         | {
             notification?: {

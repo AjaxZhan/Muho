@@ -6,6 +6,8 @@ Muho separates **Execution Machines** (hosts running agents), **Muho Servers** (
 
 Start Muho Server on the remote host. Expand the sidebar in Muho Desktop and click **Connect SSH** next to **Local**. Enter a Server ID, an SSH alias or `user@host`, and the remote port (default `3721`). Once connected, you can continue the Missions and sessions on that Server. Click the Server name at the top left to switch connections.
 
+Under the remote Server name, Desktop updates connection statistics every two seconds. **ms** shows the round-trip time from this device to Muho Server. **↑** shows uploads to the Server and **↓** shows downloads from it. Both rates measure actual workbench traffic and can approach zero when idle. If typing feels slow, check for a rise in latency or a timeout.
+
 To run an Agent on another host within the current Mission, add that host under **Machines** and select it when creating the Node.
 
 ## Attach local files to an Agent

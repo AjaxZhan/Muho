@@ -99,6 +99,20 @@ export function hasDesktopCapability(cap: string): boolean {
   return Boolean(getCachedDesktopBridge()?.capabilities?.includes(cap));
 }
 
+export interface ProxyTraffic {
+  sent: number;
+  received: number;
+}
+
+export async function getProxyTraffic(): Promise<ProxyTraffic | null> {
+  const invoke = getTauriInvoke();
+  if (!invoke) return null;
+  const totals = await invoke<ProxyTraffic>('get_proxy_traffic');
+  return Number.isSafeInteger(totals?.sent) && Number.isSafeInteger(totals?.received)
+    ? totals
+    : null;
+}
+
 export async function fetchDesktopBridgeInfo(): Promise<DesktopBridgeInfo | null> {
   const cached = getCachedDesktopBridge();
   const invoke = getTauriInvoke();

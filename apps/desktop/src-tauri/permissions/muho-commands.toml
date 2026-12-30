@@ -7,6 +7,7 @@ commands.allow = [
   "get_startup_error",
   "retry_desktop_startup",
   "get_window_bridge_info",
+  "get_proxy_traffic",
   "list_servers",
   "switch_server",
   "open_server_window",

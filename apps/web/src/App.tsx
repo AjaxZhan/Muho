@@ -1975,6 +1975,7 @@ export const App: React.FC<AppProps> = ({
     desktopBridge?.capabilities?.includes('native_notifications_owned'),
   );
   const [desktopNativeNotifReady, setDesktopNativeNotifReady] = useState<boolean | null>(null);
+  const [systemSocket, setSystemSocket] = useState<WebSocket | null>(null);
   useEffect(() => {
     // Gate notification probing on `bridgeResolved` so Tauri WebView never races ahead of Rust IPC
     // and opens a duplicate `?desktop_notify=1` socket (ADR-0010 P1-6).
@@ -2020,6 +2021,8 @@ export const App: React.FC<AppProps> = ({
       const query = desktopNativeNotifReady ? '?desktop_notify=1' : '';
       ws = new WebSocket(buildWebSocketUrl(`/ws/system/events${query}`));
       ws.onopen = () => {
+        if (closed) return;
+        setSystemSocket(ws);
         const wasRetrying = retryCount > 0;
         retryCount = 0;
         if (wasRetrying) {
@@ -2146,6 +2149,7 @@ export const App: React.FC<AppProps> = ({
       };
       ws.onclose = (ev) => {
         if (closed) return;
+        setSystemSocket(null);
         if (ev.code === 4001) {
           closed = true;
           if (daemonConnectedRef.current || daemonStateRef.current === 'reconnecting') {
@@ -2186,6 +2190,7 @@ export const App: React.FC<AppProps> = ({
 
     return () => {
       closed = true;
+      setSystemSocket(null);
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       ws?.close();
     };
@@ -7125,6 +7130,7 @@ export const App: React.FC<AppProps> = ({
             setShowCommandPalette(true);
           }}
           desktopBridge={desktopBridge}
+          systemSocket={systemSocket}
           serverDisplayName={daemonHealth?.serverIdentity?.display_name ?? null}
           restartingServer={restartingDaemon}
           onRestartServer={daemonConnected ? handleRestartDaemon : undefined}

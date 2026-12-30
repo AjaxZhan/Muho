@@ -1658,6 +1658,7 @@ impl DesktopServerHub {
                 "write_download_chunk".to_string(),
                 "native_notifications_owned".to_string(),
                 "port_forwarding".to_string(),
+                "proxy_traffic".to_string(),
             ],
         }
     }
@@ -2664,6 +2665,17 @@ fn get_window_bridge_info(
         .try_state::<DesktopServerHub>()
         .ok_or_else(|| "DesktopServerHub unavailable".to_string())?;
     Ok(hub.bridge_info_for_window(window.label()))
+}
+
+#[tauri::command]
+fn get_proxy_traffic(
+    window: tauri::WebviewWindow,
+    hub: tauri::State<'_, DesktopServerHub>,
+) -> Result<proxy::ProxyTraffic, String> {
+    let ctx = ensure_trusted_window(&window, false)?;
+    let proxies = hub.proxies.lock().map_err(|_| "Proxy state unavailable")?;
+    let proxy = proxies.get(&ctx.server_id).ok_or("Server proxy unavailable")?;
+    Ok(proxy.traffic())
 }
 
 #[tauri::command]
@@ -3757,6 +3769,7 @@ pub fn run() {
             get_startup_error,
             retry_desktop_startup,
             get_window_bridge_info,
+            get_proxy_traffic,
             list_servers,
             switch_server,
             open_server_window,
@@ -4269,6 +4282,7 @@ mod tests {
             "get_startup_error",
             "retry_desktop_startup",
             "get_window_bridge_info",
+            "get_proxy_traffic",
             "list_servers",
             "switch_server",
             "open_server_window",
