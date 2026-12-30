@@ -14,6 +14,7 @@ import {
 } from '@codemirror/language';
 import {
   highlightSelectionMatches,
+  openSearchPanel,
   search,
   searchKeymap,
 } from '@codemirror/search';
@@ -63,6 +64,12 @@ export interface CodeEditorProps {
   highlightLine?: number | null;
   /** Monotonic counter to re-trigger scroll-to-line on repeated clicks. */
   highlightNonce?: number;
+  /** Optional monotonic counter to open the built-in Find/Replace panel on demand. */
+  openSearchNonce?: number;
+  /** Optional 1-indexed error line numbers (e.g. LaTeX diagnostics) to highlight subtly. */
+  errorLines?: readonly number[];
+  /** Optional callback invoked on Cmd/Ctrl+Click on a line (e.g. SyncTeX forward jump). */
+  onModClickLine?: (line: number) => void;
   /** Fires on every user edit with the updated full document string. */
   onChange?: (nextValue: string) => void;
   /** Fires on Cmd+S / Ctrl+S inside the editor. */
@@ -74,6 +81,7 @@ export interface CodeEditorProps {
 }
 
 const setSpotlightLineEffect = StateEffect.define<number | null>();
+const setErrorLinesEffect = StateEffect.define<readonly number[]>();
 
 const spotlightLineField = StateField.define<DecorationSet>({
   create() {
@@ -91,6 +99,39 @@ const spotlightLineField = StateField.define<DecorationSet>({
           ]);
         } else {
           next = Decoration.none;
+        }
+      }
+    }
+    return next;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+const errorLinesField = StateField.define<DecorationSet>({
+  create() {
+    return Decoration.none;
+  },
+  update(decos, tr) {
+    let next = decos.map(tr.changes);
+    for (const eff of tr.effects) {
+      if (eff.is(setErrorLinesEffect)) {
+        const unique = Array.from(
+          new Set(
+            eff.value.filter(
+              (n) => Number.isFinite(n) && n >= 1 && n <= tr.state.doc.lines,
+            ),
+          ),
+        ).sort((a, b) => a - b);
+        if (unique.length === 0) {
+          next = Decoration.none;
+        } else {
+          next = Decoration.set(
+            unique.map((n) =>
+              Decoration.line({ class: 'muho-cm-error-line' }).range(
+                tr.state.doc.line(n).from,
+              ),
+            ),
+          );
         }
       }
     }
@@ -260,6 +301,9 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   softWrap,
   highlightLine = null,
   highlightNonce = 0,
+  openSearchNonce = 0,
+  errorLines,
+  onModClickLine,
   onChange,
   onSave,
   onCursorChange,
@@ -272,10 +316,12 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
   const onSaveRef = useRef(onSave);
   const onCursorChangeRef = useRef(onCursorChange);
   const onComposingChangeRef = useRef(onComposingChange);
+  const onModClickLineRef = useRef(onModClickLine);
   onChangeRef.current = onChange;
   onSaveRef.current = onSave;
   onCursorChangeRef.current = onCursorChange;
   onComposingChangeRef.current = onComposingChange;
+  onModClickLineRef.current = onModClickLine;
 
   const compartmentsRef = useRef<{
     language: Compartment;
@@ -358,6 +404,7 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
         syntaxHighlighting(muhoHighlightStyle, { fallback: true }),
         muhoEditorTheme,
         spotlightLineField,
+        errorLinesField,
         comps.language.of(resolvedLang.extension),
         comps.wrap.of(softWrap ? EditorView.lineWrapping : []),
         comps.editable.of(buildEditableExtensions(editable)),
@@ -378,6 +425,16 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
           compositionend: () => {
             onComposingChangeRef.current?.(false);
             return false;
+          },
+          mousedown: (event, view) => {
+            if (!onModClickLineRef.current) return false;
+            if (!(event.metaKey || event.ctrlKey) || event.button !== 0) return false;
+            const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+            if (pos === null) return false;
+            const lineNum = view.state.doc.lineAt(pos).number;
+            event.preventDefault();
+            onModClickLineRef.current(lineNum);
+            return true;
           },
         }),
       ],
@@ -478,6 +535,25 @@ export const CodeEditor: React.FC<CodeEditorProps> = ({
       ],
     });
   }, [highlightLine, highlightNonce, docKey]);
+
+  // Open CodeMirror's built-in Find/Replace panel when requested by parent toolbar
+  useEffect(() => {
+    if (!openSearchNonce || openSearchNonce <= 0) return;
+    const view = viewRef.current;
+    if (!view) return;
+    openSearchPanel(view);
+  }, [openSearchNonce]);
+
+  // Sync optional diagnostic error lines
+  const errorLinesKey = errorLines && errorLines.length > 0 ? errorLines.join(',') : '';
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    view.dispatch({
+      effects: setErrorLinesEffect.of(errorLines ?? []),
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [errorLinesKey, docKey]);
 
   return (
     <div
