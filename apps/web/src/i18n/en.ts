@@ -1262,6 +1262,13 @@ export const english = {
   '应用: {0}': 'App: {0}',
 
   // NodeTerminalPanel
+  '主会话目标不明确，自动投递已暂停。请核对主会话 ID。': 'The main session is unclear. Automatic delivery is paused. Check the main session ID.',
+  '当前正在查看子会话，自动投递已暂停。请在终端返回主会话。': 'Viewing a child session. Automatic delivery is paused. Return to the main session in the terminal.',
+  '当前绑定的是子会话。请使用主会话 ID 重启终端。': 'This node is bound to a child session. Restart with the main session ID.',
+  '按主会话 ID 重启': 'Restart with main session ID',
+  '主会话 ID': 'Main session ID',
+  '重启将中断当前终端中的任务，并将此主会话设为恢复目标。': 'Restarting will interrupt work in this terminal and set this main session as the resume target.',
+  '确认重启': 'Confirm restart',
   '切换任务接管状态失败': 'Failed to toggle task takeover',
   '点击切换 Harness / 模型 / Effort': 'Click to switch Harness / Model / Effort',
   '点击复制 hc 坐标：{0}': 'Click to copy hc address: {0}',
@@ -1321,7 +1328,6 @@ export const english = {
   '模拟关闭': 'Simulate exit',
   'hc 坐标': 'hc address',
   '继承': 'Inherits',
-  '探测并复制 Session ID': 'Detect & copy Session ID',
   'harness 版本': 'Harness version',
   '未知': 'Unknown',
   '（本机已更新至 v': '(local updated to v',

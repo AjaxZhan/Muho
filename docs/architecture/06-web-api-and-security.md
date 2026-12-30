@@ -122,6 +122,14 @@ Windows Desktop 在 `GET /api/ui/system/update/status` 的 `ready_to_restart` �
 
 `GET /api/ui/superagent/state` 的 `feishu` 只返回 `state`（`disabled | invalid_config | idle | connecting | connected | reconnecting | failed`）与启用后的 `pending`、`unconfirmed` 计数。工作台在设置中显示状态，在用户气泡标识飞书来源。旧 Server 可缺省此字段。绑定和密钥由 [Server 本地文件](03-comm-mcp-and-tunnel.md#7-飞书私聊adr-0015-5) 管理，文件预览拒绝访问。SDK 日志关闭。Web 和 CLI 消息的来源由 Server 根据认证身份生成，客户端提交的 `source` 无效。
 
+### 主会话确认与修复
+
+Mission 快照节点新增 `session_binding_state`（可空，值为 `confirmed`、`pending_new`、`child_view`、`conflict`、`invalid_child`）和 `binding_version`。以运行时 `session_id` 为准，空值表示尚无恢复目标。`session.bound` 事件含 nodeId、sessionId、state、bindingVersion，工作台重读快照并清理旧镜像。
+
+`POST /api/agent/hook/session-start` 保留各 CLI 原生 JSON，带启动标识的节点须匹配 `X-Muho-Launch-Id`。按发起方检查 `X-Muho-Hook-Client` 或 `muho_client`。前台扩展上报 `muho_foreground`、`muho_sequence`，以及 `session_id`、`source`、可选日志路径与前序 ID，或 `muho_pending_new` / `muho_viewing_child`。旧代次或内部事件返回空对象。非法转录路径返回 403。
+
+`POST /api/ui/missions/:id/nodes/:nid/resume` 支持 `{sessionId, bindingVersion}` 指定主会话，与 `fresh: true` 互斥。仅接受单个 ID，核验目标执行机、工作区、原生记录及占用，拒绝路径。参数错误返回 400，版本过期、冲突、找不到可核实主记录时返回 409，并保留原终端。归档遇到绑定冲突返回 409。
+
 ## 3. 统一 `muho` CLI 规范
 完整的 `muho` CLI 语法、双模式权限（Operator vs Node）、Mission 自动推断、管道输入 `-`、标准退出码与远端 Thin Client 契约已独立成篇，详见：[07-cli-spec.md](./07-cli-spec.md)。
 

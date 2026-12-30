@@ -906,10 +906,14 @@ export class MissionStore {
       const clientChanged = Boolean(
         prev?.client && node.agent?.client && prev.client !== node.agent.client,
       );
-      const sessionId = clientChanged
+      const sessionId = !node.agent || clientChanged
         ? (node.agent?.session_id ?? null)
-        : (node.agent?.session_id ?? prev?.sessionId ?? null);
-      const rolloutPath = clientChanged ? null : (prev?.rolloutPath ?? null);
+        : prev?.sessionYamlPending ? prev.sessionId : (node.agent.session_id ?? prev?.sessionId ?? null);
+      const bindingChanged = !!prev && (
+        prev.client !== (node.agent?.client ?? null) ||
+        prev.hcMachine !== node.hc.machine || prev.sessionId !== sessionId
+      );
+      const rolloutPath = bindingChanged ? null : (prev?.rolloutPath ?? null);
       const harnessVersion = clientChanged ? null : (prev?.harnessVersion ?? null);
       const nodeName = node.name?.trim() || null;
       this.db
@@ -965,6 +969,13 @@ export class MissionStore {
             configJson: node.agent ? JSON.stringify(node.agent) : null,
             sessionId,
             rolloutPath,
+            ...(bindingChanged && prev ? {
+              bindingVersion: prev.bindingVersion + 1,
+              sessionBindingState: null,
+              sessionLaunchId: randomBytes(16).toString('hex'),
+              sessionSequence: 0,
+              sessionYamlPending: false,
+            } : {}),
             harnessVersion,
             nodeRole: node.node_role ?? prev?.nodeRole ?? 'normal',
             lifecycle: node.lifecycle ?? prev?.lifecycle ?? 'normal',
@@ -977,12 +988,30 @@ export class MissionStore {
 
     for (const prevId of existingRows.keys()) {
       if (!desiredIds.has(prevId)) {
+        this.db.delete(schema.sessionMirrors).where(and(
+          eq(schema.sessionMirrors.missionId, missionId), eq(schema.sessionMirrors.nodeId, prevId),
+        )).run();
         this.db
           .delete(schema.nodes)
           .where(and(eq(schema.nodes.missionId, missionId), eq(schema.nodes.id, prevId)))
           .run();
       }
     }
+  }
+
+  /** Project only the latest committed ID. A failed write stays pending for retry. */
+  projectSessionId(missionId: string, nodeId: string): void {
+    const row = this.getNodeRow(missionId, nodeId);
+    if (!row?.sessionYamlPending) return;
+    const path = this.missionYamlPath(missionId);
+    const current = readFileSync(path, 'utf8');
+    parseMissionYaml(current);
+    const next = patchNodeRuntimeInYaml(current, nodeId, { sessionId: row.sessionId });
+    if (current !== next) this.recordWrittenHash(path, writeAtomicFile(path, next));
+    this.db.update(schema.nodes).set({ sessionYamlPending: false }).where(and(
+      eq(schema.nodes.missionId, missionId), eq(schema.nodes.id, nodeId),
+      eq(schema.nodes.bindingVersion, row.bindingVersion),
+    )).run();
   }
 
   /** AST-preserving patch of runtime fields (`hc.address` / `agent.session_id`) to mission.yaml & SQLite. */
@@ -992,6 +1021,7 @@ export class MissionStore {
     patch: {
       address?: string | null;
       sessionId?: string | null;
+      deferSessionYaml?: boolean;
       rolloutPath?: string | null;
       effectiveWorkspacePath?: string | null;
       reconcileState?: string;
@@ -1012,18 +1042,24 @@ export class MissionStore {
     },
   ): { completionId: string | null; seenCompletionId: string | null } | null {
     const yamlPath = this.missionYamlPath(missionId);
-    if (existsSync(yamlPath) && (patch.address !== undefined || patch.sessionId !== undefined)) {
+    if (existsSync(yamlPath) && (patch.address !== undefined || (patch.sessionId !== undefined && !patch.deferSessionYaml))) {
       const current = readFileSync(yamlPath, 'utf8');
       const updated = patchNodeRuntimeInYaml(current, nodeId, {
         address: patch.address,
-        sessionId: patch.sessionId,
+        sessionId: patch.deferSessionYaml ? undefined : patch.sessionId,
       });
       this.recordWrittenHash(yamlPath, writeAtomicFile(yamlPath, updated));
     }
 
     const dbSet: Record<string, unknown> = {};
     if (patch.address !== undefined) dbSet.hcAddress = patch.address;
-    if (patch.sessionId !== undefined) dbSet.sessionId = patch.sessionId;
+    if (patch.sessionId !== undefined) {
+      dbSet.sessionId = patch.sessionId;
+      dbSet.sessionYamlPending = patch.deferSessionYaml ?? false;
+      dbSet.configJson = sql`CASE WHEN json_valid(${schema.nodes.configJson})
+        THEN json_set(${schema.nodes.configJson}, '$.session_id', ${patch.sessionId})
+        ELSE ${schema.nodes.configJson} END`;
+    }
     if (patch.rolloutPath !== undefined) dbSet.rolloutPath = patch.rolloutPath;
     if (patch.effectiveWorkspacePath !== undefined) {
       dbSet.effectiveWorkspacePath = patch.effectiveWorkspacePath;

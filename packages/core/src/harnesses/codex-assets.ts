@@ -4,6 +4,8 @@ import { basename, dirname, join, resolve } from 'node:path';
 import type { HcClient } from '@muho/hc-client';
 import { sha256Hex } from '../storage/mission-store.ts';
 import { windowsHookCommand } from '../system/windows.ts';
+import { posixSessionStartCommand } from './session-start-command.ts';
+import { runPythonDiscovery, type SessionDiscoveryOptions } from './harness-assets.ts';
 
 export interface PreToolUseDecision {
   allowed: boolean;
@@ -380,11 +382,9 @@ export function mergeGatedCodexHooks(existingRaw?: string | null, windows = fals
       {
         type: 'command',
         _muho_managed: true,
-        command: windows ? windowsHookCommand('session-start') : `${MUHO_HOOK_MARKER}
-if [ -n "\${MUHO_NODE_TOKEN-}" ]; then
-  ${resolveBinSnippet}
-  [ -x "$MUHO_BIN" ] && "$MUHO_BIN" _hook session-start || true
-fi`,
+        command: windows
+          ? windowsHookCommand('session-start', false, 'codex')
+          : posixSessionStartCommand('codex', MUHO_HOOK_MARKER, resolveBinSnippet),
       },
     ],
   };
@@ -514,43 +514,61 @@ export async function syncRemoteFileIfChanged(options: {
  * Fallback deterministic Codex session discovery via `~/.codex/state_5.sqlite` `threads` table
  * matching `cwd` (NEVER uses `session_index.jsonl`, which lacks `cwd` per 04-harness-and-muho-skill.md §2).
  */
-export async function discoverCodexSessionFromStateDb(options: {
-  hc: HcClient;
-  machine: string;
-  effectiveWorkspacePath: string;
-}): Promise<{ sessionId: string; logPath: string } | null> {
-  const on = options.machine !== 'local' ? options.machine : undefined;
-  const pyScript = [
-    'import json, os, sqlite3, sys',
-    'db = os.path.expanduser("~/.codex/state_5.sqlite")',
-    'if not os.path.exists(db): sys.exit(0)',
-    'cwd = os.path.realpath(os.path.expanduser(sys.argv[1]))',
-    'con = sqlite3.connect(f"file:{db}?mode=ro", uri=True)',
-    'cur = con.cursor()',
-    'rows = cur.execute("SELECT id, rollout_path, cwd FROM threads ORDER BY updated_at DESC LIMIT 25").fetchall()',
-    'for tid, rpath, tcwd in rows:',
-    '  if tcwd and os.path.realpath(os.path.expanduser(tcwd)) == cwd:',
-    '    print(json.dumps({"sessionId": tid, "logPath": rpath or ""}))',
-    '    break',
-  ].join('\n');
-
-  const res = await options.hc.machineExec({
-    on,
-    argv: ['python3', '-c', pyScript, options.effectiveWorkspacePath],
-    timeout: 10,
-  });
-  if (res.code !== 0) return null;
-  const stdout = Buffer.from(res.stdout, 'base64').toString('utf8').trim();
-  if (!stdout) return null;
-  try {
-    const parsed = JSON.parse(stdout) as { sessionId?: string; logPath?: string };
-    if (parsed.sessionId && parsed.logPath) {
-      return { sessionId: parsed.sessionId, logPath: parsed.logPath };
-    }
-  } catch {
-    return null;
-  }
-  return null;
+export async function discoverCodexSessionFromStateDb(options: SessionDiscoveryOptions) {
+  const result = await runPythonDiscovery(options, codexSessionQuery);
+  return result?.logPath ? result : null;
 }
+
+export const codexSessionQuery = String.raw`
+db = Path.home() / ".codex" / "state_5.sqlite"
+
+def source_kind(value):
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            pass
+    if isinstance(value, dict) and "subagent" in value:
+        return "child"
+    if isinstance(value, str) and (value == "subagent" or value.startswith("subagent_")):
+        return "child"
+    if value in (None, "", "cli", "vscode"):
+        return "root"
+    return "internal"
+
+def rollout_source(path, sid):
+    # Older databases lack source. Check only the matching session metadata.
+    try:
+        with open(path, encoding="utf-8") as log:
+            first = json.loads(log.readline(262144))
+        if isinstance(first, dict) and first.get("type") == "session_meta":
+            first = first.get("payload")
+        if isinstance(first, dict) and first.get("id") == sid:
+            return first.get("source")
+    except (OSError, ValueError):
+        pass
+
+if probe and hint and hint.endswith(".jsonl") and os.path.isfile(hint):
+    if source_kind(rollout_source(hint, expected_id)) == "child":
+        child(expected_id)
+if not db.is_file():
+    sys.exit(0)
+
+fields = ("cwd", "rollout_path", "source", "archived", "archived_at", "parent_thread_id")
+for row in rows(open_db(db), "threads", "id", ("updated_at",), fields):
+    sid = row["id"]
+    path = row.get("rollout_path") or ""
+    source = row.get("source")
+    if not source and path and os.path.isfile(path):
+        source = rollout_source(path, sid)
+    kind = source_kind(source)
+    if kind == "child" or row.get("parent_thread_id"):
+        child(sid)
+        continue
+    if kind != "root" or archived(row) or "archived_sessions" in Path(path).parts:
+        continue
+    if path and in_workspace(row.get("cwd")):
+        found(sid, path)
+`;
 
 export * from './harness-assets.ts';

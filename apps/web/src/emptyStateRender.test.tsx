@@ -1868,6 +1868,45 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     }
   });
 
+  test('NodeTerminalPanel localizes session warnings and gates explicit restart by Server support', () => {
+    const noop = () => {};
+    const render = (overrides: Partial<MuhoNode>, liveMode = true) => renderToStaticMarkup(
+      <NodeTerminalPanel
+        missionId="m" theme="porcelain" liveMode={liveMode}
+        node={{
+          ...makeMinimalNode('dev', null),
+          agent: { client: 'codex', role: 'dev', sessionId: 'existing-pin' },
+          ...overrides,
+        }}
+        onSendMessage={noop} onCompleteTurnFlush={noop} onFlushQueuedSteer={noop}
+        onTerminalQuickCommand={noop} onAppendTerminalLine={noop} onOpenSpawnModal={noop}
+        onToggleWindowClose={noop} onRestartNode={noop} onOpenSessionMirror={noop} onJumpToDiff={noop}
+      />,
+    );
+    expect(render({ sessionBindingState: 'conflict' })).toContain('主会话目标不明确');
+    expect(render({ sessionBindingState: 'child_view' })).toContain('返回主会话');
+    expect(render({ sessionBindingState: 'invalid_child' })).toContain('绑定的是子会话');
+    const restart = '按主会话 ID 重启';
+    for (const sessionBindingState of [null, 'confirmed', 'pending_new', 'conflict', 'child_view', 'invalid_child'] as const) {
+      expect(render({ sessionBindingState, bindingVersion: 0 })).toContain(restart);
+    }
+    for (const bindingVersion of [undefined, -1, 0.5, NaN]) {
+      expect(render({ bindingVersion })).not.toContain(restart);
+    }
+    expect(render({ sessionBindingState: 'future' as MuhoNode['sessionBindingState'] })).not.toContain('主会话');
+    expect(render({ bindingVersion: 2, agent: null, sessionBindingState: 'conflict' })).not.toContain('主会话');
+    expect(render({ bindingVersion: 2, reconcileState: 'machine_offline' })).not.toContain(restart);
+    expect(render({ bindingVersion: 2 }, false)).not.toContain(restart);
+    try {
+      setLanguage('en');
+      const html = render({ bindingVersion: 2, sessionBindingState: 'child_view' });
+      expect(html).toContain('Viewing a child session');
+      expect(html).toContain('Restart with main session ID');
+    } finally {
+      setLanguage('system');
+    }
+  });
+
   test('NodeTerminalPanel shows direct 新开会话 button for live Agent nodes and hides it for Pure Terminals', () => {
     const noop = () => {};
     const agentNode: Mission['nodes'][number] = {

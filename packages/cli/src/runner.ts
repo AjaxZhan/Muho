@@ -3826,6 +3826,12 @@ export async function runCli(argv: string[], io: CliIo): Promise<number> {
           'POST',
           `/api/agent/hook/${encodeURIComponent(hookKind)}`,
           payload,
+          hookKind === 'session-start'
+            ? {
+                ...(effectiveEnv.MUHO_LAUNCH_ID ? { 'X-Muho-Launch-Id': effectiveEnv.MUHO_LAUNCH_ID } : {}),
+                ...(effectiveEnv.MUHO_HOOK_CLIENT ? { 'X-Muho-Hook-Client': effectiveEnv.MUHO_HOOK_CLIENT } : {}),
+              }
+            : undefined,
         ));
       } catch (err) {
         const apiErr = err as Error & { httpStatus?: number; kind?: string };

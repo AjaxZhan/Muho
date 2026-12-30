@@ -26,12 +26,16 @@ import {
   renderMcodeHookShim,
   renderOmpMuhoHookScript,
 } from './harness-assets.ts';
+import { installRemoteHook, prepareRemoteSessionObserver } from './session-observers.ts';
+
+export { prepareLocalSessionObserver } from './session-observers.ts';
 
 export interface NodeLaunchContext {
   missionId: string;
   node: NodeConfig;
   effectiveWorkspacePath: string;
   nodeToken: string;
+  launchId?: string;
   hubUrl?: string;
   hubSock?: string;
   developerInstructions: string;
@@ -461,6 +465,7 @@ export class CodexAdapter implements HarnessAdapter {
       hc,
       machine: ctx.node.hc.machine,
       effectiveWorkspacePath: ctx.effectiveWorkspacePath,
+      expectedSessionId: ctx.node.agent?.session_id ?? undefined,
     });
   }
 
@@ -622,6 +627,7 @@ export class ClaudeAdapter implements HarnessAdapter {
       hc,
       machine: ctx.node.hc.machine,
       effectiveWorkspacePath: ctx.effectiveWorkspacePath,
+      expectedSessionId: ctx.node.agent?.session_id ?? undefined,
     });
   }
 
@@ -769,6 +775,7 @@ export class AgyAdapter implements HarnessAdapter {
       hc,
       machine: ctx.node.hc.machine,
       effectiveWorkspacePath: ctx.effectiveWorkspacePath,
+      expectedSessionId: ctx.node.agent?.session_id ?? undefined,
       missionId: ctx.missionId,
       nodeId: ctx.node.id,
     });
@@ -842,14 +849,21 @@ export class PiAdapter implements HarnessAdapter {
   readonly client = 'pi' as const;
   readonly capabilities = {
     emitsOsc7501: false,
-    supportsHooks: false,
+    supportsHooks: true,
     supportsDeterministicSessionId: false,
     supportsResume: true,
     supportsDeveloperInstructions: true,
   };
 
   async prepareRemoteAssets(ctx: NodeLaunchContext, hc: HcClient): Promise<PreparedAssets> {
-    const { assets } = await prepareCommonRemoteAssets(ctx, hc, ['.pi/agent/skills/muho/SKILL.md']);
+    const { joinHome, assets } = await prepareCommonRemoteAssets(ctx, hc, [
+      '.pi/agent/skills/muho/SKILL.md',
+    ]);
+    if (!ctx.operatorMode) {
+      assets.hookFilePath = await prepareRemoteSessionObserver(
+        this.client, hc, ctx.node.hc.machine, joinHome('.muho'),
+      );
+    }
     return assets;
   }
 
@@ -864,6 +878,7 @@ export class PiAdapter implements HarnessAdapter {
     if (assets.skillPath) {
       flags.push('--skill', assets.skillPath);
     }
+    if (!ctx.operatorMode && assets.hookFilePath) flags.push('--extension', assets.hookFilePath);
     return flags;
   }
 
@@ -889,6 +904,7 @@ export class PiAdapter implements HarnessAdapter {
       hc,
       machine: ctx.node.hc.machine,
       effectiveWorkspacePath: ctx.effectiveWorkspacePath,
+      expectedSessionId: ctx.node.agent?.session_id ?? undefined,
     });
   }
 
@@ -960,7 +976,7 @@ export class OpenCodeAdapter implements HarnessAdapter {
   readonly client = 'opencode' as const;
   readonly capabilities = {
     emitsOsc7501: false,
-    supportsHooks: false,
+    supportsHooks: true,
     supportsDeterministicSessionId: false,
     supportsResume: true,
     supportsDeveloperInstructions: true,
@@ -971,6 +987,9 @@ export class OpenCodeAdapter implements HarnessAdapter {
     const { joinHome, assets } = await prepareCommonRemoteAssets(ctx, hc, [
       '.config/opencode/skills/muho/SKILL.md',
     ]);
+    if (!ctx.operatorMode) {
+      assets.hookFilePath = await prepareRemoteSessionObserver(this.client, hc, machine, joinHome('.muho'));
+    }
     if (ctx.developerInstructions.trim()) {
       const safeMission = ctx.missionId.replace(/[^a-zA-Z0-9._-]/g, '_');
       const safeNode = ctx.node.id.replace(/[^a-zA-Z0-9._-]/g, '_');
@@ -1009,6 +1028,7 @@ export class OpenCodeAdapter implements HarnessAdapter {
     ) {
       env.OPENCODE_PERMISSION = JSON.stringify({ '*': 'allow' });
     }
+    if (!ctx.operatorMode && assets.hookFilePath) env.OPENCODE_TUI_CONFIG = assets.hookFilePath;
     if (assets.instructionsFilePath) {
       env.OPENCODE_CONFIG_CONTENT = JSON.stringify({
         instructions: [assets.instructionsFilePath],
@@ -1039,6 +1059,7 @@ export class OpenCodeAdapter implements HarnessAdapter {
       hc,
       machine: ctx.node.hc.machine,
       effectiveWorkspacePath: ctx.effectiveWorkspacePath,
+      expectedSessionId: ctx.node.agent?.session_id ?? undefined,
     });
   }
 
@@ -1173,6 +1194,7 @@ export class KimiAdapter implements HarnessAdapter {
       hc,
       machine: ctx.node.hc.machine,
       effectiveWorkspacePath: ctx.effectiveWorkspacePath,
+      expectedSessionId: ctx.node.agent?.session_id ?? undefined,
     });
   }
 
@@ -1280,13 +1302,8 @@ export class OmpAdapter implements HarnessAdapter {
     ]);
     if (!ctx.operatorMode) {
       const hookPath = joinHome('.muho/runtime/omp-muho-hook.js');
-      const written = await syncRemoteFileIfChanged({
-        hc,
-        machine,
-        remotePath: hookPath,
-        content: renderOmpMuhoHookScript(),
-      });
-      assets.hookFilePath = written.path;
+      await installRemoteHook(hc, machine, hookPath, renderOmpMuhoHookScript());
+      assets.hookFilePath = hookPath;
     }
     return assets;
   }
@@ -1560,11 +1577,13 @@ export class McodeAdapter implements HarnessAdapter {
     const extraPaths: string[] = [];
     if (!ctx.operatorMode && ctx.nodeToken) {
       const autoApprove = resolveMcodeAutoApprove(ctx.node.agent?.config?.approval_policy);
-      const hookDir = joinHome(`.muho/runtime/mcode-hooks/${safeMission}-${safeNode}`);
+      const root = joinHome(`.muho/runtime/mcode-hooks/${safeMission}-${safeNode}`);
+      const hookDir = ctx.launchId ? `${root}/${ctx.launchId}` : root;
       const shimPath = `${hookDir}/muho-mcode-hook`;
       const shimContent = renderMcodeHookShim({
         mode: 'node',
         nodeToken: ctx.nodeToken,
+        launchId: ctx.launchId,
         missionId: ctx.missionId,
         nodeId: ctx.node.id,
         hubUrl: ctx.hubUrl,
@@ -1572,20 +1591,7 @@ export class McodeAdapter implements HarnessAdapter {
         muhoBinDir: assets.remoteBinDir,
         autoApprove,
       });
-      await syncRemoteFileIfChanged({
-        hc,
-        machine,
-        remotePath: shimPath,
-        content: shimContent,
-        executable: true,
-      });
-      await hc
-        .machineExec({
-          on: machine !== 'local' ? machine : undefined,
-          argv: ['chmod', '700', hookDir, shimPath],
-          timeout: 8,
-        })
-        .catch(() => {});
+      await installRemoteHook(hc, machine, shimPath, shimContent, true);
       extraPaths.push(hookDir);
     }
 
@@ -1914,6 +1920,7 @@ export function wrapArgvWithShellProfile(
   const rcTail =
     '[ -n "${MUHO_EXTRA_PATH-}" ] && export PATH="$MUHO_EXTRA_PATH:$PATH"; ' +
     '[ -n "${MUHO_BIN_DIR-}" ] && export PATH="$MUHO_BIN_DIR:$PATH"; ' +
+    'export MUHO_HARNESS_PID=$$; ' +
     'exec "$@"';
   const preferred = options?.preferredShell?.trim();
 

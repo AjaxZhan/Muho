@@ -1,0 +1,588 @@
+import { Database } from 'bun:sqlite';
+import { afterEach, expect, test } from 'bun:test';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { MockHcClient } from '@muho/hc-client';
+import { HARNESS_CLIENT_IDS, type HarnessClient, MissionFileSchema } from '@muho/shared';
+import { runCli } from '../../cli/src/runner.ts';
+import { MuhoDaemon } from '../src/daemon/server.ts';
+import { SessionConflict } from '../src/harnesses/session-binding.ts';
+import { buildThinClientScript } from '../src/tunnel/thin-client.ts';
+
+const cleanups: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0)) await cleanup();
+});
+
+async function fixture(client: HarnessClient, sessionId: string | null = null) {
+  const home = mkdtempSync(join(tmpdir(), 'muho-foreground-'));
+  const hc = new MockHcClient();
+  const open = () => new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+  let daemon = open();
+  let info = await daemon.start(0);
+  cleanups.push(async () => {
+    await daemon.stop();
+    rmSync(home, { recursive: true, force: true });
+  });
+  const missionId = 'lab';
+  const nodeId = 'worker';
+  daemon.store.createMission(
+    MissionFileSchema.parse({
+      mission: { id: missionId, name: 'Session bindings' },
+      nodes: [nodeId, 'peer'].map((id) => ({
+        id,
+        parent: null,
+        workspace: { path: home },
+        hc: { machine: 'local', space: 'lab', tag: id },
+        agent: { client, session_id: id === nodeId ? sessionId : 'occupied', role: id },
+      })),
+    }),
+  );
+  const row = () => daemon.store.getNodeRow(missionId, nodeId)!;
+  const token = daemon.auth.issueNodeToken(missionId, nodeId);
+  const post = (path: string, body: unknown) =>
+    fetch(info.url + '/api/ui/missions/lab' + path, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer ' + info.token, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  const resume = (body: object = {}) => post('/nodes/worker/resume', body);
+  async function hook(body: object, launch = row().sessionLaunchId) {
+    const response = await fetch(info.url + '/api/agent/hook/session-start', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer ' + token,
+        'Content-Type': 'application/json',
+        ...(launch ? { 'X-Muho-Launch-Id': launch } : {}),
+      },
+      body: JSON.stringify(body),
+    });
+    expect(response.status).toBe(200);
+    return response.json();
+  }
+  const yamlId = () => daemon.store.readMissionYaml(missionId).nodes[0]?.agent?.session_id;
+  return {
+    home,
+    hc,
+    row,
+    hook,
+    resume,
+    post,
+    yamlId,
+    token,
+    get daemon() {
+      return daemon;
+    },
+    get url() {
+      return info.url;
+    },
+    async restartServer(whileStopped?: () => void) {
+      await daemon.stop();
+      whileStopped?.();
+      daemon = open();
+      info = await daemon.start(0);
+    },
+  };
+}
+
+function ui(session_id: string, muho_sequence: number, source = 'switch') {
+  return { session_id, muho_sequence, source, muho_foreground: true };
+}
+
+for (const client of HARNESS_CLIENT_IDS) {
+  test(client + ' keeps the root through delegation, new, resume and archive', async () => {
+    const f = await fixture(client);
+    const observed = ['omp', 'pi', 'opencode'].includes(client);
+    function root(id: string, sequence: number, source: string) {
+      if (observed) return ui(id, sequence, source);
+      if (client === 'agy') return { conversationId: id, rootConversationId: id, source };
+      return { session_id: id, source };
+    }
+    await f.hook(root('A', 1, 'startup'));
+    const initial = f.row();
+    expect(initial.sessionId).toBe('A');
+    expect(f.yamlId()).toBe('A');
+    await f.hook(root('A', 1, 'startup'));
+    for (const body of [
+      { session_id: 'C', hook_event_name: 'SubagentStart' },
+      { session_id: 'C', parent_session_id: 'A' },
+      { session_id: 'C', team_name: 'team' },
+      { session_id: 'A', agent_id: 'agent-0', transcript_path: '/tmp/agent.jsonl' },
+      { session_id: 'C', source: 'compact' },
+      { conversationId: 'C', rootConversationId: 'A', transcriptPath: '/tmp/C.jsonl' },
+    ])
+      await f.hook(body);
+    expect(f.row().bindingVersion).toBe(initial.bindingVersion);
+    expect(f.row().rolloutPath).toBeNull();
+    await f.hook(root('B', 2, 'new'));
+    expect(f.row().sessionId).toBe('B');
+    await f.hook(root('A', 3, 'resume'));
+    await f.hook({ conversationId: 'C', rootConversationId: 'B' });
+    if (observed) await f.hook(root('B', 2, 'new'));
+    expect(f.yamlId()).toBe('A');
+    expect(JSON.parse(f.row().configJson!).session_id).toBe('A');
+    const changes = f.daemon.store.listEvents('lab').filter((e) => e.kind === 'session.binding');
+    expect(changes).toHaveLength(3);
+    const archive = await f.daemon.archives.archiveNode({ missionId: 'lab', nodeId: 'worker' });
+    expect(archive.session_id).toBe('A');
+    expect(archive.resume_mode).toBe('native');
+  });
+}
+
+test('AGY child arriving first cannot inherit the Node, overwrite the parent, or inject instructions', async () => {
+  const f = await fixture('agy');
+  const child = { hookEventName: 'SessionStart', conversationId: 'C', rootConversationId: 'A' };
+  expect(await f.hook(child)).toEqual({});
+  expect(f.row().sessionId).toBeNull();
+  const root = { ...child, conversationId: 'A', transcriptPath: '/tmp/root.jsonl' };
+  expect(await f.hook(root)).toHaveProperty('injectSteps');
+  await f.hook({ ...child, source: 'resume' });
+  await f.hook({ conversationId: 'unknown', source: 'startup' });
+  expect(f.row().rolloutPath).toBe('/tmp/root.jsonl');
+  expect(f.row().sessionId).toBe('A');
+});
+
+test('same-workspace fallbacks cannot select an unbound session on refresh, restart, or archive', async () => {
+  const f = await fixture('opencode');
+  f.hc.execHandler = () => ({
+    code: 0,
+    signal: null,
+    truncated: false,
+    timed_out: false,
+    ms: 1,
+    stderr: '',
+    stdout: Buffer.from('{"sessionId":"newest","logPath":""}').toString('base64'),
+  });
+  f.daemon.store.patchNodeRuntime('lab', 'worker', { lastTurn: 4 });
+  await f.daemon.bindings.refresh(f.row());
+  const res = await f.resume();
+  expect(await res.json()).toMatchObject({ action: 'spawn', session_id: null });
+  expect(f.hc.getTerminalArgv(f.row().hcAddress!)).not.toContain('newest');
+  await f.hook(ui('A', 1));
+  await f.hook({ muho_pending_new: true, muho_foreground: true, muho_sequence: 2 });
+  expect(f.row().sessionId).toBeNull();
+  expect(f.yamlId()).toBeNull();
+  await f.hook(ui('A', 1));
+  expect(f.row().sessionBindingState).toBe('pending_new');
+  const archive = await f.daemon.archives.archiveNode({ missionId: 'lab', nodeId: 'worker' });
+  expect(archive.resume_mode).toBe('snapshot_only');
+});
+
+test('paused child view and ownership conflict preserve queued messages until a confirmed return', async () => {
+  const f = await fixture('opencode');
+  expect((await f.resume()).ok).toBe(true);
+  await f.hook(ui('A', 1));
+  await f.hook({ muho_viewing_child: true, muho_foreground: true, muho_sequence: 2 });
+  expect(f.row().sessionBindingState).toBe('child_view');
+  f.daemon.delivery.enqueueMessage({
+    missionId: 'lab',
+    toNode: 'worker',
+    fromNode: 'peer',
+    content: 'verify',
+  });
+  const flush = () => f.daemon.delivery.flushTarget('lab', 'worker');
+  expect((await flush()).status).toBe('deferred');
+  await f.hook(ui('occupied', 3));
+  expect(f.row().sessionBindingState).toBe('conflict');
+  expect(f.row().sessionId).toBe('A');
+  expect((await f.resume()).status).toBe(409);
+  await expect(
+    f.daemon.archives.archiveNode({ missionId: 'lab', nodeId: 'worker' }),
+  ).rejects.toThrow(SessionConflict);
+  expect(f.hc.sentMessages).toHaveLength(0);
+  await f.hook(ui('A', 4));
+  await flush();
+  expect(f.hc.sentMessages).toHaveLength(1);
+  expect(f.hc.sentMessages[0].text).toContain('verify');
+});
+
+test('launch identity survives Server restart and both CLI transports reject stale launches', async () => {
+  const f = await fixture('codex');
+  expect((await f.resume()).ok).toBe(true);
+  const launch = f.row().sessionLaunchId!;
+  const report = async (id: string, thin: boolean, launchId: string) => {
+    const body = JSON.stringify({ session_id: id, source: 'resume' });
+    const env = {
+      PATH: process.env.PATH,
+      MUHO_NODE_TOKEN: f.token,
+      MUHO_LAUNCH_ID: launchId,
+      MUHO_HUB_URL: f.url,
+      MUHO_NODE: 'worker',
+      MUHO_MISSION: 'lab',
+    };
+    if (thin) {
+      const path = join(f.home, 'thin.sh');
+      writeFileSync(path, buildThinClientScript());
+      const proc = Bun.spawn(['/bin/sh', path, '_hook', 'session-start'], {
+        env,
+        stdin: new Response(body),
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+      expect(await proc.exited).toBe(0);
+    } else {
+      const code = await runCli(['_hook', 'session-start'], {
+        env,
+        cwd: f.home,
+        isTty: false,
+        readStdin: async () => body,
+        stdout: () => {},
+        stderr: () => {},
+      });
+      expect(code).toBe(0);
+    }
+  };
+  await report('A', false, launch);
+  expect(f.row().sessionId).toBe('A');
+  await f.restartServer();
+  expect(f.row().sessionLaunchId).toBe(launch);
+  await report('B', process.platform !== 'win32', launch);
+  expect(f.row().sessionId).toBe('B');
+  expect((await f.resume()).ok).toBe(true);
+  expect(f.hc.getTerminalArgv(f.row().hcAddress!)).toContain('B');
+  expect(f.row().sessionLaunchId).not.toBe(launch);
+  await report('C', false, launch);
+  if (process.platform !== 'win32') await report('C', true, launch);
+  await f.hook({ session_id: 'C', source: 'resume' }, null);
+  expect(f.row().sessionId).toBe('B');
+});
+
+test('fresh restart retains a new ID reported before terminalRun returns', async () => {
+  const f = await fixture('omp', 'old');
+  const original = f.hc.terminalRun.bind(f.hc);
+  f.hc.terminalRun = async (params) => {
+    await f.hook(ui('early', 1, 'startup'), params.env?.MUHO_LAUNCH_ID);
+    return original(params);
+  };
+  expect((await f.resume({ fresh: true })).ok).toBe(true);
+  expect(f.row().sessionId).toBe('early');
+  expect(f.yamlId()).toBe('early');
+});
+
+test('a failed YAML projection is retried from SQLite after restart without clobbering the file', async () => {
+  const f = await fixture('codex', 'old');
+  const file = f.daemon.store.missionYamlPath('lab');
+  const original = readFileSync(file, 'utf8');
+  writeFileSync(file, 'invalid: [');
+  await f.hook({ session_id: 'live', source: 'resume' });
+  expect(f.row().sessionYamlPending).toBe(true);
+  expect(readFileSync(file, 'utf8')).toBe('invalid: [');
+  writeFileSync(file, original);
+  await f.restartServer();
+  expect(f.row().sessionYamlPending).toBe(false);
+  expect(f.yamlId()).toBe('live');
+});
+
+test('known child pin and stale operator confirmations never kill an existing terminal', async () => {
+  const f = await fixture('agy');
+  await f.resume();
+  const addr = f.row().hcAddress!;
+  f.daemon.store.patchNodeRuntime('lab', 'worker', { sessionId: 'child' });
+  f.hc.execHandler = ({ argv }) => ({
+    code: 0,
+    signal: null,
+    stderr: '',
+    timed_out: false,
+    truncated: false,
+    ms: 1,
+    stdout: Buffer.from(
+      JSON.stringify(
+        argv?.includes('child') && argv[4] === 'child'
+          ? { childSessionId: 'child' }
+          : { sessionId: 'parent', logPath: '/tmp/parent.jsonl' },
+      ),
+    ).toString('base64'),
+  });
+  expect((await f.resume()).status).toBe(409);
+  expect(f.row().sessionBindingState).toBe('invalid_child');
+  const bindingVersion = f.row().bindingVersion;
+  for (const [sessionId, version, status] of [
+    ['parent', bindingVersion - 1, 409],
+    ['occupied', bindingVersion, 409],
+    ['missing', bindingVersion, 409],
+    ['--flag', bindingVersion, 400],
+    ['../bad', bindingVersion, 400],
+  ] as const) {
+    expect((await f.resume({ sessionId, bindingVersion: version })).status).toBe(status);
+    expect((await f.hc.terminalGet(addr)).state).toBe('live');
+  }
+  expect((await f.resume({ sessionId: 'parent', bindingVersion })).ok).toBe(true);
+  expect(f.row().sessionId).toBe('parent');
+  expect(f.row().rolloutPath).toBe('/tmp/parent.jsonl');
+  expect(f.hc.getTerminalArgv(f.row().hcAddress!)).toContain('parent');
+  expect((await f.hc.terminalGet(addr)).state).toBe('finished');
+});
+
+test('same-ID path repairs and late legacy lookups cannot race a foreground switch', async () => {
+  const f = await fixture('mcode', 'A');
+  let release!: () => void;
+  const waiting = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const original = f.hc.machineExec.bind(f.hc);
+  f.hc.machineExec = async (options) => {
+    if (options.argv?.[4] === 'B') await waiting;
+    return original(options);
+  };
+  const report = (id: string) =>
+    f.daemon.bindings.observe(f.row(), null, { session_id: id, source: 'resume' });
+  const first = report('B');
+  const second = report('A');
+  release();
+  await Promise.all([first, second]);
+  expect(f.row().sessionId).toBe('A');
+  expect(f.row().bindingVersion).toBe(2);
+  const [b, c] = await Promise.all([report('B'), report('C')]);
+  expect([b, c]).toEqual([true, true]);
+  expect(f.yamlId()).toBe('C');
+});
+
+test('legacy AGY waits for positive lineage, retries an exact candidate and drops stale candidates', async () => {
+  const f = await fixture('agy');
+  let evidence = {};
+  f.hc.execHandler = () => ({
+    code: 0,
+    signal: null,
+    stderr: '',
+    timed_out: false,
+    truncated: false,
+    ms: 1,
+    stdout: Buffer.from(JSON.stringify(evidence)).toString('base64'),
+  });
+  await f.hook({ conversationId: 'unknown', source: 'startup' });
+  expect(f.row().sessionId).toBeNull();
+  evidence = { childSessionId: 'unknown' };
+  await f.daemon.bindings.refresh(f.row());
+  expect(f.row().sessionId).toBeNull();
+  await f.hook({ conversationId: 'A', rootConversationId: 'A' });
+  evidence = {};
+  await f.hook({ conversationId: 'B', source: 'startup' });
+  expect(f.row().sessionId).toBe('A');
+  evidence = { rootSessionId: 'B' };
+  await f.daemon.bindings.refresh(f.row());
+  expect(f.row().sessionId).toBe('B');
+  evidence = {};
+  await f.hook({ conversationId: 'late' });
+  await f.hook({ conversationId: 'C', rootConversationId: 'C' });
+  evidence = { rootSessionId: 'late' };
+  await f.daemon.bindings.refresh(f.row());
+  expect(f.row().sessionId).toBe('C');
+});
+
+test('missing terminal reconciliation uses SQLite even with a stale YAML pin', async () => {
+  const f = await fixture('codex', 'A');
+  const file = f.daemon.store.missionYamlPath('lab');
+  const original = readFileSync(file, 'utf8');
+  await f.hook({ session_id: 'B', source: 'resume' });
+  writeFileSync(file, original);
+  const response = await f.post('/reconcile', {});
+  expect(response.status).toBe(200);
+  const argv = f.hc.getTerminalArgv(f.row().hcAddress!)!;
+  expect(argv.slice(-2)).toEqual(['resume', 'B']);
+  expect(f.row().sessionId).toBe('B');
+});
+
+test('a mismatched harness, stale sequence and a late same-ID lookup cannot overwrite the selected path', async () => {
+  const f = await fixture('codex');
+  await f.hook({ muho_client: 'omp', session_id: 'wrong', source: 'new' });
+  expect(f.row().sessionId).toBeNull();
+  await f.hook({ session_id: 'A', source: 'startup' });
+  const row = f.row();
+  let resolveLookup!: () => void;
+  const wait = new Promise<void>((resolve) => {
+    resolveLookup = resolve;
+  });
+  f.hc.machineExec = async () => {
+    await wait;
+    return {
+      code: 0,
+      signal: null,
+      stderr: '',
+      timed_out: false,
+      truncated: false,
+      ms: 1,
+      stdout: Buffer.from(JSON.stringify({ sessionId: 'A', logPath: '/tmp/old.jsonl' })).toString(
+        'base64',
+      ),
+    };
+  };
+  const running = f.daemon.bindings.refresh(row);
+  await f.hook({ session_id: 'A', transcript_path: '/tmp/new.jsonl', source: 'resume' });
+  resolveLookup();
+  expect(await running).toBe(false);
+  expect(f.row().rolloutPath).toBe('/tmp/new.jsonl');
+});
+
+test('an archive fails safely if a different session is selected during its mirror read', async () => {
+  const f = await fixture('codex');
+  await f.hook({ session_id: 'A', transcript_path: '/tmp/a.jsonl' });
+  f.hc.fileRead = async () => {
+    await f.hook({ session_id: 'B', source: 'new' });
+    return { text: 'old', first: 1, last: 1, lines: 1 };
+  };
+  await expect(
+    f.daemon.archives.archiveNode({ missionId: 'lab', nodeId: 'worker' }),
+  ).rejects.toThrow(SessionConflict);
+  expect(f.row().sessionId).toBe('B');
+  expect(f.daemon.archives.listArchives()).toHaveLength(0);
+});
+
+test('parallel restarts share a guard and a failed fresh launch retains the previous recovery target', async () => {
+  const f = await fixture('codex', 'saved');
+  const original = f.hc.terminalRun.bind(f.hc);
+  let release!: () => void;
+  let enter!: () => void;
+  const entered = new Promise<void>((resolve) => {
+    enter = resolve;
+  });
+  const wait = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let staleLaunch: string | undefined;
+  f.hc.terminalRun = async (params) => {
+    staleLaunch = params.env?.MUHO_LAUNCH_ID;
+    enter();
+    await wait;
+    throw new Error('mock unavailable');
+  };
+  const running = f.resume({ fresh: true });
+  await entered;
+  try {
+    expect((await f.resume()).status).toBe(409);
+  } finally {
+    release();
+  }
+  expect((await running).status).toBe(500);
+  expect(f.row().sessionId).toBe('saved');
+  expect(f.yamlId()).toBe('saved');
+  await f.hook({ session_id: 'late', source: 'new' }, staleLaunch);
+  expect(f.row().sessionId).toBe('saved');
+  f.hc.terminalRun = original;
+  expect((await f.resume()).status).toBe(200);
+  expect(f.hc.getTerminalArgv(f.row().hcAddress!)).toContain('saved');
+});
+
+test('sequence survives Server restart, rejects replays, and resets on PTY replacement', async () => {
+  const f = await fixture('pi');
+  await f.resume();
+  await f.hook(ui('A', 1, 'startup'));
+  await f.hook(ui('B', 4, 'resume'));
+  await f.hook(ui('B', 7, 'resume'));
+  await f.restartServer();
+  for (const sequence of [6, 7, -1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+    await f.hook(ui('old', sequence, 'resume'));
+  }
+  expect(f.row().sessionId).toBe('B');
+  await f.hook(ui('A', 8, 'resume'));
+  expect(f.row().sessionId).toBe('A');
+  expect((await f.resume()).status).toBe(200);
+  await f.hook(ui('next', 1, 'new'));
+  expect(f.yamlId()).toBe('next');
+});
+
+test('an inherited launch ID cannot submit a different Harness SessionStart', async () => {
+  const f = await fixture('codex');
+  await f.resume();
+  const result = await fetch(f.url + '/api/agent/hook/session-start', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + f.token,
+      'X-Muho-Launch-Id': f.row().sessionLaunchId!,
+      'X-Muho-Hook-Client': 'claude',
+    },
+    body: JSON.stringify({ session_id: 'unrelated', source: 'startup' }),
+  });
+  expect(result.status).toBe(200);
+  expect(f.row().sessionId).toBeNull();
+});
+
+test('upgrading an old database preserves the pin and quarantines a known child before delivery', async () => {
+  const f = await fixture('agy', 'legacy-child');
+  const location = (await f.hc.terminalRun({ argv: ['agy'], cwd: f.home })).address;
+  f.daemon.store.patchNodeRuntime('lab', 'worker', { address: location, reconcileState: 'synced' });
+  f.hc.execHandler = ({ argv }) => ({
+    code: 0,
+    signal: null,
+    stderr: '',
+    timed_out: false,
+    truncated: false,
+    ms: 1,
+    stdout: Buffer.from(
+      JSON.stringify(
+        argv?.[4] === 'legacy-child'
+          ? { childSessionId: 'legacy-child' }
+          : { rootSessionId: 'occupied' },
+      ),
+    ).toString('base64'),
+  });
+  await f.restartServer(() => {
+    const db = new Database(join(f.home, 'muho.db'));
+    for (const column of [
+      'session_launch_id',
+      'session_binding_state',
+      'binding_version',
+      'session_sequence',
+      'session_yaml_pending',
+    ]) {
+      db.exec('ALTER TABLE nodes DROP COLUMN ' + column);
+    }
+    db.close();
+  });
+  for (let attempt = 0; attempt < 40 && !f.row().sessionBindingState; attempt++)
+    await Bun.sleep(10);
+  expect(f.row().sessionBindingState).toBe('invalid_child');
+  expect(f.row().sessionId).toBe('legacy-child');
+  expect(f.yamlId()).toBe('legacy-child');
+  expect(f.row().bindingVersion).toBe(1);
+  expect(f.daemon.store.getNodeRow('lab', 'peer')?.sessionId).toBe('occupied');
+  f.daemon.delivery.enqueueMessage({
+    missionId: 'lab',
+    fromNode: 'peer',
+    toNode: 'worker',
+    content: 'blocked',
+    urgent: true,
+  });
+  expect((await f.daemon.delivery.flushTarget('lab', 'worker')).status).toBe('deferred');
+  expect(f.hc.sentMessages).toHaveLength(0);
+  await f.hook({ conversationId: 'recovered', rootConversationId: 'recovered' });
+  await f.daemon.delivery.flushTarget('lab', 'worker');
+  expect(f.hc.sentMessages).toHaveLength(1);
+  expect(f.row().sessionId).toBe('recovered');
+  expect(f.hc.sentMessages[0].terminal).toBe(location);
+});
+
+test('an incomplete launch or conflicting report cannot manufacture a foreground switch', async () => {
+  const f = await fixture('opencode');
+  await f.resume();
+  await f.hook(ui('A', 1));
+  for (const event of [
+    { session_id: 'B', source: 'resume' },
+    { ...ui('B', 2), muho_foreground: false },
+    { ...ui('B', 2), muho_client: 'pi' },
+    { muho_pending_new: true, muho_viewing_child: true, muho_foreground: true, muho_sequence: 2 },
+    { muho_pending_new: true, muho_foreground: true },
+  ])
+    await f.hook(event);
+  expect(f.row().sessionId).toBe('A');
+  expect(f.row().sessionSequence).toBe(1);
+  await f.hook(ui('B', 2));
+  expect(f.row().sessionId).toBe('B');
+});
+
+test('MiniMax replaces the per-launch shim and an old hook cannot claim the new terminal', async () => {
+  const f = await fixture('mcode');
+  await f.resume();
+  const first = f.row().sessionLaunchId!;
+  const script = (id: string) =>
+    join(f.home, 'runtime', 'mcode-hooks', 'lab-worker', id, 'muho-mcode-hook');
+  expect(readFileSync(script(first), 'utf8')).toContain(first);
+  await f.hook({ session_id: 'main', source: 'startup' });
+  await f.resume();
+  const second = f.row().sessionLaunchId!;
+  expect(first).not.toBe(second);
+  expect(readFileSync(script(second), 'utf8')).toContain(second);
+  expect(() => readFileSync(script(first))).toThrow();
+  await f.hook({ session_id: 'stale', source: 'new' }, first);
+  expect(f.row().sessionId).toBe('main');
+});

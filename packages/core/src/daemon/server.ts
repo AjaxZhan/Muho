@@ -11,6 +11,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  rmdirSync,
   statSync,
   writeFileSync,
 } from 'node:fs';
@@ -104,6 +105,7 @@ import {
 import {
   getHarnessAdapter,
   listHarnessMetadata,
+  prepareLocalSessionObserver,
   resolveMcodeAutoApprove,
   unwrapShellWrappedArgv,
   wrapArgvWithShellProfile,
@@ -118,6 +120,8 @@ import {
   reduceCompletionIntent,
 } from './completion-state.ts';
 import { discoverHarnessModels } from '../harnesses/model-discovery.ts';
+import { InvalidTranscript, isSessionId, SessionBindingService, SessionConflict } from '../harnesses/session-binding.ts';
+import { isKnownChildSession } from '../harnesses/session-lineage.ts';
 import { SessionMirrorService } from '../harnesses/session-mirror.ts';
 import { redactSecrets } from '../storage/redact.ts';
 import { HerdrSpaceSyncService } from '../herdr-sync.ts';
@@ -959,6 +963,14 @@ function validateSessionTranscriptPath(rawPath: string, muhoHome: string): boole
   return false;
 }
 
+interface NodeRestartOptions {
+  forceFresh?: boolean;
+  killStaleTerminal?: boolean;
+  resetCircuit?: boolean;
+  sessionId?: string;
+  bindingVersion?: number;
+}
+
 /**
  * Central Muho Daemon (docs/architecture/06-web-api-and-security.md):
  * Hosts Hono `/api/ui/*`, `/api/agent/*`, WebSockets (`/ws/missions/:id/events`,
@@ -976,6 +988,7 @@ export class MuhoDaemon {
   readonly delivery: DeliveryEngine;
   readonly subs: SubscriptionAndInboxService;
   readonly mirror: SessionMirrorService;
+  readonly bindings: SessionBindingService;
   readonly turnDiff: TurnDiffService;
   readonly gitChanges: GitChangesService;
   readonly missionFiles: MissionFilesService;
@@ -1180,6 +1193,7 @@ export class MuhoDaemon {
       },
       getRecentLaunchAt: (missionId, nodeId) =>
         this.recentNodeLaunchAt.get(`${missionId}:${nodeId}`),
+      isChangingSession: (missionId, nodeId) => this.bindings.isChanging(missionId, nodeId),
       onEnsureAgentAlive: async (missionId, nodeId) => {
         await this.ensureAgentNodeAlive(missionId, nodeId, { trigger: 'delivery' });
       },
@@ -1259,6 +1273,19 @@ export class MuhoDaemon {
       },
     });
     this.mirror = new SessionMirrorService({ store: this.store, hc: this.hc });
+    this.bindings = new SessionBindingService(
+      this.store, this.mirror, this.hc,
+      (path) => validateSessionTranscriptPath(path, this.muhoHome),
+      (row) => {
+        this.broadcastMissionEvent(row.missionId, {
+          type: 'session.bound', nodeId: row.id, sessionId: row.sessionId,
+          bindingVersion: row.bindingVersion, state: row.sessionBindingState,
+        });
+        if (row.sessionBindingState === 'confirmed') {
+          void this.delivery.flushTarget(row.missionId, row.id).catch(() => {});
+        }
+      },
+    );
     this.turnDiff = new TurnDiffService(this.hc);
     this.gitChanges = new GitChangesService(this.hc);
     this.missionFiles = new MissionFilesService(this.hc, this.muhoHome);
@@ -1284,6 +1311,7 @@ export class MuhoDaemon {
       subs: this.subs,
     });
     this.archives = new SessionArchiveService({
+      bindings: this.bindings,
       store: this.store,
       hc: this.hc,
       mirror: this.mirror,
@@ -1448,7 +1476,6 @@ export class MuhoDaemon {
     // ADR-0007 + ADR-0008: auto-archive ephemeral execution nodes after acceptance if no downstream reuse
     this.scheduler.setEphemeralArchiveHandler(async ({ missionId, nodeId, card }) => {
       const prevNode = this.store.getNodeRow(missionId, nodeId);
-      this.delivery.cancelPendingTo(missionId, nodeId);
       const archived = await this.archives.archiveNode({
         missionId,
         nodeId,
@@ -1813,7 +1840,7 @@ export class MuhoDaemon {
           isolation: n.isolation,
           inherit_from: n.inheritFrom,
         },
-        agent: parsedAgent,
+        agent: parsedAgent ? { ...parsedAgent, session_id: n.sessionId } : null,
         running_app: runningApp,
         agent_lost: agentLost,
         agent_lost_reason: agentLostReason,
@@ -1825,6 +1852,8 @@ export class MuhoDaemon {
         interrupted_at: n.interruptedAt ?? null,
         auto_resume_attempts: n.autoResumeAttempts ?? 0,
         session_id: n.sessionId,
+        session_binding_state: n.sessionBindingState,
+        binding_version: n.bindingVersion,
         reconcile_state: effectiveReconcileState,
         hc_status: effectiveHcStatus,
         hc_status_detail: shellFallback ? null : (live?.status ?? null),
@@ -2926,8 +2955,17 @@ export class MuhoDaemon {
   private async restartOrResumeNode(
     missionId: string,
     nodeId: string,
-    options?: { forceFresh?: boolean; killStaleTerminal?: boolean; resetCircuit?: boolean },
+    options?: NodeRestartOptions,
   ): Promise<{ address: string; action: 'spawn' | 'resume'; sessionId: string | null }> {
+    return this.bindings.exclusive(missionId, nodeId, () =>
+      this.replaceNodeTerminal(missionId, nodeId, options));
+  }
+
+  private async replaceNodeTerminal(
+    missionId: string,
+    nodeId: string,
+    options?: NodeRestartOptions,
+  ) {
     const nodeRow = this.store.getNodeRow(missionId, nodeId);
     if (!nodeRow) {
       throw new Error(`Node "${nodeId}" not found`);
@@ -2938,6 +2976,10 @@ export class MuhoDaemon {
       throw new Error(`Node "${nodeId}" not in mission.yaml`);
     }
 
+    const explicit = options?.sessionId !== undefined;
+    if (explicit && (!nodeCfg.agent || options.bindingVersion !== nodeRow.bindingVersion)) {
+      throw new SessionConflict('The session changed. Refresh the node and retry.');
+    }
     // Prepare the target before stopping the current terminal, including on a change of repo.
     const inheritedFrom = nodeCfg.workspace.inherit_from;
     const source = inheritedFrom ? this.store.getNodeRow(missionId, inheritedFrom) : undefined;
@@ -2947,69 +2989,11 @@ export class MuhoDaemon {
       source?.effectiveWorkspacePath ?? source?.workspacePath,
     );
     const prevAddress = nodeRow.hcAddress;
-    // Kill old live managed PTY (or stale bare-shell fallback PTY on adopted Agent Nodes) before launching replacement
-    if (nodeRow.hcAddress) {
-      if (nodeCfg.ownership !== 'adopted' || options?.killStaleTerminal) {
-        await this.killAndCleanManagedTerminal(nodeRow.hcAddress);
-      } else {
-        await stripMuhoLabels(this.hc, nodeRow.hcAddress).catch(() => {});
-      }
-      this.terminalAddrToNode.delete(nodeRow.hcAddress);
-    }
-
-    // Prefer SQLite runtime sessionId (latest from hooks/discovery) over a potentially stale
-    // mission.yaml pin, and keep both stores synchronized below.
-    let effectiveSessionId = options?.forceFresh
-      ? null
-      : (nodeRow.sessionId ?? nodeCfg.agent?.session_id ?? null);
-
-    // Fallback session discovery (e.g. Codex state_db / Claude jsonl) when hook hasn't bound session_id yet.
-    // Skip for brand-new managed hook-enabled OSC-7501 nodes that never ran a turn (prevents hijacking
-    // unrelated sessions in the same workspace when a fresh node exits immediately before chatting).
-    if (!options?.forceFresh && nodeCfg.agent && !effectiveSessionId) {
-      const adapter = getHarnessAdapter(nodeCfg.agent.client);
-      const neverStartedHookedNode =
-        nodeCfg.ownership !== 'adopted' &&
-        adapter.capabilities.supportsHooks &&
-        (adapter.capabilities.emitsOsc7501 || adapter.capabilities.supportsDeterministicSessionId) &&
-        nodeRow.lastTurn === 0 &&
-        nodeRow.hcStatus !== 'working';
-      if (adapter.capabilities.supportsResume && !neverStartedHookedNode) {
-        const discovered = await adapter
-          .discoverSessionFallback(
-            {
-              missionId,
-              node: nodeCfg,
-              effectiveWorkspacePath: resolvedCwd,
-              nodeToken: '',
-              developerInstructions: '',
-            },
-            this.hc,
-          )
-          .catch(() => null);
-        if (discovered?.sessionId) {
-          const existingOwner = this.store.findSessionOwner(discovered.sessionId, {
-            machine: nodeCfg.hc.machine,
-            excludeMissionId: missionId,
-            excludeNodeId: nodeId,
-          });
-          if (!existingOwner) {
-            effectiveSessionId = discovered.sessionId;
-            if (discovered.logPath) {
-              this.mirror.bindSession({
-                missionId,
-                nodeId,
-                machine: nodeCfg.hc.machine,
-                sessionId: discovered.sessionId,
-                remotePath: discovered.logPath,
-              });
-            } else {
-              this.store.patchNodeRuntime(missionId, nodeId, { sessionId: discovered.sessionId });
-            }
-          }
-        }
-      }
-    }
+    // A missing ID can mean an empty /new. Never substitute the newest workspace log.
+    const effectiveSessionId = options?.forceFresh ? null : options?.sessionId ?? nodeRow.sessionId;
+    const selectedPath = nodeCfg.agent && !options?.forceFresh
+      ? await this.bindings.checkTarget(nodeRow, effectiveSessionId, explicit)
+      : null;
 
     const effectiveNodeCfg: NodeConfig =
       nodeCfg.agent && effectiveSessionId !== nodeCfg.agent.session_id
@@ -3044,6 +3028,27 @@ export class MuhoDaemon {
         })
       : undefined;
     const herdrSpaceByName = await this.getHerdrSpaceMap();
+    if (nodeCfg.agent) {
+      this.bindings.beginLaunch(nodeRow, launch.env.MUHO_LAUNCH_ID);
+      const starting = this.store.getNodeRow(missionId, nodeId)!;
+      try {
+        if (options?.forceFresh) this.bindings.clear(starting);
+        else if (explicit && effectiveSessionId) this.bindings.select(starting, effectiveSessionId, selectedPath);
+      } catch (error) {
+        this.bindings.failedLaunch(nodeRow, launch.env.MUHO_LAUNCH_ID);
+        throw error;
+      }
+    }
+    // Kill old live managed PTY (or stale bare-shell fallback PTY on adopted Agent Nodes) before launching replacement
+    if (nodeRow.hcAddress) {
+      if (nodeCfg.ownership !== 'adopted' || options?.killStaleTerminal) {
+        await this.killAndCleanManagedTerminal(nodeRow.hcAddress);
+      } else {
+        await stripMuhoLabels(this.hc, nodeRow.hcAddress).catch(() => {});
+      }
+      this.terminalAddrToNode.delete(nodeRow.hcAddress);
+    }
+
     const spawned = await this.hc.terminalRun({
       on: nodeCfg.hc.machine !== 'local' ? nodeCfg.hc.machine : undefined,
       cwd: launch.cwd,
@@ -3058,6 +3063,9 @@ export class MuhoDaemon {
       outlive_parent: true,
       keep: true,
       display: launch.display,
+    }).catch((error) => {
+      if (nodeCfg.agent) this.bindings.failedLaunch(nodeRow, launch.env.MUHO_LAUNCH_ID);
+      throw error;
     });
     if (this.syncHerdrApp && nodeCfg.ownership !== 'adopted') {
       const tabName =
@@ -3080,11 +3088,15 @@ export class MuhoDaemon {
       nodeCfg.hc.machine === 'local' && nodeCfg.agent
         ? await this.harnessUpdater.getInstalledVersion(nodeCfg.agent.client).catch(() => null)
         : null;
-    const shouldSyncSessionId =
-      !options?.forceFresh &&
-      Boolean(nodeCfg.agent) &&
-      effectiveSessionId !== null &&
-      (effectiveSessionId !== nodeCfg.agent?.session_id || effectiveSessionId !== nodeRow.sessionId);
+    const current = this.store.getNodeRow(missionId, nodeId);
+    if (!current || (nodeCfg.agent && current.sessionLaunchId !== launch.env.MUHO_LAUNCH_ID)) {
+      await this.killAndCleanManagedTerminal(spawned.address);
+      throw new SessionConflict('Launch superseded.');
+    }
+    if (nodeRow.client === 'mcode' && nodeRow.sessionLaunchId && nodeCfg.ownership !== 'adopted') {
+      void this.retireMcodeShim(missionId, nodeId, nodeRow.hcMachine, nodeRow.sessionLaunchId);
+    }
+    const repairYaml = nodeCfg.agent && !current.sessionYamlPending && current.sessionId !== nodeCfg.agent.session_id;
     const isNewExecution = Boolean(options?.forceFresh || action === 'spawn');
     this.store.patchNodeRuntime(missionId, nodeId, {
       address: spawned.address,
@@ -3095,12 +3107,8 @@ export class MuhoDaemon {
       interruptedAt: null,
       autoResumeAttempts: 0,
       ...(launchedHarnessVersion ? { harnessVersion: launchedHarnessVersion } : {}),
-      ...(options?.forceFresh
-        ? { ...(nodeCfg.agent ? { sessionId: null, rolloutPath: null } : {}), lastTurn: 0 }
-        : shouldSyncSessionId
-          ? { sessionId: effectiveSessionId }
-          : {}),
-      ...(!options?.forceFresh && action === 'spawn' ? { lastTurn: 0 } : {}),
+      ...(repairYaml ? { sessionId: current.sessionId } : {}),
+      ...(isNewExecution ? { lastTurn: 0 } : {}),
       ...(isNewExecution ? { completionIntent: { type: 'clear' } } : {}),
     });
     this.bumpNodeStatusVersion(missionId, nodeId);
@@ -3119,7 +3127,7 @@ export class MuhoDaemon {
     if (options?.resetCircuit !== false) {
       this.recoveryCircuitState.delete(`node:${missionId}:${nodeId}`);
     }
-    return { address: spawned.address, action, sessionId: effectiveSessionId };
+    return { address: spawned.address, action, sessionId: current.sessionId };
   }
 
   /**
@@ -3436,6 +3444,8 @@ export class MuhoDaemon {
     if (!row) return `missing:${bindGen}`;
     return [
       bindGen,
+      row.bindingVersion,
+      row.sessionLaunchId,
       row.hcAddress ?? '',
       row.sessionId ?? '',
       row.rolloutPath ?? '',
@@ -3446,9 +3456,8 @@ export class MuhoDaemon {
   }
 
   /**
-   * Refreshes an Agent Node's `session_id` & `rollout_path` via adapter fallback discovery
-   * (catching resumed Codex rollouts `<id>_<resume_id>.jsonl` and pre-hook live sessions),
-   * then runs incremental `SessionMirrorService.syncNodeSession`.
+   * Resolve missing transcript paths for the confirmed ID before incremental mirroring.
+   * Discovery must never switch the foreground session by workspace recency.
    *
    * Concurrent calls for the same `(missionId, nodeId)` and binding/runtime generation coalesce
    * onto a single inflight run; if binding or turn/status state changes while inflight, one
@@ -3569,130 +3578,9 @@ export class MuhoDaemon {
     const nodeRow = this.store.getNodeRow(missionId, nodeId);
     if (!nodeRow || !nodeRow.client) return null;
 
-    const client = nodeRow.client as HarnessClient;
-    const adapter = getHarnessAdapter(client);
-    const rawCwdForPeers = nodeRow.effectiveWorkspacePath ?? nodeRow.workspacePath;
-    // Allow session-shift discovery (e.g. after `/new`) for sole-workspace resume-capable nodes
-    // across all harnesses, including Pi/OpenCode or CLIs that skip SessionStart on `/new`.
-    let needsDiscovery = !nodeRow.sessionId || !nodeRow.rolloutPath || client === 'codex';
-    if (!needsDiscovery && adapter.capabilities.supportsResume) {
-      const hasSameWorkspacePeers = this.store
-        .listAllNodeRows()
-        .some(
-          (n) =>
-            !(n.missionId === missionId && n.id === nodeId) &&
-            n.client === client &&
-            n.hcMachine === nodeRow.hcMachine &&
-            (n.effectiveWorkspacePath ?? n.workspacePath) === rawCwdForPeers &&
-            n.reconcileState !== 'stopped',
-        );
-      needsDiscovery = !hasSameWorkspacePeers;
-    }
-
-    if (needsDiscovery) {
-      try {
-        const missionFile = this.store.readMissionYaml(missionId);
-        const nodeCfg = missionFile.nodes.find((n) => n.id === nodeId);
-        if (nodeCfg) {
-          const neverStartedHookedNode =
-            !nodeRow.sessionId &&
-            nodeCfg.ownership !== 'adopted' &&
-            adapter.capabilities.supportsHooks &&
-            (adapter.capabilities.emitsOsc7501 ||
-              adapter.capabilities.supportsDeterministicSessionId) &&
-            nodeRow.lastTurn === 0 &&
-            nodeRow.hcStatus !== 'working';
-          if (neverStartedHookedNode) {
-            return null;
-          }
-          const rawCwd = nodeRow.effectiveWorkspacePath ?? nodeRow.workspacePath;
-          const resolvedCwd =
-            nodeRow.hcMachine === 'local' ? this.resolveLocalWorkspacePath(rawCwd) : rawCwd;
-          const discovered = await adapter
-            .discoverSessionFallback(
-              {
-                missionId,
-                node: nodeCfg,
-                effectiveWorkspacePath: resolvedCwd,
-                nodeToken: '',
-                developerInstructions: '',
-              },
-              this.hc,
-            )
-            .catch(() => null);
-
-          if (discovered?.sessionId && discovered.logPath) {
-            // Re-check live node row after async discovery so a concurrent SessionStart hook
-            // is never clobbered by stale fallback discovery.
-            const latestRow = this.store.getNodeRow(missionId, nodeId);
-            if (
-              !latestRow ||
-              latestRow.hcAddress !== nodeRow.hcAddress ||
-              (latestRow.sessionId &&
-                latestRow.sessionId !== nodeRow.sessionId &&
-                latestRow.sessionId !== discovered.sessionId)
-            ) {
-              return startSig;
-            }
-            const existingOwner = this.store.findSessionOwner(discovered.sessionId, {
-              machine: nodeRow.hcMachine,
-              excludeMissionId: missionId,
-              excludeNodeId: nodeId,
-            });
-            if (!existingOwner) {
-              const sameWorkspacePeers = this.store
-                .listAllNodeRows()
-                .filter(
-                  (n) =>
-                    !(n.missionId === missionId && n.id === nodeId) &&
-                    n.client === client &&
-                    n.hcMachine === nodeRow.hcMachine &&
-                    (n.effectiveWorkspacePath ?? n.workspacePath) === rawCwd &&
-                    n.reconcileState !== 'stopped',
-                );
-
-              const hasUnboundSameWorkspacePeer = sameWorkspacePeers.some((n) => !n.sessionId);
-              const isUnbound =
-                (!latestRow.sessionId && !hasUnboundSameWorkspacePeer) ||
-                (Boolean(latestRow.sessionId) &&
-                  !latestRow.rolloutPath &&
-                  discovered.sessionId === latestRow.sessionId);
-              const isSameSessionNewRollout =
-                discovered.sessionId === latestRow.sessionId &&
-                discovered.logPath !== latestRow.rolloutPath;
-              // OMP and MiniMax Code report session changes deterministically via hooks,
-              // so fallback discovery must not overwrite an already-bound session with a
-              // newer unrelated external session in the same workspace.
-              const isSoleNodeSessionShift =
-                sameWorkspacePeers.length === 0 &&
-                ((client !== 'omp' && client !== 'mcode') || !latestRow.sessionId) &&
-                (discovered.sessionId !== latestRow.sessionId ||
-                  discovered.logPath !== latestRow.rolloutPath);
-
-              if (isUnbound || isSameSessionNewRollout || isSoleNodeSessionShift) {
-                this.mirror.bindSession({
-                  missionId,
-                  nodeId,
-                  machine: nodeRow.hcMachine,
-                  sessionId: discovered.sessionId,
-                  remotePath: discovered.logPath,
-                });
-                onSelfBind?.(this.sessionRefreshSignature(missionId, nodeId));
-                if (discovered.sessionId !== latestRow.sessionId) {
-                  this.broadcastMissionEvent(missionId, {
-                    type: 'session.bound',
-                    nodeId,
-                    sessionId: discovered.sessionId,
-                  });
-                }
-              }
-            }
-          }
-        }
-      } catch {
-        // Non-fatal fallback discovery error
-      }
-    }
+    const repaired = await this.bindings.refresh(nodeRow).catch(() => false);
+    if (repaired) onSelfBind?.(this.sessionRefreshSignature(missionId, nodeId));
+    else if (this.sessionRefreshSignature(missionId, nodeId) !== startSig) return startSig;
 
     const postDiscoverySig = this.sessionRefreshSignature(missionId, nodeId);
     await this.mirror.syncNodeSession(missionId, nodeId).catch(() => null);
@@ -3827,11 +3715,63 @@ export class MuhoDaemon {
       ctx.node,
       ctx.effectiveWorkspacePath,
     );
-    return this.buildPreparedLaunch({ ...ctx, effectiveWorkspacePath });
+    const row = this.store.getNodeRow(ctx.missionId, ctx.node.id);
+    if (!row) throw new SessionConflict('The node has been removed.');
+    if (this.bindings.isChanging(ctx.missionId, ctx.node.id)) {
+      throw new SessionConflict('A session change is already in progress.');
+    }
+    let target = ctx;
+    if (row?.client && ctx.node.agent) {
+      await this.bindings.checkTarget(row, row.sessionId);
+      // A native archive restore may supply a verified absolute Pi/OMP transcript.
+      const arg = ctx.node.agent.session_id;
+      const restoreFile = ctx.action === 'resume' && arg && (row.client === 'pi' || row.client === 'omp') &&
+        (isAbsolute(arg) || /^[a-z]:[\\/]/i.test(arg));
+      target = {
+        ...ctx, action: row.sessionId ? 'resume' : 'spawn',
+        node: { ...ctx.node, agent: { ...ctx.node.agent, session_id: restoreFile ? arg : row.sessionId } },
+      };
+    }
+    const launch = await this.buildPreparedLaunch({ ...target, effectiveWorkspacePath });
+    if (row?.client) {
+      if (this.bindings.isChanging(row.missionId, row.id)) throw new SessionConflict('A session change is already in progress.');
+      this.bindings.beginLaunch(row, launch.env.MUHO_LAUNCH_ID);
+    }
+    return launch;
+  }
+
+  /** Remove only the fixed files from the launch we just replaced. */
+  private async retireMcodeShim(missionId: string, nodeId: string, machine: string, launch: string) {
+    if (!/^[a-f0-9-]{36}$/.test(launch)) return;
+    const owner = `${missionId}-${nodeId}`.replace(/[^a-zA-Z0-9._-]/g, '_');
+    if (machine === 'local') {
+      const dir = join(this.muhoHome, 'runtime', 'mcode-hooks', owner, launch);
+      try {
+        if (!lstatSync(dir).isDirectory()) return;
+        for (const file of ['muho-mcode-hook', 'muho-mcode-hook.cmd']) {
+          rmSync(join(dir, file), { force: true });
+        }
+        rmdirSync(dir);
+      } catch {
+        // Cleanup cannot invalidate a running replacement.
+      }
+      return;
+    }
+    await this.hc.machineExec({
+      on: machine,
+      argv: ['/bin/sh', '-ec', `
+        dir="$HOME/.muho/runtime/mcode-hooks/$1/$2"
+        test -d "$dir" && test ! -L "$dir" || exit 0
+        rm -f "$dir/muho-mcode-hook"
+        rmdir "$dir"
+      `, '--', owner, launch],
+      timeout: 5,
+    }).catch(() => {});
   }
 
   private async buildPreparedLaunch(ctx: ReconcileLaunchContext) {
     const resolvedCwd = ctx.effectiveWorkspacePath;
+    const launchId = randomUUID();
     const nodeRow = this.store.getNodeRow(ctx.missionId, ctx.node.id);
     const nodeToken = this.auth.issueNodeToken(
       ctx.missionId,
@@ -3851,6 +3791,7 @@ export class MuhoDaemon {
       missionId: ctx.missionId,
       node: ctx.node,
       effectiveWorkspacePath: resolvedCwd,
+      launchId,
       nodeToken,
       hubUrl: route.hubUrl,
       hubSock: route.hubSock,
@@ -3877,6 +3818,9 @@ export class MuhoDaemon {
           ? { extraPathDirs: extraPathRelDirs.map((rel) => join(homedir(), rel)) }
           : {}),
       };
+      if (client === 'pi' || client === 'opencode') {
+        assets.hookFilePath = prepareLocalSessionObserver(client, this.muhoHome);
+      }
       if ((client === 'opencode' || client === 'mcode') && devInstructions.trim()) {
         const runtimeDir = join(this.store.missionRoot(ctx.missionId), 'runtime');
         mkdirSync(runtimeDir, { recursive: true });
@@ -3888,7 +3832,7 @@ export class MuhoDaemon {
       if (client === 'mcode' && nodeToken) {
         const safeMission = ctx.missionId.replace(/[^a-zA-Z0-9._-]/g, '_');
         const safeNode = ctx.node.id.replace(/[^a-zA-Z0-9._-]/g, '_');
-        const hookDir = join(this.muhoHome, 'runtime', 'mcode-hooks', `${safeMission}-${safeNode}`);
+        const hookDir = join(this.muhoHome, 'runtime', 'mcode-hooks', `${safeMission}-${safeNode}`, launchId);
         mkdirSync(hookDir, { recursive: true, mode: 0o700 });
         try {
           chmodSync(hookDir, 0o700);
@@ -3898,6 +3842,7 @@ export class MuhoDaemon {
         const autoApprove = resolveMcodeAutoApprove(ctx.node.agent?.config?.approval_policy);
         const shimOpts = {
           mode: 'node' as const,
+          launchId,
           nodeToken,
           missionId: ctx.missionId,
           nodeId: ctx.node.id,
@@ -3907,21 +3852,10 @@ export class MuhoDaemon {
           autoApprove,
         };
         const posixShimPath = join(hookDir, 'muho-mcode-hook');
-        const nextPosixShim = renderMcodeHookShim(shimOpts);
-        if (!existsSync(posixShimPath) || readFileSync(posixShimPath, 'utf8') !== nextPosixShim) {
-          writeAtomicFile(posixShimPath, nextPosixShim);
-        }
-        try {
-          chmodSync(posixShimPath, 0o700);
-        } catch {
-          // ignore on Windows
-        }
+        writeAtomicFile(posixShimPath, renderMcodeHookShim(shimOpts), { mode: 0o700 });
         if (process.platform === 'win32') {
           const winShimPath = join(hookDir, 'muho-mcode-hook.cmd');
-          const nextWinShim = renderMcodeHookWindowsShim(shimOpts);
-          if (!existsSync(winShimPath) || readFileSync(winShimPath, 'utf8') !== nextWinShim) {
-            writeAtomicFile(winShimPath, nextWinShim);
-          }
+          writeAtomicFile(winShimPath, renderMcodeHookWindowsShim(shimOpts), { mode: 0o600 });
         }
         assets.extraPathDirs = [hookDir, ...(assets.extraPathDirs ?? [])];
       }
@@ -3930,10 +3864,7 @@ export class MuhoDaemon {
         mkdirSync(runtimeDir, { recursive: true });
         const hookPath = join(runtimeDir, 'omp-muho-hook.js');
         const nextHook = renderOmpMuhoHookScript();
-        const existingHook = existsSync(hookPath) ? readFileSync(hookPath, 'utf8') : null;
-        if (existingHook !== nextHook) {
-          writeAtomicFile(hookPath, nextHook);
-        }
+        writeAtomicFile(hookPath, nextHook, { mode: 0o600 });
         assets.hookFilePath = hookPath;
       }
     }
@@ -3955,6 +3886,7 @@ export class MuhoDaemon {
     })();
     const envWithTheme: Record<string, string> = {
       ...built.env,
+      MUHO_LAUNCH_ID: launchId,
       COLORFGBG: isLightBg ? '0;15' : '15;0',
       ...(ctx.node.hc.machine === 'local' && client === 'omp'
         ? { MUHO_PROTECTED_HOME: this.muhoHome }
@@ -4047,7 +3979,8 @@ export class MuhoDaemon {
       .catch(() => null);
     if (!discovered?.sessionId) return null;
     const current = this.store.getOperatorSession(session.id);
-    if (current?.pauseId || current?.hcAddress !== originalAddress) return null;
+    if (!current || current.pauseId || current.hcAddress !== originalAddress) return null;
+    if (current.sessionId) return current.sessionId;
     const missionOwner = this.store.findSessionOwner(discovered.sessionId, { machine: 'local' });
     if (missionOwner) return null;
     const otherOpOwner = this.store
@@ -4140,13 +4073,6 @@ export class MuhoDaemon {
         session.sessionId ?? (prevAddress ? await this.captureOperatorSessionId(session) : null);
     }
 
-    if (session.hcAddress) {
-      this.markAddressIntentionallyKilled(session.hcAddress);
-      await stripMuhoLabels(this.hc, session.hcAddress).catch(() => {});
-      await this.hc.terminalKill(session.hcAddress).catch(() => {});
-      this.terminalAddrToOperator.delete(session.hcAddress);
-    }
-
     const isSuperAgent = session.id === SUPERAGENT_OPERATOR_ID;
     const resolvedCwd = this.resolveLocalWorkspacePath(
       isSuperAgent ? this.superagent.superagentDir : session.cwd || this.muhoHome,
@@ -4185,6 +4111,19 @@ export class MuhoDaemon {
       lifecycle: 'normal',
       ownership: 'managed',
     };
+
+    if (effectiveSessionId && await isKnownChildSession({
+      missionId: '_operator', node: syntheticNode, effectiveWorkspacePath: resolvedCwd,
+      nodeToken: '', developerInstructions: '', operatorMode: true,
+    }, this.hc)) {
+      throw new SessionConflict('The saved operator session belongs to a child agent. Start a fresh session.');
+    }
+    if (session.hcAddress) {
+      this.markAddressIntentionallyKilled(session.hcAddress);
+      await stripMuhoLabels(this.hc, session.hcAddress).catch(() => {});
+      await this.hc.terminalKill(session.hcAddress).catch(() => {});
+      this.terminalAddrToOperator.delete(session.hcAddress);
+    }
 
     const extraPathRelDirs =
       client !== 'terminal' ? HARNESS_DESCRIPTORS[client].extraPathRelDirs : [];
@@ -7951,7 +7890,6 @@ export class MuhoDaemon {
         };
         try {
           const prevNode = this.store.getNodeRow(id, nid);
-          this.delivery.cancelPendingTo(id, nid);
           const archive = await this.archives.archiveNode({
             missionId: id,
             nodeId: nid,
@@ -7980,6 +7918,9 @@ export class MuhoDaemon {
           });
           return c.json({ ok: true, archive }, 201);
         } catch (err) {
+          if (err instanceof SessionConflict) {
+            return c.json({ error: { kind: 'conflict', message: err.message } }, 409);
+          }
           const msg = err instanceof Error ? err.message : String(err);
           const status = msg.includes('not found') ? 404 : 400;
           return c.json(
@@ -9148,7 +9089,7 @@ export class MuhoDaemon {
             (updatedCfg?.agent?.client === 'omp' || updatedCfg?.agent?.client === 'mcode') &&
             workspaceChanged;
           if (workspaceSessionReset) {
-            this.store.patchNodeRuntime(id, nid, { sessionId: null, rolloutPath: null });
+            this.bindings.reset(this.store.getNodeRow(id, nid)!);
           }
           const runtimeChanged =
             clientChanged || prevConfigJson !== nextConfigJson || workspaceChanged;
@@ -9381,11 +9322,16 @@ export class MuhoDaemon {
           return c.json({ error: { kind: 'not_found', message: `Node "${nid}" not found` } }, 404);
         }
         const body = (await c.req.json().catch(() => ({}))) as {
+          sessionId?: string;
+          bindingVersion?: number;
           fresh?: boolean;
           cmd?: string;
           workspace?: string;
         };
         try {
+          if (body.sessionId !== undefined && !nodeRow.client) {
+            return c.json({ error: { kind: 'invalid_params', message: 'Expected an Agent Node.' } }, 400);
+          }
           if (nodeRow.client === null && (body.cmd !== undefined || body.workspace !== undefined)) {
             const trimmedCmd = body.cmd?.trim();
             this.store.updateNodeInMission(id, nid, {
@@ -9398,7 +9344,13 @@ export class MuhoDaemon {
               ...(body.workspace?.trim() ? { workspace: { path: body.workspace.trim() } } : {}),
             });
           }
-          const res = await this.restartOrResumeNode(id, nid, { forceFresh: Boolean(body.fresh) });
+          if (body.sessionId !== undefined &&
+              (!isSessionId(body.sessionId) || body.fresh || !Number.isSafeInteger(body.bindingVersion))) {
+            return c.json({ error: { kind: 'invalid_params', message: 'Expected a main session ID and binding version.' } }, 400);
+          }
+          const res = await this.restartOrResumeNode(id, nid, {
+            forceFresh: Boolean(body.fresh), sessionId: body.sessionId, bindingVersion: body.bindingVersion,
+          });
           this.store.appendEvent({
             missionId: id,
             actorNode: 'operator:web',
@@ -9418,6 +9370,9 @@ export class MuhoDaemon {
             action: res.action,
           });
         } catch (err) {
+          if (err instanceof SessionConflict) {
+            return c.json({ error: { kind: 'conflict', message: err.message } }, 409);
+          }
           if (
             err instanceof HcRpcError &&
             (err.kind === 'unavailable' || err.kind === 'machine_unknown')
@@ -12547,7 +12502,6 @@ export class MuhoDaemon {
         );
       }
       try {
-        this.delivery.cancelPendingTo(missionId, targetId);
         const archive = await this.archives.archiveNode({
           missionId,
           nodeId: targetId,
@@ -12578,6 +12532,9 @@ export class MuhoDaemon {
           201,
         );
       } catch (err) {
+        if (err instanceof SessionConflict) {
+          return c.json({ error: { kind: 'conflict', message: err.message } }, 409);
+        }
         const msg = err instanceof Error ? err.message : String(err);
         return c.json(
           {
@@ -12627,65 +12584,18 @@ export class MuhoDaemon {
         (body.toolCall !== undefined && typeof body.toolCall === 'object');
 
       if (hookKind === 'session-start') {
-        const sessionId =
-          typeof body.session_id === 'string'
-            ? body.session_id
-            : typeof body.conversationId === 'string'
-              ? body.conversationId
-              : null;
-        const rawTranscriptPath =
-          typeof body.transcript_path === 'string'
-            ? body.transcript_path
-            : typeof body.transcriptPath === 'string'
-              ? body.transcriptPath
-              : typeof body.session_dir === 'string' && body.session_dir.trim()
-                ? `${body.session_dir.replace(/\/$/, '')}/agents/main/wire.jsonl`
-                : null;
-        // MiniMax Code's hook payload points `transcript_path` at an ephemeral temp projection
-        // (`.../minimax-plugin-hooks/transcripts/*.compatible.jsonl`); ignore that temp path so
-        // `discoverMcodeSession` binds the permanent `v2/sessions/.../messages.jsonl` instead.
-        const isEphemeralMcodeProjection =
-          nodeRow?.client === 'mcode' &&
-          rawTranscriptPath !== null &&
-          (rawTranscriptPath.includes('minimax-plugin-hooks/transcripts/') ||
-            rawTranscriptPath.includes('minimax-plugin-hooks\\transcripts\\') ||
-            rawTranscriptPath.endsWith('.compatible.jsonl'));
-        const transcriptPath = isEphemeralMcodeProjection ? null : rawTranscriptPath;
-        const existingOwner = sessionId
-          ? this.store.findSessionOwner(sessionId, { machine: nodeRow?.hcMachine })
-          : null;
-        const sessionOwnedByOther = Boolean(
-          existingOwner &&
-            (existingOwner.missionId !== missionId || existingOwner.id !== nodeId),
-        );
-        if (sessionId && !sessionOwnedByOther && transcriptPath) {
-          if (validateSessionTranscriptPath(transcriptPath, this.muhoHome) && nodeRow) {
-            this.mirror.bindSession({
-              missionId,
-              nodeId,
-              machine: nodeRow.hcMachine,
-              sessionId,
-              remotePath: transcriptPath,
-            });
-            this.broadcastMissionEvent(missionId, { type: 'session.bound', nodeId, sessionId });
-          } else {
-            return c.json(
-              {
-                error: {
-                  kind: 'forbidden',
-                  message: 'Invalid or disallowed transcript_path in SessionStart hook',
-                },
-              },
-              403,
-            );
+        const launchId = c.req.header('X-Muho-Launch-Id') ?? null;
+        if (!nodeRow || !nodeRow.client) return c.json({});
+        const sender = c.req.header('X-Muho-Hook-Client');
+        if (sender && sender !== nodeRow.client) return c.json({});
+        try {
+          if (!await this.bindings.observe(nodeRow, launchId, body)) return c.json({});
+        } catch (err) {
+          if (err instanceof SessionConflict) return c.json({});
+          if (err instanceof InvalidTranscript) {
+            return c.json({ error: { kind: 'forbidden', message: err.message } }, 403);
           }
-        } else if (sessionId && !sessionOwnedByOther) {
-          const sessionChanged = sessionId !== nodeRow?.sessionId;
-          this.store.patchNodeRuntime(missionId, nodeId, {
-            sessionId,
-            ...(sessionChanged ? { rolloutPath: null } : {}),
-          });
-          this.broadcastMissionEvent(missionId, { type: 'session.bound', nodeId, sessionId });
+          throw err;
         }
 
         const parsedRole = (() => {
@@ -14353,6 +14263,12 @@ export class MuhoDaemon {
       bootstrapCode,
       startedAt: Date.now(),
     };
+    for (const row of this.store.listAllNodeRows()) {
+      if (row.sessionYamlPending) this.bindings.repairProjection(row.missionId, row.id);
+      if (row.sessionId && !row.sessionBindingState && row.client && row.reconcileState !== 'machine_offline') {
+        void this.bindings.validateLegacy(row).catch(() => {});
+      }
+    }
     this.auth.writeDaemonJson(this.runtimeInfo);
     await this.feishu.start(this.enableBackgroundLoops);
     if (this.enableBackgroundLoops) this.memory.start();

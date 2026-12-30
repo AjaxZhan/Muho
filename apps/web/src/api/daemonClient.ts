@@ -44,6 +44,7 @@ import {
   MissionSchedulerConfig,
   MuhoNode,
   NodeLifecycle,
+  NodeResumeOptions,
   NodeStatus,
   OperatorDefaults,
   OperatorSession,
@@ -518,6 +519,8 @@ export interface RawDaemonSnapshot {
     agent_lost?: boolean;
     agent_lost_reason?: 'shell_fallback' | 'terminal_finished' | 'terminal_missing' | null;
     session_id: string | null;
+    session_binding_state?: MuhoNode['sessionBindingState'];
+    binding_version?: number;
     reconcile_state: ReconcileState;
     hc_status: string | null;
     hc_status_detail?: { state?: string; kind?: string | null; msg?: string } | null;
@@ -1216,6 +1219,15 @@ export function mapDaemonSnapshotToMission(
     if (lastActiveAt > 0) bumpMissionTs(lastActiveAt);
 
     const hasCompletionField = 'completion_id' in n;
+    const state = n.session_binding_state;
+    const sessionBindingState = state === 'confirmed' || state === 'pending_new' ||
+      state === 'conflict' || state === 'child_view' || state === 'invalid_child' ? state : null;
+    const bindingVersion = typeof n.binding_version === 'number' &&
+      Number.isSafeInteger(n.binding_version) && n.binding_version >= 0 ? n.binding_version : undefined;
+    // Only legacy Servers need the YAML fallback. A cleared runtime ID is authoritative.
+    const legacy = !('binding_version' in n || 'session_binding_state' in n);
+    const runtimeId = n.session_id ?? (legacy ? n.agent?.session_id : null);
+    const sessionId = state === 'pending_new' || !runtimeId ? 'pending' : runtimeId;
     return {
       id: n.id,
       ...(n.name?.trim() ? { name: n.name.trim() } : {}),
@@ -1237,11 +1249,13 @@ export function mapDaemonSnapshotToMission(
       agent: n.agent
         ? {
             client: n.agent.client,
-            sessionId: n.session_id ?? n.agent.session_id ?? 'pending',
+            sessionId,
             role: n.agent.role,
             config: n.agent.config,
           }
         : null,
+      sessionBindingState,
+      bindingVersion,
       runningApp: n.running_app ?? null,
       harnessVersion: n.harness_version ?? null,
       installedHarnessVersion: n.installed_harness_version ?? null,
@@ -1272,7 +1286,8 @@ export function mapDaemonSnapshotToMission(
       queuedMessages: queuedByNode.get(n.id) ?? [],
       deliveryHold: typeof n.delivery_hold === 'string' ? n.delivery_hold : null,
       terminalLines: prev?.terminalLines ?? [],
-      sessionMirror: prev?.sessionMirror ?? [],
+      sessionMirror: prev?.agent?.sessionId === sessionId && prev.bindingVersion === bindingVersion
+        ? prev.sessionMirror : [],
       diffs: prev?.diffs,
     };
   });
@@ -2479,16 +2494,19 @@ export const daemonApi = {
   resumeNode(
     missionId: string,
     nodeId: string,
-    options?: { fresh?: boolean },
+    options?: NodeResumeOptions,
   ): Promise<{
     ok: boolean;
     address: string;
     session_id?: string | null;
     action?: 'spawn' | 'resume';
   }> {
+    const body = options?.sessionId !== undefined
+      ? { sessionId: options.sessionId, bindingVersion: options.bindingVersion }
+      : { fresh: Boolean(options?.fresh) };
     return daemonFetch(
       `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}/resume`,
-      { method: 'POST', body: JSON.stringify({ fresh: Boolean(options?.fresh) }) },
+      { method: 'POST', body: JSON.stringify(body) },
     );
   },
 
@@ -2604,9 +2622,10 @@ export const daemonApi = {
     );
   },
 
-  async getNodeSessionId(missionId: string, nodeId: string): Promise<string | null> {
+  async getNodeSessionId(missionId: string, nodeId: string, signal?: AbortSignal): Promise<string | null> {
     const resp = await daemonFetch<{ sessionId?: string | null }>(
       `/api/ui/missions/${encodeURIComponent(missionId)}/nodes/${encodeURIComponent(nodeId)}/session?tail=1`,
+      { signal },
     );
     const sid = resp.sessionId?.trim();
     return sid && sid !== 'pending' ? sid : null;

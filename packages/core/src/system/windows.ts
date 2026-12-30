@@ -41,10 +41,44 @@ export function windowsCliShim(executable: string, entry?: string): string {
 
 // The same hook can be started by cmd, PowerShell, or Git Bash. Pass only a
 // constant script as UTF-16LE so the parent shell cannot expand its variables.
-export function windowsHookCommand(kind: 'session-start' | 'pre-tool-use', agy = false): string {
+export function windowsHookCommand(
+  kind: 'session-start' | 'pre-tool-use',
+  agy = false,
+  client?: 'codex' | 'claude' | 'kimi' | 'agy',
+): string {
   const idle = agy ? "Write-Output '{}'; exit 0" : 'exit 0';
+  const sessionClient = kind === 'session-start' ? client : undefined;
+  // Native Windows launches have no exec PID. Look for the emitting CLI
+  // beneath another CLI, stopping at unrelated ancestors or reused PIDs.
+  // AGY can dispatch hooks from a shared service.
+  const sessionChecks: string[] = [];
+  if (sessionClient) {
+    sessionChecks.push(`$env:MUHO_HOOK_CLIENT = '${sessionClient}'`);
+    if (!agy && sessionClient !== 'agy') {
+      const executables = sessionClient === 'kimi' ? "'kimi.exe','kimi-code.exe'" : `'${sessionClient}.exe'`;
+      sessionChecks.push(`try {
+  $cursor = $PID
+  $childCreated = $null
+  $seenCli = $false
+  for ($depth = 0; $depth -lt 8 -and $cursor; $depth++) {
+    $p = Get-CimInstance Win32_Process -Filter "ProcessId=$cursor" -Property Name,ParentProcessId,CreationDate -ErrorAction Stop
+    if (!$p.CreationDate -or ($childCreated -and $p.CreationDate -gt $childCreated)) { break }
+    if ($p.Name -in 'codex.exe','claude.exe','kimi.exe','kimi-code.exe') {
+      if ($seenCli) { exit 0 }
+      if ($p.Name -notin @(${executables})) { break }
+      $seenCli = $true
+    } elseif ($p.Name -notin 'powershell.exe','pwsh.exe','cmd.exe','bash.exe','sh.exe','node.exe','bun.exe') {
+      break
+    }
+    $childCreated = $p.CreationDate
+    $cursor = $p.ParentProcessId
+  }
+} catch {}`);
+    }
+  }
   const script = [
     'if (!$env:MUHO_NODE_TOKEN -or !$env:MUHO_BIN_DIR) { ' + idle + ' }',
+    ...sessionChecks,
     '$OutputEncoding = [Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
     "$cli = Join-Path $env:MUHO_BIN_DIR 'muho.cmd'",
     '[Console]::In.ReadToEnd() | & $cli _hook ' + kind,

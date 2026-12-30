@@ -41,6 +41,7 @@ import {
   HarnessClient,
   isNodeDoneUnread,
   MuhoNode,
+  NodeResumeOptions,
   nodeDisplayName,
   TerminalTermCapture,
   ThemeId,
@@ -75,7 +76,7 @@ interface NodeTerminalPanelProps {
   onOpenSpawnModal: () => void;
   onEditNode?: () => void;
   onToggleWindowClose: () => void;
-  onRestartNode?: (options?: { fresh?: boolean }) => void;
+  onRestartNode?: (options?: NodeResumeOptions) => void;
   onSwitchHarness?: (nextClient: HarnessClient) => void;
   onEnsureNodeAlive?: () => Promise<{
     ok: boolean;
@@ -115,6 +116,80 @@ function isNewerVersion(candidate: string, current: string): boolean {
 }
 
 const HARNESS_ORDER: readonly HarnessClient[] = HARNESS_CLIENTS;
+
+function sessionNotice(state: MuhoNode['sessionBindingState']) {
+  switch (state) {
+    case 'conflict':
+      return tr('主会话目标不明确，自动投递已暂停。请核对主会话 ID。');
+    case 'child_view':
+      return tr('当前正在查看子会话，自动投递已暂停。请在终端返回主会话。');
+    case 'invalid_child':
+      return tr('当前绑定的是子会话。请使用主会话 ID 重启终端。');
+    default:
+      return null;
+  }
+}
+
+function SessionRestartDialog({ dialog, nodeId, bindingVersion, onRestart }: {
+  dialog: React.RefObject<HTMLDialogElement | null>;
+  nodeId: string;
+  bindingVersion: number;
+  onRestart: (options: NodeResumeOptions) => void;
+}) {
+  const [input, setInput] = useState('');
+  const [review, setReview] = useState(false);
+  const sessionId = input.trim();
+  const valid = sessionId !== 'pending' && /^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,254}$/.test(sessionId);
+  const close = () => {
+    setInput('');
+    setReview(false);
+    dialog.current?.close();
+  };
+  return (
+    <dialog
+      ref={dialog}
+      aria-label={tr('按主会话 ID 重启')}
+      onKeyDown={(event) => event.stopPropagation()}
+      onCancel={close}
+      className="m-auto w-[min(440px,92vw)] rounded-xl border border-hairline bg-surface p-5 text-[13px] text-primary shadow-2xl backdrop:bg-black/40"
+    >
+      <h2 className="mb-4 break-all text-[15px] font-semibold">{tr('按主会话 ID 重启')} · {nodeId}</h2>
+      {review ? (
+        <>
+          <p className="break-all rounded-lg bg-canvas p-3 font-mono-code">{sessionId}</p>
+          <p className="mt-3 text-secondary">{tr('重启将中断当前终端中的任务，并将此主会话设为恢复目标。')}</p>
+        </>
+      ) : (
+        <label className="block">
+          {tr('主会话 ID')}
+          <input
+            autoComplete="off" autoCapitalize="off" spellCheck={false}
+            className="mt-2 block w-full rounded-lg border border-hairline bg-canvas px-3 py-2 font-mono-code"
+            value={input}
+            onChange={(event) => setInput(event.target.value)}
+          />
+        </label>
+      )}
+      <footer className="mt-5 flex justify-end gap-2">
+        <button type="button" onClick={close}
+          className="rounded-lg border border-hairline px-3 py-1.5 hover:bg-elevated">{tr('取消')}</button>
+        {review ? (
+          <>
+            <button type="button" onClick={() => setReview(false)}
+              className="rounded-lg px-3 py-1.5 hover:bg-elevated">{tr('上一步')}</button>
+            <button type="button" onClick={() => {
+              close();
+              onRestart({ sessionId, bindingVersion });
+            }} className="rounded-lg bg-rose-600 px-3 py-1.5 text-white">{tr('确认重启')}</button>
+          </>
+        ) : (
+          <button type="button" disabled={!valid} onClick={() => setReview(true)}
+            className="rounded-lg bg-accent px-3 py-1.5 text-[var(--accent-fg)] disabled:opacity-50">{tr('继续')}</button>
+        )}
+      </footer>
+    </dialog>
+  );
+}
 
 function renderHarnessIcon(kind: 'cpu' | 'sparkles' | 'bot' | 'terminal'): React.ReactNode {
   switch (kind) {
@@ -182,7 +257,8 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   const [input, setInput] = useState('');
   const [copiedCoord, setCopiedCoord] = useState(false);
   const [copiedSessionState, setCopiedSessionState] = useState<'idle' | 'probing' | 'copied' | 'missing'>('idle');
-  const [discoveredSessionId, setDiscoveredSessionId] = useState<string | null>(null);
+  const sessionDialog = useRef<HTMLDialogElement>(null);
+  const copyProbe = useRef<AbortController | null>(null);
   const [observeOnly, setObserveOnly] = useState(!liveMode);
   const [wsStatus, setWsStatus] = useState<'idle' | 'connecting' | 'connected' | 'closed' | 'error'>('idle');
   const [queueOpen, setQueueOpen] = useState(false);
@@ -211,8 +287,15 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   const effectiveSessionId =
     node.agent?.sessionId && node.agent.sessionId !== 'pending'
       ? node.agent.sessionId
-      : discoveredSessionId;
-  const hasRealSession = Boolean(effectiveSessionId);
+      : null;
+  const bindingNotice = liveMode && node.agent ? sessionNotice(node.sessionBindingState) : null;
+  const hasRealSession = Boolean(effectiveSessionId && !bindingNotice);
+  const bindingVersion = node.bindingVersion;
+  const canProbeSession = liveMode && bindingVersion === undefined && !node.sessionBindingState;
+  const sessionUnavailable = !effectiveSessionId && !canProbeSession;
+  const copySessionTitle = effectiveSessionId
+    ? tr('复制 {0}', effectiveSessionId)
+    : canProbeSession ? tr('探测并复制会话 ID') : tr('暂无会话');
   const isAgentLost = Boolean(!isTerminal && node.agentLost);
   const isDisconnected =
     node.status === 'disconnected' ||
@@ -220,6 +303,8 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
     node.reconcileState === 'missing' ||
     isAgentLost;
   const isOffline = node.reconcileState === 'machine_offline';
+  const canChooseSession = liveMode && !isOffline && node.agent && onRestartNode &&
+    typeof bindingVersion === 'number' && Number.isSafeInteger(bindingVersion) && bindingVersion >= 0;
   const diffCount = node.diffs?.lastTurn.length ?? 0;
   const fullCoord = `${node.hc.machine} · ${node.hc.space}/${node.hc.tag}/${node.hc.paneId ?? 'none'}`;
   const effectiveCwd = node.workspace.effectivePath ?? node.workspace.path;
@@ -265,7 +350,6 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
     setInput('');
     setCopiedCoord(false);
     setCopiedSessionState('idle');
-    setDiscoveredSessionId(null);
     setObserveOnly(!liveMode);
     setLiveTail(false);
     setQueueOpen(false);
@@ -288,7 +372,8 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   useEffect(() => {
     const entering = visible && !wasVisibleRef.current;
     wasVisibleRef.current = visible;
-    if (!entering || !liveMode || isTerminal || isOffline || !ensureFnRef.current) {
+    if (!entering || !liveMode || isTerminal || isOffline || bindingNotice || !ensureFnRef.current) {
+      setAutoRecovering(false);
       return;
     }
     let cancelled = false;
@@ -321,7 +406,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [visible, liveMode, isTerminal, isOffline, missionId, node.id]);
+  }, [visible, liveMode, isTerminal, isOffline, missionId, node.id, bindingNotice]);
 
   const lastFocusNonceRef = useRef(focusNonce);
   useEffect(() => {
@@ -335,10 +420,9 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   }, [focusNonce, visible]);
 
   useEffect(() => {
-    if (node.agent?.sessionId && node.agent.sessionId !== 'pending') {
-      setDiscoveredSessionId(null);
-    }
-  }, [node.agent?.sessionId]);
+    setCopiedSessionState('idle');
+    return () => copyProbe.current?.abort();
+  }, [missionId, node.id, node.hc.paneId, node.agent?.sessionId, node.bindingVersion, node.sessionBindingState, liveMode]);
 
   const writeClipboard = async (text: string): Promise<boolean> => {
     try {
@@ -367,14 +451,17 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
   const handleCopySessionId = async () => {
     if (!node.agent) return;
     let sid = effectiveSessionId;
-    if (!sid && liveMode) {
+    if (!sid && canProbeSession) {
+      copyProbe.current?.abort();
+      const probe = new AbortController();
+      copyProbe.current = probe;
       setCopiedSessionState('probing');
       try {
-        sid = await daemonApi.getNodeSessionId(missionId, node.id);
-        if (sid) setDiscoveredSessionId(sid);
+        sid = await daemonApi.getNodeSessionId(missionId, node.id, probe.signal);
       } catch {
         sid = null;
       }
+      if (probe.signal.aborted) return;
     }
     if (!sid) {
       setCopiedSessionState('missing');
@@ -466,7 +553,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
     return () => publishPicker(null);
   }, [connected, visible, focused, isTerminal, missionId, node.id, publishPicker]);
 
-  const readyForTask = !isTerminal && connected && !observeOnly && !node.hasPendingRequest &&
+  const readyForTask = !isTerminal && !bindingNotice && connected && !observeOnly && !node.hasPendingRequest &&
     (node.status === 'idle' || node.status === 'done') && node.queuedMessages.length === 0;
   const sending = node.queuedMessages.every((message) => message.status === 'delivering');
   const needsAction = !sending && (node.status === 'blocked' || node.status === 'need_human');
@@ -907,6 +994,20 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
 
               {showMoreMenu && (
                 <div className="muho-popover absolute right-0 top-full mt-1.5 z-40 w-60 rounded-xl border border-strong bg-surface p-1.5 shadow-xl text-[12px]">
+                  {canChooseSession && (
+                    <button
+                      type="button"
+                      disabled={restarting || autoRecovering}
+                      onClick={() => {
+                        setShowMoreMenu(false);
+                        sessionDialog.current?.showModal();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated disabled:opacity-50 cursor-pointer"
+                    >
+                      <RotateCcw className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                      {tr('按主会话 ID 重启')}
+                    </button>
+                  )}
                   {liveMode && node.agent && !node.deliveryHold && (
                     <button
                       type="button"
@@ -966,9 +1067,9 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                     <>
                       <button
                         type="button"
-                        disabled={copiedSessionState === 'probing'}
+                        disabled={copiedSessionState === 'probing' || sessionUnavailable}
                         onClick={() => void handleCopySessionId()}
-                        title={effectiveSessionId ? tr('复制 {0}', effectiveSessionId) : tr('探测并复制会话 ID')}
+                        title={copySessionTitle}
                         className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-primary hover:bg-elevated disabled:opacity-60 cursor-pointer"
                       >
                         <span className="inline-flex items-center gap-2 shrink-0 whitespace-nowrap">
@@ -982,7 +1083,7 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                               ? tr('探测中…')
                               : copiedSessionState === 'copied'
                                 ? tr('已复制 ID')
-                                : copiedSessionState === 'missing'
+                                : copiedSessionState === 'missing' || sessionUnavailable
                                   ? tr('暂无会话')
                                   : tr('复制会话 ID')}
                           </span>
@@ -1117,6 +1218,22 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
           </div>
         </div>
 
+        {canChooseSession && visible && !restarting && (
+          <SessionRestartDialog
+            key={bindingVersion}
+            dialog={sessionDialog}
+            nodeId={node.id}
+            bindingVersion={bindingVersion}
+            onRestart={onRestartNode}
+          />
+        )}
+        {bindingNotice && (
+          <div role="status" className="flex shrink-0 items-center gap-2 border-b border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-[12px] text-amber-900 dark:text-amber-200">
+            <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+            {bindingNotice}
+          </div>
+        )}
+
         {/* Collapsible Node Inspector Strip */}
         {showMeta && (
           <div className="shrink-0 border-b border-hairline bg-elevated/45 px-4 py-2.5 text-[11.5px] space-y-1.5">
@@ -1162,13 +1279,14 @@ export const NodeTerminalPanel: React.FC<NodeTerminalPanelProps> = ({
                   <span className="text-muted">session</span>
                   <span className="inline-flex items-center gap-1.5 text-secondary min-w-0">
                     <span className="truncate">
-                      {node.agent.client} · {effectiveSessionId ?? node.agent.sessionId}
+                      {node.agent.client} · {effectiveSessionId ?? tr('暂无会话')}
                       {node.agent.config?.model ? ` · ${node.agent.config.model}` : ''}
                     </span>
                     <button
                       type="button"
                       onClick={() => void handleCopySessionId()}
-                      title={effectiveSessionId ? tr('复制 {0}', effectiveSessionId) : tr('探测并复制 Session ID')}
+                      disabled={copiedSessionState === 'probing' || sessionUnavailable}
+                      title={copySessionTitle}
                       className="inline-flex h-5 items-center gap-1 rounded px-1.5 text-[10.5px] text-muted hover:bg-surface hover:text-primary transition-colors cursor-pointer shrink-0"
                     >
                       {copiedSessionState === 'copied' ? (

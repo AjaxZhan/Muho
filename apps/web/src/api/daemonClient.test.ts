@@ -50,6 +50,64 @@ test('file previews bypass the browser cache and revalidate only with the suppli
 });
 
 describe('daemonClient defensive mapping & malformed payload resilience', () => {
+  test('versioned session snapshots supersede old pins and invalidate stale mirrors', () => {
+    const snapshot = (fields: Record<string, unknown>) => ({
+      mission: { id: 'm', name: 'm', createdAt: 1 },
+      nodes: [{
+        id: 'n', hc: { machine: 'local' }, workspace: { path: '.' },
+        agent: { client: 'codex', session_id: 'old-pin', role: 'test' },
+        session_id: null, ...fields,
+      }],
+    } as RawDaemonSnapshot);
+    const map = (fields: Record<string, unknown>, previous?: Mission) =>
+      mapDaemonSnapshotToMission(snapshot(fields), previous).nodes[0]!;
+    expect(map({}).agent?.sessionId).toBe('old-pin');
+    expect(map({ binding_version: 0 }).agent?.sessionId).toBe('pending');
+    const confirmed = { binding_version: 0, session_binding_state: 'confirmed', session_id: 'main' };
+    const previous = mapDaemonSnapshotToMission(snapshot(confirmed));
+    const node = previous.nodes[0]!;
+    node.sessionMirror.push({ lineOffset: 0, type: 'user', timestamp: '', summary: 'old', rawJson: '' });
+    expect(node.bindingVersion).toBe(0);
+    expect(node.agent?.sessionId).toBe('main');
+    expect(map(confirmed, previous).sessionMirror).toHaveLength(1);
+    expect(map({ ...confirmed, binding_version: 1 }, previous).sessionMirror).toEqual([]);
+    expect(map({ ...confirmed, session_id: 'other' }, previous).sessionMirror).toEqual([]);
+    expect(map({ ...confirmed, session_binding_state: 'pending_new' }, previous).agent?.sessionId).toBe('pending');
+    for (const state of ['conflict', 'child_view', 'invalid_child'] as const) {
+      const next = map({ session_binding_state: state, binding_version: 1 }, previous);
+      expect(next.sessionBindingState).toBe(state);
+      expect(next.agent?.sessionId).toBe('pending');
+      expect(next.sessionMirror).toEqual([]);
+    }
+    for (const version of [null, -1, 1.5, '1', Number.MAX_SAFE_INTEGER + 1]) {
+      const malformed = map({ binding_version: version, session_binding_state: 'future' }, previous);
+      expect(malformed.bindingVersion).toBeUndefined();
+      expect(malformed.sessionBindingState).toBeNull();
+    }
+  });
+
+  test('resume sends the explicit main ID and observed version together and preserves legacy bodies', async () => {
+    const request = spyOn(globalThis, 'fetch');
+    try {
+      for (let i = 0; i < 3; i++) {
+        request.mockResolvedValueOnce(Response.json({ ok: true, address: 't1' }));
+      }
+      await daemonApi.resumeNode('m', 'n', { sessionId: 'main', bindingVersion: 0 });
+      await daemonApi.resumeNode('m', 'n');
+      await daemonApi.resumeNode('m', 'n', { fresh: true });
+      expect(request.mock.calls[0]?.[0]).toBe('/api/ui/missions/m/nodes/n/resume');
+      expect(request.mock.calls[0]?.[1]?.method).toBe('POST');
+      expect(request.mock.calls.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
+        { sessionId: 'main', bindingVersion: 0 }, { fresh: false }, { fresh: true },
+      ]);
+      request.mockResolvedValueOnce(Response.json({ error: { message: 'stale' } }, { status: 409 }));
+      await expect(daemonApi.resumeNode('m', 'n', { sessionId: 'main', bindingVersion: 1 })).rejects.toThrow('stale');
+      expect(request).toHaveBeenCalledTimes(4);
+    } finally {
+      request.mockRestore();
+    }
+  });
+
   test('Feishu status tolerates older Servers and exposes only known states and counts', () => {
     expect(normalizeFeishuStatus(null)).toBeNull();
     expect(normalizeFeishuStatus({ state: 'other' })).toBeNull();

@@ -11,6 +11,7 @@ import {
 import { and, asc, desc, eq, gte, inArray, or, sql } from 'drizzle-orm';
 import * as schema from '../db/schema.ts';
 import { confirmAgyArtifactPrompt } from '../harnesses/agy-artifact.ts';
+import { sessionDeliveryBlocked } from '../harnesses/session-binding.ts';
 import { getHarnessAdapter } from '../harnesses/index.ts';
 import { isAgentTerminalFallenBackToShell, isTerminalForegroundShell } from '../reconciler.ts';
 import type { SharedSpaceService } from '../shared/shared-space.ts';
@@ -73,6 +74,7 @@ export interface SendMessageReceipt {
 }
 
 export interface DeliveryEngineOptions {
+  isChangingSession?: (missionId: string, nodeId: string) => boolean;
   platform?: NodeJS.Platform;
   isRouterPaused?: () => boolean;
   store: MissionStore;
@@ -179,6 +181,7 @@ export class DeliveryEngine {
   private readonly spilloverBytes: number;
   private readonly onDeliveryUpdate?: DeliveryEngineOptions['onDeliveryUpdate'];
   private readonly getRecentLaunchAt?: DeliveryEngineOptions['getRecentLaunchAt'];
+  private readonly isChangingSession?: DeliveryEngineOptions['isChangingSession'];
   private readonly onEnsureAgentAlive?: DeliveryEngineOptions['onEnsureAgentAlive'];
   private readonly onAutoConfirmTrust?: DeliveryEngineOptions['onAutoConfirmTrust'];
   private readonly nonOscStartupGraceMs: number;
@@ -203,6 +206,7 @@ export class DeliveryEngine {
     this.spilloverBytes = options.spilloverBytes ?? 2048;
     this.onDeliveryUpdate = options.onDeliveryUpdate;
     this.getRecentLaunchAt = options.getRecentLaunchAt;
+    this.isChangingSession = options.isChangingSession;
     this.onEnsureAgentAlive = options.onEnsureAgentAlive;
     this.onAutoConfirmTrust = options.onAutoConfirmTrust;
     this.nonOscStartupGraceMs = options.nonOscStartupGraceMs ?? 3_000;
@@ -823,7 +827,9 @@ export class DeliveryEngine {
           .run();
         return { delivered: 0, status: 'empty' };
       }
-      if (nodeRow.deliveryHold) return { delivered: 0, status: 'deferred' };
+      if (nodeRow.deliveryHold || this.isChangingSession?.(missionId, toNode) || sessionDeliveryBlocked(nodeRow.sessionBindingState)) {
+        return { delivered: 0, status: 'deferred' };
+      }
       // A parent change alone should neither restart a stopped Agent nor answer a trust prompt.
       const noticeOnly = pendingRows.every((row) => row.fromNode === 'system:topology');
       const ensureForPendingWork = () => {
@@ -937,9 +943,11 @@ export class DeliveryEngine {
       }
 
       // Screen/status RPCs may overlap a cancellation, restart or archive.
+      const currentTarget = this.store.getNodeRow(missionId, toNode);
       if (
-        this.stopped ||
-        this.store.getNodeRow(missionId, toNode)?.hcAddress !== liveTerm.address
+        this.stopped || this.isChangingSession?.(missionId, toNode) || currentTarget?.hcAddress !== liveTerm.address ||
+        currentTarget.bindingVersion !== nodeRow.bindingVersion ||
+        sessionDeliveryBlocked(currentTarget.sessionBindingState)
       ) {
         return { delivered: 0, status: 'deferred' };
       }
@@ -1102,7 +1110,7 @@ export class DeliveryEngine {
             const current = this.store.getNodeRow(missionId, toNode);
             if (
               current?.hcAddress !== liveTerm.address || current.deliveryHold ||
-              current.sessionId !== nodeRow.sessionId || !this.isWindowsCodex(current)
+              current.bindingVersion !== nodeRow.bindingVersion || current.sessionId !== nodeRow.sessionId || !this.isWindowsCodex(current)
             ) return false;
             const sending = new Set(
               readPending().filter((r) => r.status === 'delivering').map((r) => r.id),

@@ -19,6 +19,7 @@ import {
   getHarnessAdapter,
   type NormalizedTurn,
 } from '../harnesses/index.ts';
+import { SessionBindingService, SessionConflict, sessionDeliveryBlocked } from '../harnesses/session-binding.ts';
 import type { SessionMirrorService } from '../harnesses/session-mirror.ts';
 import { stripMuhoLabels } from '../reconciler.ts';
 import { type MissionStore, writeAtomicFile } from './mission-store.ts';
@@ -82,17 +83,22 @@ export class SessionArchiveService {
   private readonly hc: HcClient;
   private readonly mirror: SessionMirrorService;
   private readonly delivery: DeliveryEngine;
+  private readonly bindings: SessionBindingService;
 
   constructor(options: {
     store: MissionStore;
     hc: HcClient;
     mirror: SessionMirrorService;
     delivery: DeliveryEngine;
+    bindings?: SessionBindingService;
   }) {
     this.store = options.store;
     this.hc = options.hc;
     this.mirror = options.mirror;
     this.delivery = options.delivery;
+    this.bindings = options.bindings ?? new SessionBindingService(
+      this.store, this.mirror, this.hc, () => false, () => {},
+    );
   }
 
   private missionArchivesDir(missionId: string): string {
@@ -166,11 +172,15 @@ export class SessionArchiveService {
   /**
    * Archives an active Agent Node (ADR-0008 D1):
    * 1) Rejects Pure Terminal Nodes (`client === null`).
-   * 2) Captures `session_id` via fallback if unset and flushes transcript mirror (or screen snapshot).
+   * 2) Flushes the confirmed transcript or captures a screen snapshot when there is no confirmed ID.
    * 3) Handles `git-worktree` safely (NEVER deletes non-worktree user business directories).
    * 4) Persists archive index + YAML mirror, terminates PTY, and removes node from `mission.yaml`.
    */
   async archiveNode(options: ArchiveNodeOptions): Promise<ArchivedSession> {
+    return this.bindings.exclusive(options.missionId, options.nodeId, () => this.archiveSelection(options));
+  }
+
+  private async archiveSelection(options: ArchiveNodeOptions): Promise<ArchivedSession> {
     const { missionId, nodeId } = options;
     const nodeRow = this.store.getNodeRow(missionId, nodeId);
     if (!nodeRow) {
@@ -191,67 +201,20 @@ export class SessionArchiveService {
         })
       : null;
 
-    // Step 1: Ensure session_id capture & flush latest transcript mirror
-    let sessionId = nodeRow.sessionId ?? null;
-    let rolloutPath = nodeRow.rolloutPath ?? null;
-    const effectiveWs = nodeRow.effectiveWorkspacePath ?? nodeRow.workspacePath;
-
-    if (!sessionId || (adapter.client === 'mcode' && !rolloutPath)) {
-      try {
-        const missionFile = this.store.readMissionYaml(missionId);
-        const nodeCfg = missionFile.nodes.find((n) => n.id === nodeId);
-        if (nodeCfg) {
-          const neverStartedHookedNode =
-            !sessionId &&
-            nodeCfg.ownership !== 'adopted' &&
-            adapter.capabilities.supportsHooks &&
-            (adapter.capabilities.emitsOsc7501 || adapter.capabilities.supportsDeterministicSessionId) &&
-            nodeRow.lastTurn === 0 &&
-            nodeRow.hcStatus !== 'working';
-          const effectiveNodeCfg =
-            sessionId && nodeCfg.agent
-              ? { ...nodeCfg, agent: { ...nodeCfg.agent, session_id: sessionId } }
-              : nodeCfg;
-          const discovered = neverStartedHookedNode
-            ? null
-            : await adapter.discoverSessionFallback(
-                {
-                  missionId,
-                  node: effectiveNodeCfg,
-                  effectiveWorkspacePath: effectiveWs,
-                  nodeToken: '',
-                  developerInstructions: '',
-                },
-                this.hc,
-              );
-          const matchesExpected = !sessionId || discovered?.sessionId === sessionId;
-          const existingOwner = discovered?.sessionId
-            ? this.store.findSessionOwner(discovered.sessionId, {
-                machine: nodeRow.hcMachine,
-                excludeMissionId: missionId,
-                excludeNodeId: nodeId,
-              })
-            : null;
-          if (discovered && matchesExpected && !existingOwner) {
-            sessionId = discovered.sessionId;
-            rolloutPath = discovered.logPath || null;
-            if (discovered.logPath) {
-              this.mirror.bindSession({
-                missionId,
-                nodeId,
-                machine: nodeRow.hcMachine,
-                sessionId,
-                remotePath: discovered.logPath,
-              });
-            } else {
-              this.store.patchNodeRuntime(missionId, nodeId, { sessionId });
-            }
-          }
-        }
-      } catch {
-        // Best-effort fallback discovery
-      }
+    // An archive must describe the same selection throughout its asynchronous reads.
+    if (sessionDeliveryBlocked(nodeRow.sessionBindingState)) {
+      throw new SessionConflict('Confirm the main session before archiving this node.');
     }
+    const sessionId = nodeRow.sessionId;
+    const effectiveWs = nodeRow.effectiveWorkspacePath ?? nodeRow.workspacePath;
+    await this.bindings.checkTarget(nodeRow, sessionId);
+    if (sessionId && !nodeRow.rolloutPath) await this.bindings.refresh(nodeRow).catch(() => false);
+    const selected = this.store.getNodeRow(missionId, nodeId);
+    if (!selected || selected.sessionId !== sessionId || selected.sessionLaunchId !== nodeRow.sessionLaunchId ||
+        sessionDeliveryBlocked(selected.sessionBindingState)) {
+      throw new SessionConflict('Session changed while preparing the archive. Retry.');
+    }
+    const rolloutPath = selected.rolloutPath;
 
     const archiveId = this.generateArchiveId();
     let mirrorAbsPath: string | null = null;
@@ -290,6 +253,8 @@ export class SessionArchiveService {
       mirrorRelPath = globalMirror;
     }
 
+    this.bindings.sealArchive(selected);
+
     // Step 2: Handle git-worktree cleanup safely (NEVER touch non-worktree business directories)
     let worktreePreserved = false;
     if (nodeRow.isolation === 'git-worktree') {
@@ -317,6 +282,8 @@ export class SessionArchiveService {
         worktreePreserved = true;
       }
     }
+
+    this.bindings.assertCurrent(selected);
 
     // Step 3: Persist archive record in SQLite + YAML metadata mirror
     const now = Date.now();
@@ -383,6 +350,7 @@ export class SessionArchiveService {
       : join(this.missionArchivesDir(missionId), `${archiveId}.yaml`);
     writeAtomicFile(yamlMetaPath, stringify(record));
 
+    this.delivery.cancelPendingTo(missionId, nodeId);
     // Step 4: Kill live PTY (unless keepTerminal is set) & strip muho.* labels so future nodes with the same ID never collide with this finished terminal
     if (nodeRow.hcAddress) {
       const shouldKeep =

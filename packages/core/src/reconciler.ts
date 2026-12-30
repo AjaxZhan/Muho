@@ -397,9 +397,11 @@ export function computeReconcilePlan(
         nodeId: node.id,
         state: 'missing',
         hcAddress: null,
-        action: 'spawn',
+        action: node.agent?.session_id ? 'resume' : 'spawn',
         reason: 'terminal_missing',
-        detail: `No terminal found on ${node.hc.machine}; will spawn in ${node.hc.space}/${node.hc.tag}`,
+        detail: node.agent?.session_id
+          ? `No terminal found on ${node.hc.machine}; will resume ${node.agent.session_id}`
+          : `No terminal found on ${node.hc.machine}; will spawn in ${node.hc.space}/${node.hc.tag}`,
       });
       continue;
     }
@@ -681,6 +683,13 @@ export async function reconcileMission(
       (entry.state === 'stopped' && respawnStopped && entry.action !== 'none');
     if (!shouldSpawn) continue;
 
+    const action: 'spawn' | 'resume' = entry.action === 'resume' && node.agent ? 'resume' : 'spawn';
+    const launch = await resolveLaunch({
+      missionId,
+      node,
+      action,
+      effectiveWorkspacePath,
+    });
     // Clean up stale live bare-shell terminal before spawning replacement so no duplicate orphan lingers
     if (entry.reason === 'shell_fallback' && entry.hcAddress) {
       options.onBeforeKillTerminal?.(entry.hcAddress);
@@ -688,13 +697,6 @@ export async function reconcileMission(
       await hc.terminalKill(entry.hcAddress).catch(() => {});
     }
 
-    const action: 'spawn' | 'resume' = entry.state === 'stopped' && node.agent ? 'resume' : 'spawn';
-    const launch = await resolveLaunch({
-      missionId,
-      node,
-      action,
-      effectiveWorkspacePath,
-    });
     const cwd = launch.cwd ?? effectiveWorkspacePath;
 
     const parentAddress = node.parent

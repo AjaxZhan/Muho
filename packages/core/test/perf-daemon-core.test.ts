@@ -386,14 +386,7 @@ describe('OPT-2 (backend): session refresh & mirror sync coalescing with change-
         ],
       }),
     );
-    daemon.mirror.bindSession({
-      missionId,
-      nodeId: 'codex-1',
-      machine: 'local',
-      sessionId: 'sess-1',
-      remotePath: rollout1,
-    });
-
+    // A pinned ID without a path requires one exact lookup.
     let discoverCalls = 0;
     let fileReadCalls = 0;
     let currentDiscovered = { sessionId: 'sess-1', logPath: rollout1 };
@@ -464,6 +457,8 @@ describe('OPT-2 (backend): session refresh & mirror sync coalescing with change-
     discoverCalls = 0;
     fileReadCalls = 0;
     gate.release = null;
+    daemon.mirror.unbindSession(missionId, 'codex-1');
+    daemon.store.patchNodeRuntime(missionId, 'codex-1', { rolloutPath: null });
     const secondStarted = new Promise<void>((r) => {
       gate.started = r;
     });
@@ -490,19 +485,24 @@ describe('OPT-2 (backend): session refresh & mirror sync coalescing with change-
     releaseGate();
     await Promise.all([inFlight1, trailingA, trailingB, trailingC]);
 
-    // Exactly 2 passes total: initial pass + 1 coalesced trailing pass for all 3 late callers
-    expect(discoverCalls).toBe(2);
+    // The trailing pass syncs the newly confirmed path without another discovery.
+    expect(discoverCalls).toBe(1);
+    expect(fileReadCalls).toBe(1);
     const afterSwitch = daemon.mirror.readSessionTurns(missionId, 'codex-1', 40);
     expect(afterSwitch.sessionId).toBe('sess-2');
     expect(afterSwitch.turns.map((t) => t.text)).toEqual(['r2-hello', 'r2-world']);
 
-    // 4. Sequential refresh still discovers `/new` session shift via Codex fallback
+    // 4. A newer same-workspace log cannot replace a bound ID. A real /new can.
     const rollout3 = join(wsDir, 'rollout-3.jsonl');
     await hc.fileWrite({
       path: rollout3,
       data: JSON.stringify({ type: 'event_msg', payload: { type: 'user_message', message: 'after-new' } }) + '\n',
     });
     currentDiscovered = { sessionId: 'sess-3', logPath: rollout3 };
+    await internal.refreshAndSyncNodeSession(missionId, 'codex-1');
+    expect(daemon.store.getNodeRow(missionId, 'codex-1')?.sessionId).toBe('sess-2');
+    const row = daemon.store.getNodeRow(missionId, 'codex-1')!;
+    await daemon.bindings.observe(row, row.sessionLaunchId, { session_id: 'sess-3', source: 'startup' });
     await internal.refreshAndSyncNodeSession(missionId, 'codex-1');
     const afterNew = daemon.mirror.readSessionTurns(missionId, 'codex-1', 40);
     expect(afterNew.sessionId).toBe('sess-3');

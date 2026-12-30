@@ -173,7 +173,7 @@ describe('Dispatcher trajectory regressions: reuse node_id, local hooks/session 
     expect(plan[0].state).toBe('stopped');
   });
 
-  it('provisions local Codex hooks on launch and auto-refreshes drifted session_id + resumed rollout_path into mission.yaml and sessions/', async () => {
+  it('provisions local Codex hooks on launch and refreshes a confirmed session_id + resumed rollout_path into mission.yaml and sessions/', async () => {
     const muhoHome = makeTmp('muho-reg-sess-');
     const localHome = makeTmp('muho-reg-sess-home-');
     const missionCwd = join(muhoHome, 'missions', 'spaceg-dev');
@@ -313,7 +313,11 @@ describe('Dispatcher trajectory regressions: reuse node_id, local hooks/session 
         ),
       ).toBe(true);
 
-      // Reading session triggers fallback discovery -> updates stale session_id in SQLite + mission.yaml + mirrors new rollout
+      // The resumed foreground ID is authoritative. Discovery can fill its missing path.
+      const row = daemon.store.getNodeRow('spaceg-dev', 'dispatcher')!;
+      await daemon.bindings.observe(row, row.sessionLaunchId, {
+        session_id: '01a25b1d-6d02-7d81-bb35-bf3b4a155f62', source: 'resume',
+      });
       const sessRes = await fetch(
         `${info.url}/api/ui/missions/spaceg-dev/nodes/dispatcher/session?tail=10`,
         { headers: { Authorization: `Bearer ${info.token}` } },

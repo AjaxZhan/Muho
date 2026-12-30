@@ -58,6 +58,13 @@ export const nodes = sqliteTable(
     configJson: text('config_json'),
     sessionId: text('session_id'),
     rolloutPath: text('rollout_path'),
+    sessionLaunchId: text('session_launch_id'),
+    sessionBindingState: text('session_binding_state', {
+      enum: ['confirmed', 'pending_new', 'conflict', 'child_view', 'invalid_child'],
+    }),
+    bindingVersion: integer('binding_version').notNull().default(0),
+    sessionSequence: integer('session_sequence').notNull().default(0),
+    sessionYamlPending: integer('session_yaml_pending', { mode: 'boolean' }).notNull().default(false),
     reconcileState: text('reconcile_state').notNull().default('missing'),
     /** Native hc-core status: idle | working | done | blocked | error */
     hcStatus: text('hc_status'),

@@ -260,6 +260,10 @@ export interface NodePermissions {
   spawn_machines: NodeSpawnMachines;
 }
 
+export type NodeResumeOptions =
+  | { fresh?: boolean; sessionId?: never; bindingVersion?: never }
+  | { sessionId: string; bindingVersion: number; fresh?: never };
+
 export interface MuhoNode {
   id: string;
   /** Optional editable display name shown in UI; falls back to `id` when unset. */
@@ -288,6 +292,8 @@ export interface MuhoNode {
       effort?: string;
     };
   } | null;
+  sessionBindingState?: 'confirmed' | 'pending_new' | 'conflict' | 'child_view' | 'invalid_child' | null;
+  bindingVersion?: number;
   /** Detected active application running inside the node (e.g. `agy`, `codex`, `bun`, `python`); null means plain Terminal. */
   runningApp?: string | null;
   /** Local Harness CLI version active when this node's terminal was launched/resumed. */

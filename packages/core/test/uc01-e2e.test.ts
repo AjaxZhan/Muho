@@ -53,9 +53,12 @@ describe('UC-01 End-to-End Acceptance: ICSE 2027 Paper Rebuttal (6 Stages)', () 
     };
 
     const agentPost = async (token: string, path: string, body: unknown) => {
+      const identity = daemon.auth.verifyNodeToken(`Bearer ${token}`)!;
+      const launchId = daemon.store.getNodeRow(identity.missionId, identity.nodeId)?.sessionLaunchId;
       const res = await fetch(`${base}${path}`, {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
+          ...(launchId ? { 'X-Muho-Launch-Id': launchId } : {}) },
         body: JSON.stringify(body),
       });
       return { status: res.status, data: (await res.json()) as Record<string, unknown> };

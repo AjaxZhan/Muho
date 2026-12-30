@@ -35,7 +35,7 @@ diagram: ../diagrams/03-reconcile-state-machine.html
 | 状态 | 判定条件 | 策略与动作 |
 | :--- | :--- | :--- |
 | **`synced`** | 声明与 `hc` 活终端坐标、标签一致 | 绿色已对齐 |
-| **`missing`** | `mission.yaml` 有、`hc` 无 | 按拓扑先父后子调用 `terminal.run` 创建并回填 `hc.address` |
+| **`missing`** | `mission.yaml` 有、`hc` 无 | 按拓扑先父后子启动。已绑定节点按 SQLite 当前主会话恢复，尚无 ID 时新建，回填 `hc.address` |
 | **`stopped`** | 终端退出/丢失，或 **Agent Node 的 `keep: true` 终端重启后退化为裸 Shell**（`status === null` 且 `foreground` 为交互式 Shell，避开启动宽限期） | 诚实标为 `stopped`（`agent_lost_reason: shell_fallback`），绝不假报 `idle / 已对齐`；点击进入 Agent Node、后台 `DeliveryEngine` 投递前或一键对齐时，销毁旧裸 Shell 并原坐标重建 `--resume`（含失败熔断与 Pure Terminal 免疫） |
 | **`drifted`** | 配置与运行态不一致 | **热变更**（`parent`/`tag`/`space`）调 `terminal.label` 零重启对齐；**冷变更**（`workspace`/`model`）需用户确认重启 |
 | **`machine_offline`** | `hc machine.list()` 报告 `needs_login` / `unreachable` | **绝不标为 `stopped`**！暂停投递与镜像，向 Priority Inbox 推送 `hc machine login <m>` 卡片，机器恢复后自动重连隧道 |

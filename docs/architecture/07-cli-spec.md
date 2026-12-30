@@ -259,6 +259,10 @@ muho send writer "R2 消融已通过 exp_verifier 核验，结论见 shared/r2_r
 - **零外部运行时依赖**：优先编译极小单文件静态薄客户端，同时提供零依赖 POSIX `sh + curl` 兜底脚本；只负责解析 Group B 参数、拼装 JSON 并携带 `Authorization: Bearer $MUHO_NODE_TOKEN` 经 `MUHO_HUB_SOCK` 或 `MUHO_HUB_URL` 发起请求。
 - **自动热更新**：本机 Daemon 在 `prepareRemoteAssets` / `muho sync` 中对比 SHA-256，仅当版本变化时通过 `hc file.write` 原子覆盖远端 `~/.muho/bin/muho`（`chmod +x`），用户全程零手工维护。
 
+### 内部会话回调
+
+本地 CLI 和远端薄客户端的 `_hook session-start` 继续从 stdin 读取原生 JSON。它们分别将 `MUHO_LAUNCH_ID`、`MUHO_HOOK_CLIENT` 传给 `X-Muho-Launch-Id`、`X-Muho-Hook-Client`。前台扩展也可在 JSON 中标明客户端。回调使用现有 Node 鉴权，用户命令和权限边界沿用原约定。
+
 ## 7. 自动派发前的独立需求审核（ADR-0015）
 
 先用 `muho kanban ls --json` 查看卡片的 `requirement.revision`、`request`、审核历史、`claim.id`。审核版本和卡片乐观锁 `--version` 独立。以下 Operator 命令均支持 `-m <mission>`。

@@ -51,6 +51,7 @@ import {
   HarnessClient,
   Mission,
   MuhoNode,
+  NodeResumeOptions,
   nodeDisplayName,
   TerminalTermCapture,
   ThemeId,
@@ -394,7 +395,7 @@ export interface TopologyConsoleTabProps {
   onEditNode: (nodeId: string) => void;
   onDeleteNode: (nodeId: string) => void;
   onToggleWindowClose: (nodeId: string) => void;
-  onRestartNode?: (nodeId: string, options?: { fresh?: boolean }) => void;
+  onRestartNode?: (nodeId: string, options?: NodeResumeOptions) => void;
   onSwitchNodeHarness?: (nodeId: string, nextClient: HarnessClient) => void;
   onEnsureNodeAlive?: (nodeId: string) => Promise<{ ok: boolean; status: string; error?: string }>;
   restartingNodeIds?: Set<string>;

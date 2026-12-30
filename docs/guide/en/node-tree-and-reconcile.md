@@ -8,10 +8,16 @@ Every Node maps 1:1 to a single `hc-core` terminal `(machine, space, tag, addres
 
 | Kind | `agent` | Behavior | Commands |
 | :--- | :--- | :--- | :--- |
-| **Agent Node** | `codex`, `claude`, `opencode`, `kimi`, `agy`, `pi` | 1:1 resumable native session; receives `<muho_msg>` envelopes and tracks turn diffs. | `muho send`, `muho delegate`, `muho session read`, `muho node archive` |
+| **Agent Node** | `codex`, `claude`, `opencode`, `kimi`, `agy`, `pi`, `omp`, `mcode` | Tracks one resumable main session, receives `<muho_msg>` envelopes, and tracks turn diffs. | `muho send`, `muho delegate`, `muho session read`, `muho node archive` |
 | **Pure Terminal** | `null` (`--client none`) | Plain shell or persisted `--cmd` (training loop, dev server, `nvidia-smi`). Never receives XML envelopes. | `muho spawn-terminal`, `muho terminal exec`, `muho terminal read`, `muho terminal restart` |
 
 Switch between **Hierarchy** (tree + live message flows), **Constellation** (spatial graph for multi-root Missions), and **Flight Deck** (status overview). Extra browser tabs default to read-only (`observe: true`) so window sizes don't fight; click to take input anytime.
+
+## Switch or repair the main session
+
+Use the coding CLI’s own commands to start, resume, or fork a session. Muho follows the confirmed main session while internal agents run. When the terminal shows a child session notice, return to the main session to resume automatic delivery.
+
+If Muho reports a conflicting session or a saved child session, find the main session ID in the CLI’s history. Open **… → Restart with main session ID** in the terminal, enter the ID, and confirm. Restarting interrupts work in that terminal. Muho checks the session record, workspace, and ownership first. Restart older terminals when idle to load the updated extensions.
 
 ## Move nodes in the sidebar
 

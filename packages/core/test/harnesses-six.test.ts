@@ -717,10 +717,11 @@ describe('Eight-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi, om
     const agyTok = daemon.auth.issueNodeToken('six-test', 'n_agy');
     const agyStartRes = await fetch(`${info.url}/api/agent/hook/session-start`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${agyTok}`, 'Content-Type': 'application/json' },
+      headers: { 'X-Muho-Launch-Id': daemon.store.getNodeRow('six-test', 'n_agy')!.sessionLaunchId!, Authorization: `Bearer ${agyTok}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         hookEventName: 'SessionStart',
         conversationId: 'conv-agy-777',
+        rootConversationId: 'conv-agy-777',
         transcriptPath: '/tmp/agy-777.jsonl',
       }),
     });
@@ -768,7 +769,7 @@ describe('Eight-Harness CLI Adapters (codex, claude, agy, pi, opencode, kimi, om
     });
     const kimiStartRes = await fetch(`${info.url}/api/agent/hook/session-start`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${kimiTok}`, 'Content-Type': 'application/json' },
+      headers: { 'X-Muho-Launch-Id': daemon.store.getNodeRow('six-test', 'n_kimi')!.sessionLaunchId!, Authorization: `Bearer ${kimiTok}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         session_id: 'session_kimi_999',
         session_dir: '/tmp/kimi-s1',
@@ -2538,7 +2539,7 @@ printf '{}\\n200'
     expect(hooksDoc.hooks.PreToolUse?.[0]?.hooks[0]?.command).toContain('muho-mcode-hook');
 
     // Per-node 0700 muho-mcode-hook shim provisioned and prepended to MUHO_EXTRA_PATH
-    const shimPath = join(muhoHome, 'runtime', 'mcode-hooks', 'm-mcode-mc1', 'muho-mcode-hook');
+    const shimPath = join(muhoHome, 'runtime', 'mcode-hooks', 'm-mcode-mc1', capturedRunEnv.MUHO_LAUNCH_ID!, 'muho-mcode-hook');
     expect(existsSync(shimPath)).toBe(true);
     expect(capturedRunEnv.MUHO_EXTRA_PATH).toContain(join(muhoHome, 'runtime', 'mcode-hooks', 'm-mcode-mc1'));
 
@@ -2547,6 +2548,7 @@ printf '{}\\n200'
     const hookRes = await fetch(`${info.url}/api/agent/hook/session-start`, {
       method: 'POST',
       headers: {
+        'X-Muho-Launch-Id': capturedRunEnv.MUHO_LAUNCH_ID!,
         Authorization: `Bearer ${nodeToken}`,
         'Content-Type': 'application/json',
       },

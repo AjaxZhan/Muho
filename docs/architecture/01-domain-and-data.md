@@ -82,6 +82,10 @@ $MUHO_HOME/
 | **`glossary_items`** | `id (PK)`, `mission_id`, `term`, `normalized_term`, `status` (`queued\|explaining\|done\|error`), `context_snippet`, `source_node_id`, `source_client`, `source_workspace`, `user_note`, `summary`, `context_meaning`, `example`, `tags_json`, `aliases_json`, `explained_by_client`, `explained_by_model`, `error_message`, `user_edited`, `created_at`, `updated_at`, `explained_at` | 终端长按修饰键划词收集的待解释清单与用户可修订词库（`mission_id` 为 `null` 表示全局个人词库，非空表示项目词库并自动同步至 `shared/glossary.md` 供同 Mission Agent 检索）；默认解释模型/快捷键配置持久化于 `$MUHO_HOME/models.yaml` 的 `glossary_defaults` |
 | **`client_tokens`** | `id (PK)`, `name`, `client_machine_id`, `token_hash (UNIQUE)`, `created_at`, `last_used_at`, `revoked_at` | ADR-0010 多客户端可吊销 Bearer 令牌索引（32 字节随机令牌仅存 SHA-256 哈希；吊销后立即以 `4001` 断开该令牌名下全部活跃 WS） |
 
+### 主会话绑定与迁移
+
+`nodes` 新增可空的 `session_launch_id` 和 `session_binding_state`，以及初值为 0 的 `binding_version`、`session_sequence`、`session_yaml_pending`。旧节点保留原 ID。一个节点在任意时刻至多有一个主会话，原生子代理由 Harness 持有。选择变化同步提交当前 ID、路径、镜像指针和 `session.binding` 审计事件，事件复用现有账本，记录前后 ID、原因、状态、启动标识与版本。SQLite 提交后按最新版本原子更新 YAML，失败时通过待写标记在后续刷新或启动时重试。新 ID 缺失路径时清理旧指针。镜像读取按代次、路径和游标核对，切换期间的旧结果作废。
+
 ### 可选长期记忆
 
 `openviking_queue` 以 `entry_id` 唯一引用原始输入或验收条目，随原记录或关联 Mission 删除。记录连接 ID、Mission、peer、下次尝试时间、已固定的远端会话、异步任务 ID、重试次数和完成时间。队列与原条目共用 SQLite 事务，正文按需从原条目读取并脱敏。地址或密钥变化生成新的连接 ID。禁用时保留积压，重新启用同一连接时按所选项目恢复。单独存放在 Server 的 `openviking.json` 使用随机临时文件和原子替换写入。读取失败、解析异常或外部改动会阻止覆盖。

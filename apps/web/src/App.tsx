@@ -19,6 +19,7 @@ import {
   Mission,
   MissionFileJumpTarget,
   MuhoNode,
+  NodeResumeOptions,
   nodeDisplayName,
   QueuedMessage,
   ReconcileState,
@@ -908,7 +909,7 @@ export const App: React.FC<AppProps> = ({
         if (missionIdx === -1) return [latest, ...prev];
         const m = prev[missionIdx];
         if (!m) return prev;
-        // Preserve locally loaded diffs & sessionMirror until explicitly refetched
+        // Retain local mirror data only for the binding that produced it.
         const oldNodes = new Map(m.nodes.map((n) => [n.id, n]));
         const nodes = preserveOrder ? orderNodes(latest.nodes, [...oldNodes.keys()]) : latest.nodes;
         const mergedMission: Mission = {
@@ -925,8 +926,8 @@ export const App: React.FC<AppProps> = ({
             return {
               ...merged,
               diffs: merged.diffs ?? old?.diffs,
-              sessionMirror:
-                merged.sessionMirror.length > 0 ? merged.sessionMirror : (old?.sessionMirror ?? []),
+              sessionMirror: old && old.agent?.sessionId === merged.agent?.sessionId &&
+                old.bindingVersion === merged.bindingVersion ? old.sessionMirror : merged.sessionMirror,
               terminalLines:
                 merged.terminalLines.length > 0 ? merged.terminalLines : (old?.terminalLines ?? []),
             };
@@ -1882,6 +1883,7 @@ export const App: React.FC<AppProps> = ({
         } catch {
           // Non-JSON event still triggers refresh
         }
+        // Includes session.bound. Reload the ID, state and version together from the snapshot.
         scheduleRefresh();
       };
       ws.onclose = (ev) => {
@@ -2214,7 +2216,13 @@ export const App: React.FC<AppProps> = ({
     };
   }, [daemonConnected, bridgeResolved, desktopNativeNotifReady, pushToast, syncMissionArchive]);
 
-  // Live Session Mirror fetch when SessionMirrorDrawer opens (also refreshes on manual tick)
+  const mirrorNode =
+    mirrorNodeId && activeMission
+      ? activeMission.nodes.find((n) => n.id === mirrorNodeId) ?? null
+      : null;
+  const mirrorSessionId = mirrorNode?.agent?.sessionId;
+  const mirrorVersion = mirrorNode?.bindingVersion;
+  // Refresh an open drawer when a binding changes, discarding late reads of its predecessor.
   useEffect(() => {
     if (!daemonConnected || !mirrorNodeId || !activeMission?.id) return;
     let cancelled = false;
@@ -2226,7 +2234,8 @@ export const App: React.FC<AppProps> = ({
         updateMissionById(activeMission.id, (m) => ({
           ...m,
           nodes: m.nodes.map((n) =>
-            n.id === mirrorNodeId ? { ...n, sessionMirror: turns } : n
+            n.id === mirrorNodeId && n.bindingVersion === mirrorVersion && n.agent?.sessionId === mirrorSessionId
+              ? { ...n, sessionMirror: turns } : n
           ),
         }));
       } catch {
@@ -2238,7 +2247,7 @@ export const App: React.FC<AppProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [daemonConnected, mirrorNodeId, activeMission?.id, sessionRefreshTick, updateMissionById]);
+  }, [daemonConnected, mirrorNodeId, mirrorSessionId, mirrorVersion, activeMission?.id, sessionRefreshTick, updateMissionById]);
 
   const workspaceMenuActionRef = useRef<(action: string) => void>(() => {});
 
@@ -4781,7 +4790,7 @@ export const App: React.FC<AppProps> = ({
   };
 
   // Restart / Resume managed node (live or disconnected)
-  const handleRestartNode = (nodeId: string, options?: { fresh?: boolean }) => {
+  const handleRestartNode = (nodeId: string, options?: NodeResumeOptions) => {
     if (!activeMission) return;
     const missionId = activeMission.id;
     const node = activeMission.nodes.find((n) => n.id === nodeId);
@@ -4814,6 +4823,7 @@ export const App: React.FC<AppProps> = ({
             : tr('新 hc 地址: {0}', res.address),
         });
       } catch (err) {
+        if (options?.sessionId) void refreshActiveMissionFromDaemon(missionId);
         pushToast({
           tone: 'warning',
           title: tr('重启节点 {0} 失败', nodeId),
@@ -6942,10 +6952,6 @@ export const App: React.FC<AppProps> = ({
   const archiveTargetNode =
     archiveTargetNodeId && activeMission
       ? activeMission.nodes.find((n) => n.id === archiveTargetNodeId) ?? null
-      : null;
-  const mirrorNode =
-    mirrorNodeId && activeMission
-      ? activeMission.nodes.find((n) => n.id === mirrorNodeId) ?? null
       : null;
 
   const activeAgent = activeMission?.nodes.find(node =>

@@ -1,10 +1,20 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import {
+  appendFileSync,
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  ftruncateSync,
+  openSync,
+  readFileSync,
+  statSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import type { HcClient } from '@muho/hc-client';
 import type { HarnessClient } from '@muho/shared';
 import { and, eq } from 'drizzle-orm';
 import * as schema from '../db/schema.ts';
-import type { MissionStore } from '../storage/mission-store.ts';
+import { type MissionStore, writeAtomicFile } from '../storage/mission-store.ts';
 import { redactSecrets } from '../storage/redact.ts';
 import { getHarnessAdapter, type NormalizedTurn } from './index.ts';
 
@@ -17,15 +27,41 @@ export interface SessionMirrorSyncResult {
   localPath: string;
 }
 
-function countFileLines(filePath: string): number {
-  if (!existsSync(filePath)) return 0;
+type Mirror = typeof schema.sessionMirrors.$inferSelect;
+type MirrorTarget = Omit<Mirror, 'lineOffset' | 'lastSyncedAt'>;
+
+// Multiple mirror services can share the same store, including archive and daemon callers.
+const bindingsByStore = new WeakMap<
+  MissionStore,
+  {
+    generations: Map<string, number>;
+    recentMirrors: Map<string, Mirror>;
+  }
+>();
+
+function mirrorKey(missionId: string, nodeId: string) {
+  return and(
+    eq(schema.sessionMirrors.missionId, missionId),
+    eq(schema.sessionMirrors.nodeId, nodeId),
+  );
+}
+
+function sameTarget(a: MirrorTarget, b: MirrorTarget): boolean {
+  return a.sessionId === b.sessionId && a.remotePath === b.remotePath && a.machine === b.machine;
+}
+
+function appendPage(localPath: string, chunk: string): void {
+  const fd = openSync(localPath, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW);
   try {
-    const content = readFileSync(filePath, 'utf8');
-    if (!content) return 0;
-    const lines = content.split('\n');
-    return content.endsWith('\n') ? lines.length - 1 : lines.length;
-  } catch {
-    return 0;
+    const { size } = fstatSync(fd);
+    try {
+      appendFileSync(fd, chunk);
+    } catch (error) {
+      ftruncateSync(fd, size);
+      throw error;
+    }
+  } finally {
+    closeSync(fd);
   }
 }
 
@@ -75,16 +111,24 @@ export class SessionMirrorService {
     string,
     { startGen: number; chunkLimit: number; promise: Promise<SessionMirrorSyncResult | null> }
   >();
-  private readonly bindGenerations = new Map<string, number>();
+  private readonly bindGenerations: Map<string, number>;
+  private readonly recentMirrors: Map<string, Mirror>;
   private readonly turnsCache = new Map<
     string,
     { ino: bigint; size: bigint; mtimeNs: bigint; turns: NormalizedTurn[] }
   >();
-  private static readonly MAX_TURNS_CACHE_ENTRIES = 64;
+  private static readonly MAX_CACHE_ENTRIES = 64;
 
   constructor(options: { store: MissionStore; hc: HcClient }) {
     this.store = options.store;
     this.hc = options.hc;
+    const bindings = bindingsByStore.get(this.store) ?? {
+      generations: new Map<string, number>(),
+      recentMirrors: new Map<string, Mirror>(),
+    };
+    bindingsByStore.set(this.store, bindings);
+    this.bindGenerations = bindings.generations;
+    this.recentMirrors = bindings.recentMirrors;
   }
 
   getBindGeneration(missionId: string, nodeId: string): number {
@@ -105,70 +149,83 @@ export class SessionMirrorService {
     return join(this.store.missionSessionsDir(missionId), `${safeId}.jsonl`);
   }
 
-  /** Registers or updates the remote rollout path for a node (e.g. from SessionStart hook). */
-  bindSession(options: {
-    missionId: string;
-    nodeId: string;
-    machine: string;
-    sessionId: string;
-    remotePath: string;
-  }): void {
-    const key = `${options.missionId}:${options.nodeId}`;
-    const existing = this.store.db
-      .select()
-      .from(schema.sessionMirrors)
-      .where(
+  private invalidateBinding(missionId: string, nodeId: string): void {
+    const key = `${missionId}:${nodeId}`;
+    this.bindGenerations.set(key, this.getBindGeneration(missionId, nodeId) + 1);
+    // A new binding need not wait for an old remote read to finish.
+    this.syncLocks.delete(key);
+    this.activeSyncs.delete(key);
+  }
+
+  /** Drop even a stale pointer without touching the node runtime or historical transcript. */
+  unbindSession(missionId: string, nodeId: string): void {
+    this.store.db.delete(schema.sessionMirrors).where(mirrorKey(missionId, nodeId)).run();
+    this.invalidateBinding(missionId, nodeId);
+  }
+
+  private currentMirror(missionId: string, nodeId: string): Mirror | undefined {
+    const { sessionMirrors: mirrors, nodes } = schema;
+    return this.store.db
+      .select({ mirror: mirrors })
+      .from(mirrors)
+      .innerJoin(
+        nodes,
         and(
-          eq(schema.sessionMirrors.missionId, options.missionId),
-          eq(schema.sessionMirrors.nodeId, options.nodeId),
+          eq(nodes.missionId, mirrors.missionId),
+          eq(nodes.id, mirrors.nodeId),
+          eq(nodes.sessionId, mirrors.sessionId),
+          eq(nodes.rolloutPath, mirrors.remotePath),
+          eq(nodes.hcMachine, mirrors.machine),
         ),
       )
-      .get();
+      .where(mirrorKey(missionId, nodeId))
+      .get()?.mirror;
+  }
 
-    const targetChanged =
-      !existing ||
-      existing.sessionId !== options.sessionId ||
-      existing.remotePath !== options.remotePath;
-    if (targetChanged) {
-      this.bindGenerations.set(key, (this.bindGenerations.get(key) ?? 0) + 1);
-    }
-
-    // When re-binding to a session whose local mirror already has lines (e.g. A -> B -> A),
-    // resume from existing local line count + 1 instead of duplicating lines from offset 1.
-    const existingLocalLines = targetChanged
-      ? countFileLines(this.localSessionPath(options.missionId, options.sessionId))
-      : 0;
-    const nextLineOffset = targetChanged
-      ? existingLocalLines + 1
-      : (existing?.lineOffset ?? 1);
-
-    this.store.db
-      .insert(schema.sessionMirrors)
-      .values({
-        missionId: options.missionId,
-        nodeId: options.nodeId,
-        machine: options.machine,
-        remotePath: options.remotePath,
-        sessionId: options.sessionId,
-        lineOffset: nextLineOffset,
-        lastSyncedAt: Date.now(),
-      })
-      .onConflictDoUpdate({
-        target: [schema.sessionMirrors.missionId, schema.sessionMirrors.nodeId],
-        set: {
+  /** Registers or updates the remote rollout path for a node (e.g. from SessionStart hook). */
+  bindSession(options: MirrorTarget, deferSessionYaml = false): void {
+    const { missionId, nodeId, sessionId, remotePath } = options;
+    const localPath = this.localSessionPath(missionId, sessionId);
+    const changed = this.store.db.transaction(
+      () => {
+        const current = this.currentMirror(missionId, nodeId);
+        const targetChanged = !current || !sameTarget(current, options);
+        // A -> B -> A may resume only a known source. A different path or machine can
+        // have the same number of lines but a completely different transcript.
+        const previous = targetChanged ? this.recentMirrors.get(localPath) : current;
+        const lineOffset =
+          previous && sameTarget(previous, options) && existsSync(localPath)
+            ? previous.lineOffset
+            : 1;
+        const row = {
           machine: options.machine,
-          remotePath: options.remotePath,
-          sessionId: options.sessionId,
-          lineOffset: nextLineOffset,
+          remotePath,
+          sessionId,
+          lineOffset,
           lastSyncedAt: Date.now(),
-        },
-      })
-      .run();
+        };
+        this.store.db
+          .insert(schema.sessionMirrors)
+          .values({ missionId, nodeId, ...row })
+          .onConflictDoUpdate({
+            target: [schema.sessionMirrors.missionId, schema.sessionMirrors.nodeId],
+            set: row,
+          })
+          .run();
+        this.store.patchNodeRuntime(missionId, nodeId, {
+          sessionId,
+          rolloutPath: remotePath,
+          deferSessionYaml,
+        });
+        return targetChanged || lineOffset !== current?.lineOffset;
+      },
+      { behavior: 'immediate' },
+    );
 
-    this.store.patchNodeRuntime(options.missionId, options.nodeId, {
-      sessionId: options.sessionId,
-      rolloutPath: options.remotePath,
-    });
+    if (changed) {
+      this.invalidateBinding(missionId, nodeId);
+      this.invalidateTurnsCacheForPath(localPath);
+    }
   }
 
   /** Pulls all new lines from `line_offset` in chunks of 500 lines and appends redacted JSONL. */
@@ -196,7 +253,8 @@ export class SessionMirrorService {
     runPromise = (async (): Promise<SessionMirrorSyncResult | null> => {
       await prev;
       try {
-        return await this.syncNodeSessionUnlocked(missionId, nodeId, chunkLimit);
+        if (this.getBindGeneration(missionId, nodeId) !== startGen) return null;
+        return await this.syncNodeSessionUnlocked(missionId, nodeId, chunkLimit, startGen);
       } finally {
         release();
         if (this.syncLocks.get(key) === tail) {
@@ -215,97 +273,73 @@ export class SessionMirrorService {
   private async syncNodeSessionUnlocked(
     missionId: string,
     nodeId: string,
-    chunkLimit = 500,
+    chunkLimit: number,
+    startGen: number,
   ): Promise<SessionMirrorSyncResult | null> {
-    const key = `${missionId}:${nodeId}`;
-    const startGen = this.bindGenerations.get(key) ?? 0;
-    const mirror = this.store.db
-      .select()
-      .from(schema.sessionMirrors)
-      .where(
-        and(
-          eq(schema.sessionMirrors.missionId, missionId),
-          eq(schema.sessionMirrors.nodeId, nodeId),
-        ),
-      )
-      .get();
-
+    const mirror = this.currentMirror(missionId, nodeId);
     if (!mirror) return null;
 
-    const sessionsDir = this.store.missionSessionsDir(missionId);
-    mkdirSync(sessionsDir, { recursive: true });
     const localPath = this.localSessionPath(missionId, mirror.sessionId);
-
     let offset = Math.max(1, mirror.lineOffset);
     let appendedLines = 0;
-    let rewroteLocal = false;
     const on = mirror.machine !== 'local' ? mirror.machine : undefined;
+    const isCurrent = () => {
+      if (this.getBindGeneration(missionId, nodeId) !== startGen) return false;
+      const current = this.currentMirror(missionId, nodeId);
+      return current && sameTarget(current, mirror) && current.lineOffset === mirror.lineOffset;
+    };
 
-    try {
-      for (let page = 0; page < 50; page++) {
-        if ((this.bindGenerations.get(key) ?? 0) !== startGen) {
-          break;
-        }
-        const delta = await this.hc.fileRead({
-          on,
-          path: mirror.remotePath,
-          offset,
-          limit: chunkLimit,
-        });
+    for (let page = 0; page < 50; page++) {
+      const delta = await this.hc.fileRead({
+        on,
+        path: mirror.remotePath,
+        offset,
+        limit: chunkLimit,
+      });
+      if (!isCurrent()) return null;
 
-        // Abort if bindSession switched this node while fileRead was in flight!
-        if ((this.bindGenerations.get(key) ?? 0) !== startGen) {
-          return null;
-        }
-
-        // Detect in-place rewrite/truncation (e.g. OMP session compaction/rewrite)
-        if (offset > 1 && delta.lines > 0 && delta.lines < offset - 1) {
-          offset = 1;
-          rewroteLocal = true;
-          continue;
-        }
-
-        if (delta.last < delta.first || delta.text.length === 0) {
-          break;
-        }
-
-        const redacted = redactSecrets(delta.text);
-        const normalizedChunk = redacted.endsWith('\n') ? redacted : `${redacted}\n`;
-        if (rewroteLocal && offset === 1) {
-          writeFileSync(localPath, normalizedChunk, 'utf8');
-          rewroteLocal = false;
-        } else {
-          appendFileSync(localPath, normalizedChunk, 'utf8');
-        }
-        this.invalidateTurnsCacheForPath(localPath);
-
-        const count = delta.last - delta.first + 1;
-        appendedLines += count;
-        offset = delta.last + 1;
-
-        if (offset > delta.lines || count < chunkLimit) {
-          break;
-        }
+      // An in-place rewrite (e.g. OMP compaction) needs a fresh first page.
+      if (offset > 1 && delta.lines > 0 && delta.lines < offset - 1) {
+        offset = 1;
+        continue;
       }
-    } finally {
-      // Only commit lineOffset if the binding did NOT change while syncing
-      if (appendedLines > 0 && (this.bindGenerations.get(key) ?? 0) === startGen) {
-        this.store.db
-          .update(schema.sessionMirrors)
-          .set({
-            lineOffset: offset,
-            lastSyncedAt: Date.now(),
-          })
-          .where(
-            and(
-              eq(schema.sessionMirrors.missionId, missionId),
-              eq(schema.sessionMirrors.nodeId, nodeId),
-              eq(schema.sessionMirrors.sessionId, mirror.sessionId),
-              eq(schema.sessionMirrors.remotePath, mirror.remotePath),
-            ),
-          )
-          .run();
+      if (delta.last < delta.first || delta.text.length === 0) break;
+
+      const redacted = redactSecrets(delta.text);
+      const chunk = redacted.endsWith('\n') ? redacted : `${redacted}\n`;
+      const progress = { lineOffset: delta.last + 1, lastSyncedAt: Date.now() };
+      // Check under the write lock and persist each page's cursor together with
+      // its data. A failed write rolls the cursor back before the next retry.
+      const committed = this.store.db.transaction(
+        () => {
+          if (!isCurrent()) return false;
+          this.store.db
+            .update(schema.sessionMirrors)
+            .set(progress)
+            .where(mirrorKey(missionId, nodeId))
+            .run();
+          if (offset === 1) {
+            writeAtomicFile(localPath, chunk, { mode: 0o600 });
+          } else {
+            appendPage(localPath, chunk);
+          }
+          return true;
+        },
+        { behavior: 'immediate' },
+      );
+      if (!committed) return null;
+      this.invalidateTurnsCacheForPath(localPath);
+      Object.assign(mirror, progress);
+      this.recentMirrors.delete(localPath);
+      this.recentMirrors.set(localPath, mirror);
+      if (this.recentMirrors.size > SessionMirrorService.MAX_CACHE_ENTRIES) {
+        const oldestKey = this.recentMirrors.keys().next().value;
+        if (oldestKey !== undefined) this.recentMirrors.delete(oldestKey);
       }
+      const count = delta.last - delta.first + 1;
+      appendedLines += count;
+      offset = progress.lineOffset;
+      if (offset > delta.lines || count < chunkLimit) break;
     }
 
     return {
@@ -313,7 +347,7 @@ export class SessionMirrorService {
       nodeId,
       sessionId: mirror.sessionId,
       appendedLines,
-      lineOffset: offset,
+      lineOffset: mirror.lineOffset,
       localPath,
     };
   }
@@ -327,18 +361,18 @@ export class SessionMirrorService {
     const nodeRow = this.store.getNodeRow(missionId, nodeOrSessionId);
     const sessionId = nodeRow?.sessionId ?? nodeOrSessionId;
     const localPath = this.localSessionPath(missionId, sessionId);
-    if (!existsSync(localPath)) {
+    if ((nodeRow && !nodeRow.sessionId) || !existsSync(localPath)) {
       return { sessionId, turns: [] };
     }
-    let resolvedClient = (nodeRow?.client as HarnessClient | null) ?? null;
-    if (!resolvedClient) {
-      const bySessionNode = this.store
-        .listNodeRows(missionId)
-        .find((n) => n.sessionId === sessionId && n.client);
-      if (bySessionNode?.client) {
-        resolvedClient = bySessionNode.client as HarnessClient;
-      }
+    const owner =
+      nodeRow ??
+      this.store.listNodeRows(missionId).find((n) => n.sessionId === sessionId && n.client);
+    // Hide the previous file for both node and raw session lookups until its
+    // replacement source has supplied a first page.
+    if (owner && this.currentMirror(missionId, owner.id)?.lineOffset === 1) {
+      return { sessionId, turns: [] };
     }
+    let resolvedClient = (owner?.client as HarnessClient | null) ?? null;
     if (!resolvedClient) {
       const archived = this.store.db
         .select({ client: schema.archivedSessions.client })
@@ -386,7 +420,7 @@ export class SessionMirrorService {
     if (fileStat) {
       if (this.turnsCache.has(cacheKey)) {
         this.turnsCache.delete(cacheKey);
-      } else if (this.turnsCache.size >= SessionMirrorService.MAX_TURNS_CACHE_ENTRIES) {
+      } else if (this.turnsCache.size >= SessionMirrorService.MAX_CACHE_ENTRIES) {
         const oldestKey = this.turnsCache.keys().next().value;
         if (oldestKey !== undefined) this.turnsCache.delete(oldestKey);
       }
