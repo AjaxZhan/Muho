@@ -13,6 +13,10 @@ Every Node maps 1:1 to a single `hc-core` terminal `(machine, space, tag, addres
 
 Switch between **Hierarchy** (tree + live message flows), **Constellation** (spatial graph for multi-root Missions), and **Flight Deck** (status overview). Extra browser tabs default to read-only (`observe: true`) so window sizes don't fight; click to take input anytime.
 
+## Move nodes in the sidebar
+
+Expand a Mission and drag a node to the **center of another row**. Release when the row is outlined to make that node the new parent. The entire subtree moves with it. Drop on the **Mission heading** to return to the root level. To reorder siblings, drop on the blue line at the top or bottom edge of a sibling. Press Esc to cancel a drag.
+
 ## Git Worktrees & Workspace Inheritance
 
 Pass `--worktree` when parallel agents edit the same repo—even on the same remote box. Muho creates `<repo>/.muho-worktrees/<mission>/<node>`, hides it in `.git/info/exclude`, and lets child Pure Terminals inherit it with `--inherit-workspace`:

@@ -7,6 +7,7 @@ import { DaemonMachineInfo, HerdrSpaceInfo } from '../api/daemonClient';
 import { Select, SelectOption } from './Select';
 import { DirectoryPicker } from './DirectoryPicker';
 import { ModelEffortFields } from './ModelEffortPicker';
+import { collectDescendants } from '../utils/nodeTree';
 
 export interface NodeUpdatePayload {
   name?: string | null;
@@ -35,21 +36,6 @@ interface EditNodeModalProps {
 }
 
 const HARNESS_OPTIONS: SelectOption[] = getHarnessDotOptions();
-
-function collectDescendants(rootId: string, nodes: MuhoNode[]): Set<string> {
-  const blocked = new Set<string>([rootId]);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const n of nodes) {
-      if (n.parent && blocked.has(n.parent) && !blocked.has(n.id)) {
-        blocked.add(n.id);
-        changed = true;
-      }
-    }
-  }
-  return blocked;
-}
 
 export const EditNodeModal: React.FC<EditNodeModalProps> = ({
   missionId,

@@ -122,6 +122,7 @@ interface LeftRailProps {
   onArchiveNode?: (nodeId: string) => void;
   onDeleteNode?: (nodeId: string) => void;
   onReorderNodes?: (missionId: string, orderedIds: string[]) => void;
+  onReparentNode?: (missionId: string, nodeId: string, parent: string | null) => void;
   gitSyncStatus?: GitSyncStatusMap;
   gitSyncRefreshingMissionId?: string | null;
   onRefreshGitSync?: (missionId: string) => void;
@@ -386,6 +387,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
   onArchiveNode,
   onDeleteNode,
   onReorderNodes,
+  onReparentNode,
   gitSyncStatus,
   gitSyncRefreshingMissionId,
   onRefreshGitSync,
@@ -608,7 +610,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
     }
   };
 
-  const reorder = useNodeReorder(onReorderNodes);
+  const reorder = useNodeReorder(onReorderNodes, onReparentNode);
 
   const toggleGroupExpanded = (groupKey: string) => {
     setExpandedGroupKeys((prev) => {
@@ -1160,6 +1162,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                 expandedSet.has(mission.id) ||
                 mission.id === forceExpandedMissionId;
               const isOnboardingSample = mission.id === onboardingMissionId;
+              const canDrag = Boolean(onReorderNodes || onReparentNode) && !isOnboardingSample;
               const rawTreeEntries = isExpanded
                 ? buildTreeEntries(
                     mission.nodes,
@@ -1284,6 +1287,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                     role="button"
                     tabIndex={0}
                     data-mission-row
+                    data-mission-id={mission.id}
                     aria-current={isSelected ? 'true' : undefined}
                     onClick={() => {
                       clearFlyoutTimers();
@@ -1313,6 +1317,8 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                         : ''
                     }`}
                     className={`group flex w-full items-center justify-between gap-1.5 rounded-lg px-1.5 py-1.5 text-left transition-colors cursor-pointer ${
+                      reorder.dropMark(mission.id, null) === 'inside' ? 'outline-2 -outline-offset-2 outline-accent' : ''
+                    } ${
                       isSelected
                         ? 'bg-elevated text-primary font-medium'
                         : flyoutMission?.missionId === mission.id
@@ -1516,7 +1522,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                       ) : (
                         treeEntries.map((entry) => {
                           if (entry.kind === 'ellipsis') {
-                            const alignOffset = onReorderNodes ? 14 : 0;
+                            const alignOffset = canDrag ? 14 : 0;
                             return (
                               <button
                                 key={entry.groupKey + (entry.expanded ? ':collapse' : ':expand')}
@@ -1589,7 +1595,6 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                           const nodeLastActive = formatCompactRelativeTime(node.lastActiveAt, nowMs);
                           const nodeLastActiveTitle = formatLastActiveTitle(node.lastActiveAt);
                           const dropMark = reorder.dropMark(mission.id, node.id);
-                          const canDrag = Boolean(onReorderNodes) && !isOnboardingSample;
                           return (
                             <div
                               key={node.id}
@@ -1597,7 +1602,7 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                               data-node-id={node.id}
                               data-parent-id={normalizedParent ?? undefined}
                               onPointerDown={canDrag ? event => reorder.start(event, displayName) : undefined}
-                              onPointerMove={reorder.move}
+                              onPointerMove={event => reorder.move(event, mission)}
                               onPointerUp={event => reorder.finish(event, mission)}
                               onLostPointerCapture={reorder.cancel}
                               onPointerCancel={reorder.cancel}
@@ -1640,7 +1645,8 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                     ? 'bg-accent-soft/55 text-primary font-medium'
                                     : 'text-secondary hover:bg-elevated/60 hover:text-primary'
                               } ${
-                                dropMark === 'invalid' ? 'bg-rose-500/10' : ''
+                                dropMark === 'inside' ? 'outline-2 -outline-offset-2 outline-accent' :
+                                dropMark === 'invalid' ? 'outline-2 -outline-offset-2 outline-rose-500/60' : ''
                               }`}
                             >
                               {dropMark === 'before' && (
@@ -1653,7 +1659,9 @@ export const LeftRail: React.FC<LeftRailProps> = ({
                                 {canDrag && (
                                   <span
                                     data-node-grip
-                                    title={tr('拖动调整同级节点顺序')}
+                                    title={onReparentNode
+                                      ? tr('拖到节点中间设为子节点，拖到同级节点边缘排序，拖到 Mission 标题移到根级')
+                                      : tr('拖动调整同级节点顺序')}
                                     className="flex h-6 w-5 shrink-0 -ml-2 -mr-1 touch-none cursor-grab items-center justify-center text-muted opacity-0 transition-opacity group-hover:opacity-100 pointer-coarse:opacity-100"
                                   >
                                     <GripVertical className="size-3.5" />

@@ -441,6 +441,7 @@ export const App: React.FC<AppProps> = ({
   daemonConnectedRef.current = daemonConnected;
   const refreshSeqRef = useRef(0);
   const nodeOrderSaves = useRef(new Map<string, Promise<string[]>>());
+  const nodeParentSaves = useRef(new Map<string, Promise<void>>());
   const daemonInstanceIdRef = useRef<string | null>(null);
   const optimisticSeenRef = useRef<Set<string>>(new Set());
   const ptyStateByNodeRef = useRef<Map<string, PtyPresentationState>>(new Map());
@@ -6354,6 +6355,39 @@ export const App: React.FC<AppProps> = ({
     [activeView, handleJumpToNode, handleSelectMission],
   );
 
+  const handleReparentNode = (missionId: string, nodeId: string, parent: string | null) => {
+    const applyParent = () => updateMissionById(missionId, mission => ({
+      ...mission,
+      nodes: mission.nodes.map(node => node.id === nodeId ? { ...node, parent } : node),
+    }));
+    if (!isLiveSession) {
+      applyParent();
+      return;
+    }
+
+    // Apply confirmed moves in drop order, even when dragging in a background Mission.
+    const saves = nodeParentSaves.current;
+    const prior = saves.get(missionId) ?? Promise.resolve();
+    const save = prior.then(async () => {
+      try {
+        await daemonApi.updateNode(missionId, nodeId, { parent });
+        applyParent();
+      } catch (err) {
+        pushToast({
+          tone: 'warning',
+          title: tr('更新节点 {0} 失败', nodeId),
+          description: err instanceof Error ? err.message : String(err),
+        });
+      }
+    });
+    saves.set(missionId, save);
+    void save.then(() => {
+      if (saves.get(missionId) !== save) return;
+      saves.delete(missionId);
+      void refreshActiveMissionFromDaemon(missionId);
+    });
+  };
+
   const handleReorderNodes = useCallback(
     (missionId: string, orderedIds: string[]) => {
       const mission = missions.find(m => m.id === missionId);
@@ -6849,7 +6883,8 @@ export const App: React.FC<AppProps> = ({
           onEditNode={(nid) => setEditTargetNodeId(nid)}
           onArchiveNode={(nid) => setArchiveTargetNodeId(nid)}
           onDeleteNode={requestDeleteNode}
-          onReorderNodes={handleReorderNodes}
+          onReorderNodes={daemonConnected || !isLiveSession ? handleReorderNodes : undefined}
+          onReparentNode={daemonConnected || !isLiveSession ? handleReparentNode : undefined}
           gitSyncStatus={gitSyncStatus}
           gitSyncRefreshingMissionId={gitSyncRefreshingMissionId}
           onRefreshGitSync={handleRefreshGitSync}
