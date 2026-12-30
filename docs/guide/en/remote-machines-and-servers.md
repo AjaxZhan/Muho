@@ -72,6 +72,10 @@ muho port listening --machine gpu1
 muho port forward 6006 --machine gpu1 --local 6006
 ```
 
-You can also toggle forwards in Desktop's **Ports** panel. Port forwarding requires Operator/`client_token` auth (never `MUHO_NODE_TOKEN`) and only dials loopback ports.
+In Muho Desktop, enter the remote port in **Ports**, open **Advanced port settings**, enable **Forward on startup**, and click **Forward**. The switch is off by default. On the next launch, Muho tries your preferred local port first. If it’s busy, the panel shows the alternative port.
+
+Use the pin next to an active forward to turn startup forwarding on or off. Turning it off keeps the current forward running until you stop it or quit. Stopping a forward also removes its startup preference.
+
+Port forwarding requires Operator/`client_token` auth (never `MUHO_NODE_TOKEN`) and only dials loopback ports.
 
 Deep specs: [`03-comm-mcp-and-tunnel.md`](../../architecture/03-comm-mcp-and-tunnel.md) and [`06-web-api-and-security.md`](../../architecture/06-web-api-and-security.md).

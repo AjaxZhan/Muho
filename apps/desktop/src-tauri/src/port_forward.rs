@@ -1,9 +1,11 @@
 use crate::locale::{tr, tr_format};
+use crate::servers::{load_servers_config_strict, write_atomic_private, ServersConfig};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -33,6 +35,8 @@ pub struct PortForwardItem {
     pub target_machine: String,
     pub target_port: u16,
     pub local_port: u16,
+    #[serde(default)]
+    pub auto_start: bool,
     pub ipv6_bound: bool,
     pub label: Option<String>,
     pub status: String, // "active" | "waiting" | "auth_error" | "error"
@@ -58,11 +62,28 @@ pub type ChangeCallback = Arc<dyn Fn(Vec<PortForwardItem>) + Send + Sync>;
 
 type TlsConfigCache = Arc<Mutex<HashMap<Option<String>, Arc<rustls::ClientConfig>>>>;
 
-#[derive(Debug, Clone, Hash, PartialEq, Eq)]
+#[derive(Debug, Clone, Hash, PartialEq, Eq, Serialize, Deserialize)]
 struct ForwardKey {
     server_id: String,
     target_machine: String,
     target_port: u16,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct StartupForward {
+    #[serde(flatten)]
+    key: ForwardKey,
+    // A profile alias may be reused for a different paired Server.
+    server_identity: Option<String>,
+    local_port: u16,
+    label: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ForwardStart {
+    Once,
+    Save,
+    Restore,
 }
 
 struct ForwardRuntimeState {
@@ -76,6 +97,7 @@ struct ForwardEntry {
     key: ForwardKey,
     server_name: String,
     local_port: u16,
+    auto_start: bool,
     ipv6_bound: bool,
     label: Option<String>,
     reassigned_from: Option<u16>,
@@ -109,6 +131,7 @@ impl ForwardEntry {
             target_machine: self.key.target_machine.clone(),
             target_port: self.key.target_port,
             local_port: self.local_port,
+            auto_start: self.auto_start,
             ipv6_bound: self.ipv6_bound,
             label: self.label.clone(),
             status,
@@ -294,6 +317,7 @@ fn build_tunnel_ws_url(
 /// Client-side singleton managing all active local loopback port forwards across multiple Muho Servers
 /// (ADR-0014 D1/D2/D3).
 pub struct PortForwardManager {
+    home: PathBuf,
     runtime: Arc<tokio::runtime::Runtime>,
     entries: Arc<Mutex<HashMap<String, ForwardEntry>>>,
     on_change: Mutex<Option<ChangeCallback>>,
@@ -302,14 +326,131 @@ pub struct PortForwardManager {
 }
 
 impl PortForwardManager {
-    pub fn new(runtime: Arc<tokio::runtime::Runtime>) -> Self {
+    pub fn new(runtime: Arc<tokio::runtime::Runtime>, home: &Path) -> Self {
         Self {
+            home: home.to_owned(),
             runtime,
             entries: Arc::new(Mutex::new(HashMap::new())),
             on_change: Mutex::new(None),
             tls_cache: Arc::new(Mutex::new(HashMap::new())),
             last_conn_emit: Arc::new(Mutex::new(Instant::now() - Duration::from_secs(10))),
         }
+    }
+
+    fn startup_forwards(&self) -> Result<Vec<StartupForward>, String> {
+        match std::fs::read(self.home.join("port-forwards.json")) {
+            Ok(raw) => serde_json::from_slice(&raw).map_err(|e| {
+                tr_format!(
+                    "解析端口转发设置失败: {e}",
+                    "Could not parse port forwarding settings: {e}"
+                )
+            }),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(tr_format!(
+                "读取端口转发设置失败: {e}",
+                "Could not read port forwarding settings: {e}"
+            )),
+        }
+    }
+
+    // Callers hold the entries lock across the read, atomic replacement and runtime update.
+    fn update_startup_forwards(
+        &self,
+        retain: impl Fn(&StartupForward) -> bool,
+        add: Option<StartupForward>,
+    ) -> Result<(), String> {
+        let mut rules = self.startup_forwards()?;
+        let original_len = rules.len();
+        rules.retain(retain);
+        if let Some(rule) = add {
+            rules.push(rule);
+        } else if original_len == rules.len() {
+            return Ok(());
+        }
+        let json = serde_json::to_string_pretty(&rules).map_err(|e| e.to_string())?;
+        write_atomic_private(&self.home.join("port-forwards.json"), &json)
+    }
+
+    fn save_startup_forward(
+        &self,
+        key: &ForwardKey,
+        local_port: u16,
+        label: Option<String>,
+    ) -> Result<(), String> {
+        let cfg = load_servers_config_strict(&self.home)?;
+        let profile = cfg
+            .servers
+            .iter()
+            .find(|s| s.id == key.server_id)
+            .ok_or_else(|| tr("找不到 Server 配置", "Server profile not found").to_string())?;
+        let rule = StartupForward {
+            key: key.clone(),
+            server_identity: profile.server_id.clone(),
+            local_port,
+            label,
+        };
+        self.update_startup_forwards(|r| r.key != *key, Some(rule))
+    }
+
+    pub fn restore(
+        &self,
+        cfg: &ServersConfig,
+        resolver: UpstreamResolver,
+        reserved: ReservedPortsFn,
+    ) -> Result<(), String> {
+        for rule in self.startup_forwards()? {
+            let Some(profile) = cfg.servers.iter().find(|profile| {
+                profile.id == rule.key.server_id && profile.server_id == rule.server_identity
+            }) else {
+                continue;
+            };
+            // Bind loopback immediately. Each incoming connection resolves the live
+            // upstream, even if the Server or its SSH tunnel was offline at launch.
+            if let Err(err) = self.start_forward(
+                &profile.id,
+                &profile.name,
+                &rule.key.target_machine,
+                rule.key.target_port,
+                Some(rule.local_port),
+                rule.label,
+                ForwardStart::Restore,
+                resolver.clone(),
+                reserved.clone(),
+            ) {
+                crate::diag_log::log_line(
+                    "ports",
+                    &format!("Could not restore port {}: {err}", rule.key.target_port),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_auto_start(&self, id: &str, enabled: bool) -> Result<PortForwardItem, String> {
+        let mut entries = self
+            .entries
+            .lock()
+            .map_err(|_| "PortForwardManager lock poisoned")?;
+        let entry = entries
+            .get_mut(id)
+            .ok_or_else(|| tr("该端口转发已停止", "This port forward has stopped.").to_string())?;
+        if entry.auto_start == enabled {
+            return Ok(entry.snapshot());
+        }
+        if enabled {
+            self.save_startup_forward(
+                &entry.key,
+                entry.reassigned_from.unwrap_or(entry.local_port),
+                entry.label.clone(),
+            )?;
+        } else {
+            self.update_startup_forwards(|r| r.key != entry.key, None)?;
+        }
+        entry.auto_start = enabled;
+        let item = entry.snapshot();
+        drop(entries);
+        self.emit_change();
+        Ok(item)
     }
 
     pub fn set_on_change(&self, cb: ChangeCallback) {
@@ -349,6 +490,7 @@ impl PortForwardManager {
         target_port: u16,
         requested_local_port: Option<u16>,
         label: Option<String>,
+        start: ForwardStart,
         upstream_resolver: UpstreamResolver,
         reserved_ports_fn: ReservedPortsFn,
     ) -> Result<PortForwardItem, String> {
@@ -384,14 +526,23 @@ impl PortForwardManager {
             target_port,
         };
 
-        // Idempotent: if already forwarding this exact (server_id, machine, target_port), return it
+        // A repeat request can opt in, but a quick forward must never clear a saved preference.
+        let reuse = |item: PortForwardItem| {
+            if start == ForwardStart::Save && !item.auto_start {
+                self.set_auto_start(&item.id, true)
+            } else {
+                Ok(item)
+            }
+        };
         {
             let guard = self
                 .entries
                 .lock()
                 .map_err(|_| "PortForwardManager lock poisoned".to_string())?;
             if let Some(existing) = guard.values().find(|e| e.key == key) {
-                return Ok(existing.snapshot());
+                let item = existing.snapshot();
+                drop(guard);
+                return reuse(item);
             }
         }
 
@@ -516,6 +667,20 @@ impl PortForwardManager {
         let clean_label = label
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        // Another window can finish binding while this one is choosing a free port.
+        // Commit the preference before starting accept loops so failed saves roll back.
+        let mut entries = self
+            .entries
+            .lock()
+            .map_err(|_| "PortForwardManager lock poisoned")?;
+        if let Some(existing) = entries.values().find(|e| e.key == key) {
+            let item = existing.snapshot();
+            drop(entries);
+            return reuse(item);
+        }
+        if start == ForwardStart::Save {
+            self.save_startup_forward(&key, preferred_port, clean_label.clone())?;
+        }
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let runtime_state = Arc::new(ForwardRuntimeState {
             status: Mutex::new("active".to_string()),
@@ -612,6 +777,7 @@ impl PortForwardManager {
             key: key.clone(),
             server_name: server_name.to_string(),
             local_port: bound.port,
+            auto_start: start != ForwardStart::Once,
             ipv6_bound: accept_handles.len() == 2,
             label: clean_label,
             reassigned_from,
@@ -624,23 +790,8 @@ impl PortForwardManager {
         };
         let snapshot = entry.snapshot();
 
-        let duplicate_to_stop = {
-            let mut guard = self
-                .entries
-                .lock()
-                .map_err(|_| "PortForwardManager lock poisoned".to_string())?;
-            if let Some(existing) = guard.values().find(|e| e.key == key) {
-                Some((existing.snapshot(), entry))
-            } else {
-                guard.insert(id, entry);
-                None
-            }
-        };
-        if let Some((existing_snap, dup)) = duplicate_to_stop {
-            self.teardown_entries(vec![dup]);
-            return Ok(existing_snap);
-        }
-
+        entries.insert(id, entry);
+        drop(entries);
         self.emit_change();
         Ok(snapshot)
     }
@@ -669,46 +820,46 @@ impl PortForwardManager {
         }
     }
 
-    /// Stops one forward by ID and returns its `server_id` (if it existed).
-    pub fn stop_forward(&self, id: &str) -> Option<String> {
-        let removed = self
+    pub fn stop_forward(&self, id: &str) -> Result<(), String> {
+        let mut entries = self
             .entries
             .lock()
-            .ok()
-            .and_then(|mut guard| guard.remove(id));
-        if let Some(entry) = removed {
-            let sid = entry.key.server_id.clone();
-            self.teardown_entries(vec![entry]);
-            self.emit_change();
-            Some(sid)
+            .map_err(|_| "PortForwardManager lock poisoned")?;
+        let Some(entry) = entries.remove(id) else {
+            return Ok(());
+        };
+        let saved = if entry.auto_start {
+            self.update_startup_forwards(|r| r.key != entry.key, None)
         } else {
-            None
-        }
+            Ok(())
+        };
+        drop(entries);
+        self.teardown_entries(vec![entry]);
+        self.emit_change();
+        saved
     }
 
-    /// Stops all forwards belonging to `server_id`. Returns count stopped.
-    pub fn stop_server(&self, server_id: &str) -> usize {
-        let removed: Vec<ForwardEntry> = self
+    /// Explicit stops forget startup rules. Application shutdown only releases runtime resources.
+    pub fn stop_server(&self, server_id: &str) -> Result<usize, String> {
+        let mut entries = self
             .entries
             .lock()
-            .ok()
-            .map(|mut guard| {
-                let ids: Vec<String> = guard
-                    .iter()
-                    .filter(|(_, e)| e.key.server_id == server_id)
-                    .map(|(k, _)| k.clone())
-                    .collect();
-                ids.into_iter()
-                    .filter_map(|id| guard.remove(&id))
-                    .collect()
-            })
-            .unwrap_or_default();
+            .map_err(|_| "PortForwardManager lock poisoned")?;
+        let saved = self.update_startup_forwards(|r| r.key.server_id != server_id, None);
+        let ids: Vec<_> = entries
+            .values()
+            .filter(|e| e.key.server_id == server_id)
+            .map(|e| e.id.clone())
+            .collect();
+        let removed: Vec<_> = ids.iter().filter_map(|id| entries.remove(id)).collect();
+        drop(entries);
         let count = removed.len();
         if count > 0 {
             self.teardown_entries(removed);
             self.emit_change();
         }
-        count
+        // A corrupt settings file must never prevent releasing live listeners.
+        saved.map(|()| count)
     }
 
     pub fn stop_all(&self) {
@@ -1289,6 +1440,12 @@ mod tests {
         )
     }
 
+    fn test_manager(rt: Arc<tokio::runtime::Runtime>) -> PortForwardManager {
+        let home =
+            std::env::temp_dir().join(format!("muho-ports-{}", crate::servers::random_hex(8)));
+        PortForwardManager::new(rt, &home)
+    }
+
     fn empty_reserved() -> ReservedPortsFn {
         Arc::new(HashSet::new)
     }
@@ -1305,9 +1462,127 @@ mod tests {
     }
 
     #[test]
+    fn restores_only_opted_in_ports_with_the_original_preference_and_server_identity() {
+        let manager = test_manager(test_runtime());
+        let mut cfg = load_servers_config_strict(&manager.home).unwrap();
+        let mut profile = crate::servers::builtin_local_profile();
+        profile.id = "mini".into();
+        profile.kind = "remote".into();
+        profile.server_id = Some("paired-server".into());
+        cfg.servers.push(profile);
+        crate::servers::save_servers_config(&manager.home, cfg.clone()).unwrap();
+
+        let (occupied, preferred) = loop {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            if !is_reserved_local_port(port, &HashSet::new()) {
+                break (listener, port);
+            }
+        };
+        let resolver = dummy_resolver("http://127.0.0.1:1".into());
+        let start = |server: &str, machine: &str, mode| {
+            manager
+                .start_forward(
+                    server,
+                    server,
+                    machine,
+                    6006,
+                    Some(preferred),
+                    Some("TensorBoard".into()),
+                    mode,
+                    resolver.clone(),
+                    empty_reserved(),
+                )
+                .unwrap()
+        };
+        let temporary = start("local", "other", ForwardStart::Once);
+        assert!(!temporary.auto_start);
+        assert!(!manager.home.join("port-forwards.json").exists());
+        let local = start("local", "gpu", ForwardStart::Save);
+        assert_eq!(local.reassigned_from, Some(preferred));
+        assert!(local.auto_start);
+        let remote = start("mini", "gpu", ForwardStart::Once);
+        let pinned = manager.set_auto_start(&remote.id, true).unwrap();
+        assert_eq!(pinned.local_port, remote.local_port);
+        assert!(start("mini", "gpu", ForwardStart::Once).auto_start);
+        assert_eq!(manager.startup_forwards().unwrap().len(), 2);
+        manager.stop_all();
+        drop(occupied);
+
+        let next = PortForwardManager::new(test_runtime(), &manager.home);
+        next.restore(&cfg, resolver.clone(), empty_reserved())
+            .unwrap();
+        let items = next.list();
+        assert_eq!(items.len(), 2);
+        assert!(items
+            .iter()
+            .all(|f| f.auto_start && f.target_machine == "gpu"));
+        let restored = items.iter().find(|f| f.server_id == "local").unwrap();
+        assert_eq!(restored.local_port, preferred);
+        assert_eq!(restored.label.as_deref(), Some("TensorBoard"));
+
+        let unpinned = next.set_auto_start(&restored.id, false).unwrap();
+        assert!(!unpinned.auto_start);
+        assert_eq!(next.count_for_server("local"), 1);
+        next.stop_all();
+        cfg.servers[1].server_id = Some("replacement".into());
+        next.restore(&cfg, resolver.clone(), empty_reserved())
+            .unwrap();
+        assert!(next.list().is_empty());
+        cfg.servers[1].server_id = Some("paired-server".into());
+        next.restore(&cfg, resolver.clone(), empty_reserved())
+            .unwrap();
+        assert_eq!(next.count_for_server("mini"), 1);
+        next.stop_forward(&next.list()[0].id).unwrap();
+        assert!(next.startup_forwards().unwrap().is_empty());
+
+        start("local", "gpu", ForwardStart::Save);
+        start("mini", "gpu", ForwardStart::Save);
+        assert_eq!(manager.stop_server("mini").unwrap(), 1);
+        assert_eq!(
+            manager.startup_forwards().unwrap()[0].key.server_id,
+            "local"
+        );
+        assert_eq!(manager.startup_forwards().unwrap().len(), 1);
+        manager.stop_all();
+        std::fs::remove_dir_all(&manager.home).unwrap();
+    }
+
+    #[test]
+    fn damaged_settings_never_get_overwritten_or_leave_half_started_forwards() {
+        let manager = test_manager(test_runtime());
+        std::fs::create_dir_all(&manager.home).unwrap();
+        let path = manager.home.join("port-forwards.json");
+        let start = |mode| {
+            manager.start_forward(
+                "local",
+                "Local",
+                "gpu",
+                5173,
+                None,
+                None,
+                mode,
+                dummy_resolver("http://127.0.0.1:1".into()),
+                empty_reserved(),
+            )
+        };
+        let saved = start(ForwardStart::Save).unwrap();
+        std::fs::write(&path, "broken").unwrap();
+        assert!(manager.stop_forward(&saved.id).is_err());
+        assert!(start(ForwardStart::Save).is_err());
+        assert!(manager.list().is_empty());
+        let item = start(ForwardStart::Once).unwrap();
+        assert!(manager.set_auto_start(&item.id, true).is_err());
+        assert!(!manager.list()[0].auto_start);
+        manager.stop_forward(&item.id).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "broken");
+        std::fs::remove_dir_all(&manager.home).unwrap();
+    }
+
+    #[test]
     fn rejects_local_to_local_and_invalid_machine_names_but_allows_layer3() {
         let rt = test_runtime();
-        let mgr = PortForwardManager::new(rt);
+        let mgr = test_manager(rt);
         let err = mgr
             .start_forward(
                 "local",
@@ -1316,6 +1591,7 @@ mod tests {
                 5173,
                 None,
                 None,
+                ForwardStart::Once,
                 dummy_resolver("http://127.0.0.1:1".into()),
                 empty_reserved(),
             )
@@ -1330,6 +1606,7 @@ mod tests {
                 6006,
                 None,
                 None,
+                ForwardStart::Once,
                 dummy_resolver("http://127.0.0.1:1".into()),
                 empty_reserved(),
             )
@@ -1345,6 +1622,7 @@ mod tests {
                 6006,
                 None,
                 Some("TensorBoard".into()),
+                ForwardStart::Once,
                 dummy_resolver("http://127.0.0.1:1".into()),
                 empty_reserved(),
             )
@@ -1358,7 +1636,7 @@ mod tests {
     #[test]
     fn resolves_multi_server_port_conflict_without_stealing() {
         let rt = test_runtime();
-        let mgr = PortForwardManager::new(rt);
+        let mgr = test_manager(rt);
         let resolver = dummy_resolver("http://127.0.0.1:1".into());
 
         // Pick a free base port
@@ -1375,6 +1653,7 @@ mod tests {
                 base_port,
                 Some(base_port),
                 Some("Vite".into()),
+                ForwardStart::Once,
                 resolver.clone(),
                 empty_reserved(),
             )
@@ -1391,6 +1670,7 @@ mod tests {
                 base_port,
                 Some(base_port),
                 None,
+                ForwardStart::Once,
                 resolver.clone(),
                 empty_reserved(),
             )
@@ -1406,6 +1686,7 @@ mod tests {
                 base_port,
                 Some(base_port),
                 None,
+                ForwardStart::Once,
                 resolver.clone(),
                 empty_reserved(),
             )
@@ -1423,7 +1704,7 @@ mod tests {
         assert_eq!(mgr.count_for_server("company"), 1);
 
         // P1-7: Stopping mac-mini releases base_port immediately so re-forwarding gets exact port
-        mgr.stop_server("mac-mini");
+        mgr.stop_server("mac-mini").unwrap();
         assert_eq!(mgr.count_for_server("mac-mini"), 0);
         assert_eq!(mgr.count_for_server("company"), 1);
 
@@ -1435,6 +1716,7 @@ mod tests {
                 base_port,
                 Some(base_port),
                 None,
+                ForwardStart::Once,
                 resolver,
                 empty_reserved(),
             )
@@ -1448,7 +1730,7 @@ mod tests {
     #[test]
     fn avoids_reserved_ports_like_daemon_and_proxy_range() {
         let rt = test_runtime();
-        let mgr = PortForwardManager::new(rt);
+        let mgr = test_manager(rt);
         let item = mgr
             .start_forward(
                 "mac-mini",
@@ -1457,6 +1739,7 @@ mod tests {
                 3721,
                 Some(3721),
                 None,
+                ForwardStart::Once,
                 dummy_resolver("http://127.0.0.1:1".into()),
                 empty_reserved(),
             )
@@ -1510,33 +1793,42 @@ mod tests {
             port
         });
 
-        let mgr = PortForwardManager::new(rt.clone());
+        let mgr = test_manager(rt.clone());
+        let resolver = dummy_resolver(format!("http://127.0.0.1:{ws_port}"));
         let item = mgr
             .start_forward(
-                "mac-mini",
-                "Mac mini",
                 "local",
+                "Local",
+                "gpu",
                 5173,
                 None,
                 Some("Vite".into()),
-                dummy_resolver(format!("http://127.0.0.1:{ws_port}")),
+                ForwardStart::Save,
+                resolver.clone(),
                 empty_reserved(),
             )
             .unwrap();
 
-        let received = rt.block_on(async {
-            let mut client = TcpStream::connect(("127.0.0.1", item.local_port))
-                .await
-                .unwrap();
-            client.write_all(b"hello-rust-relay").await.unwrap();
-            client.shutdown().await.unwrap(); // half-close write side!
-            let mut out = Vec::new();
-            client.read_to_end(&mut out).await.unwrap();
-            String::from_utf8(out).unwrap()
-        });
-
-        assert_eq!(received, "PONG:hello-rust-relay");
+        let check_relay = |port: u16| {
+            let received = rt.block_on(async {
+                let mut client = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+                client.write_all(b"hello-rust-relay").await.unwrap();
+                client.shutdown().await.unwrap(); // half-close write side!
+                let mut out = Vec::new();
+                client.read_to_end(&mut out).await.unwrap();
+                String::from_utf8(out).unwrap()
+            });
+            assert_eq!(received, "PONG:hello-rust-relay");
+        };
+        check_relay(item.local_port);
         mgr.stop_all();
+
+        let cfg = load_servers_config_strict(&mgr.home).unwrap();
+        let restarted = PortForwardManager::new(rt.clone(), &mgr.home);
+        restarted.restore(&cfg, resolver, empty_reserved()).unwrap();
+        check_relay(restarted.list()[0].local_port);
+        restarted.stop_all();
+        std::fs::remove_dir_all(&mgr.home).unwrap();
     }
 
     #[test]
@@ -1561,7 +1853,7 @@ mod tests {
             port
         });
 
-        let mgr = PortForwardManager::new(rt.clone());
+        let mgr = test_manager(rt.clone());
         let item = mgr
             .start_forward(
                 "mac-mini",
@@ -1570,6 +1862,7 @@ mod tests {
                 5173,
                 None,
                 None,
+                ForwardStart::Once,
                 dummy_resolver(format!("http://127.0.0.1:{ws_port}")),
                 empty_reserved(),
             )
@@ -1613,16 +1906,46 @@ mod tests {
             port
         });
 
-        let mgr = PortForwardManager::new(rt.clone());
+        let mgr = test_manager(rt.clone());
         let resolver = dummy_resolver(format!("http://127.0.0.1:{ws_port}"));
         let f1 = mgr
-            .start_forward("mac-mini", "Mac mini", "local", 5173, None, None, resolver.clone(), empty_reserved())
+            .start_forward(
+                "mac-mini",
+                "Mac mini",
+                "local",
+                5173,
+                None,
+                None,
+                ForwardStart::Once,
+                resolver.clone(),
+                empty_reserved(),
+            )
             .unwrap();
         let _f2 = mgr
-            .start_forward("mac-mini", "Mac mini", "local", 8000, None, None, resolver.clone(), empty_reserved())
+            .start_forward(
+                "mac-mini",
+                "Mac mini",
+                "local",
+                8000,
+                None,
+                None,
+                ForwardStart::Once,
+                resolver.clone(),
+                empty_reserved(),
+            )
             .unwrap();
         let _other = mgr
-            .start_forward("company", "Company", "local", 9000, None, None, resolver, empty_reserved())
+            .start_forward(
+                "company",
+                "Company",
+                "local",
+                9000,
+                None,
+                None,
+                ForwardStart::Once,
+                resolver,
+                empty_reserved(),
+            )
             .unwrap();
 
         rt.block_on(async {

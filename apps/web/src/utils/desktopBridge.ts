@@ -283,6 +283,7 @@ export interface PortForwardItem {
   targetMachine: string;
   targetPort: number;
   localPort: number;
+  autoStart?: boolean;
   ipv6Bound: boolean;
   label?: string | null;
   status: 'active' | 'waiting' | 'auth_error' | 'error' | string;
@@ -349,6 +350,7 @@ export async function invokeStartPortForward(params: {
   localPort?: number;
   label?: string;
   targetMachine?: string;
+  autoStart?: boolean;
 }): Promise<PortForwardItem> {
   const invoke = getTauriInvoke();
   if (!invoke) throw new Error(tr('仅 Muho Desktop 支持端口转发'));
@@ -358,7 +360,14 @@ export async function invokeStartPortForward(params: {
     localPort: params.localPort,
     label: params.label,
     targetMachine: params.targetMachine,
+    autoStart: params.autoStart,
   });
+}
+
+export async function invokeSetPortForwardAutoStart(id: string, enabled: boolean): Promise<PortForwardItem> {
+  const invoke = getTauriInvoke();
+  if (!invoke) throw new Error(tr('仅 Muho Desktop 支持端口转发'));
+  return invoke<PortForwardItem>('set_port_forward_auto_start', { id, enabled });
 }
 
 export async function invokeStopPortForward(id: string): Promise<void> {

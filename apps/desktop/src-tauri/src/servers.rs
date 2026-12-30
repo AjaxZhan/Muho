@@ -136,7 +136,7 @@ fn config_io_lock() -> &'static Mutex<()> {
     LOCK.get_or_init(|| Mutex::new(()))
 }
 
-fn write_atomic_private(path: &Path, content: &str) -> Result<(), String> {
+pub(crate) fn write_atomic_private(path: &Path, content: &str) -> Result<(), String> {
     use std::io::Write;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)

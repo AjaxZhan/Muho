@@ -8,7 +8,10 @@ mod servers;
 mod tunnel;
 
 use crate::locale::{tr, tr_format, Locale, ServerMenu};
-use crate::port_forward::{ForwardUpstream, PortForwardItem, PortForwardManager};
+use crate::port_forward::{
+    ForwardStart, ForwardUpstream, PortForwardItem, PortForwardManager, ReservedPortsFn,
+    UpstreamResolver,
+};
 use crate::proxy::{start_loopback_proxy, LoopbackProxyHandle, ProxyUpstream};
 use crate::servers::{
     delete_credential, is_valid_server_id, load_credentials, load_or_create_identity,
@@ -1525,24 +1528,31 @@ fn spawn_daemon_supervisor(
     });
 }
 
-fn launch_bootstrap_task(
-    handle: tauri::AppHandle,
-    force_restart_daemon: bool,
-    hc_action: Option<String>,
-) {
-    let cfg = load_servers_config(&muho_home_dir());
-    let target_server = if force_restart_daemon || hc_action.is_some() {
-        "local".to_string()
-    } else {
-        cfg.active_server
-    };
+fn bootstrap_with_port_forwards(app: tauri::AppHandle) {
+    let hub = app.state::<DesktopServerHub>();
+    let cfg = load_servers_config(&hub.muho_home);
+    let (resolver, reserved) = forward_callbacks(&app);
+    if let Err(err) = hub.port_forwards.restore(&cfg, resolver, reserved) {
+        diag_log::log_line("ports", &err);
+    }
     connect_window_to_server_async(
-        handle,
+        app.clone(),
         "main".to_string(),
-        target_server,
-        force_restart_daemon,
-        hc_action,
+        cfg.active_server.clone(),
+        false,
+        None,
     );
+    // Background forwards to downstream Machines also need a running local Server
+    // when the first window opens on a remote Server.
+    if cfg.active_server != "local" && hub.port_forwards.count_for_server("local") > 0 {
+        let state = app.state::<ManagedDaemon>();
+        if let Err(err) = ensure_supervised_local_server(&app, &state, false, None) {
+            diag_log::log_line(
+                "ports",
+                &format!("Local Server startup failed: {}", err.kind),
+            );
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -1604,7 +1614,7 @@ impl DesktopServerHub {
                 .expect("failed to build Muho desktop tokio runtime"),
         );
         let client_identity = load_or_create_identity(&muho_home);
-        let port_forwards = Arc::new(PortForwardManager::new(runtime.clone()));
+        let port_forwards = Arc::new(PortForwardManager::new(runtime.clone(), &muho_home));
         Self {
             muho_home: muho_home.clone(),
             runtime,
@@ -1658,6 +1668,7 @@ impl DesktopServerHub {
                 "write_download_chunk".to_string(),
                 "native_notifications_owned".to_string(),
                 "port_forwarding".to_string(),
+                "port_forward_auto_start".to_string(),
                 "proxy_traffic".to_string(),
             ],
         }
@@ -1727,7 +1738,9 @@ impl DesktopServerHub {
     }
 
     fn stop_server_resources(&self, server_id: &str) {
-        self.port_forwards.stop_server(server_id);
+        if let Err(err) = self.port_forwards.stop_server(server_id) {
+            diag_log::log_line("ports", &err);
+        }
         self.stop_server_ui_resources(server_id);
         self.tunnels.stop_tunnel(server_id);
     }
@@ -1962,6 +1975,40 @@ fn inject_bridge_into_window(app: &tauri::AppHandle, window_label: &str) {
     }
 }
 
+fn ensure_supervised_local_server(
+    handle: &tauri::AppHandle,
+    state: &ManagedDaemon,
+    force_restart: bool,
+    hc_action: Option<&str>,
+) -> Result<DaemonRuntimeInfo, StartupErrorPayload> {
+    let resource_dir = handle.path().resource_dir().ok();
+    // Serialize concurrent local boots and pause the supervisor while booting.
+    let _boot_guard = state
+        .local_boot_lock
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    state.boot_in_progress.store(true, Ordering::SeqCst);
+    let result = ensure_local_daemon_running(
+        handle,
+        state,
+        resource_dir.as_deref(),
+        force_restart,
+        hc_action,
+    );
+    state.boot_in_progress.store(false, Ordering::SeqCst);
+    let info = result?;
+    spawn_daemon_supervisor(
+        state.child.clone(),
+        state.reused_daemon.clone(),
+        state.stderr_tail.clone(),
+        state.shutting_down.clone(),
+        state.supervisor_started.clone(),
+        state.boot_in_progress.clone(),
+        resource_dir,
+    );
+    Ok(info)
+}
+
 fn connect_window_to_server_blocking(
     handle: &tauri::AppHandle,
     window_label: &str,
@@ -1970,7 +2017,6 @@ fn connect_window_to_server_blocking(
     hc_action: Option<&str>,
     emit_splash_on_error: bool,
 ) -> Result<(), StartupErrorPayload> {
-    let resource_dir = handle.path().resource_dir().ok();
     let muho_home = muho_home_dir();
     let Some(hub) = handle.try_state::<DesktopServerHub>() else {
         return Err(build_startup_error(
@@ -2006,35 +2052,12 @@ fn connect_window_to_server_blocking(
                 None,
             ));
         };
-        // Serialize concurrent local daemon boot requests and pause supervisor while booting
-        let _boot_guard = state
-            .local_boot_lock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        state.boot_in_progress.store(true, Ordering::SeqCst);
         if let Ok(mut err_guard) = state.last_errors.lock() {
             err_guard.remove(window_label);
         }
-        let local_res = ensure_local_daemon_running(
-            handle,
-            &state,
-            resource_dir.as_deref(),
-            force_restart_daemon,
-            hc_action,
-        );
-        state.boot_in_progress.store(false, Ordering::SeqCst);
-        match local_res {
-            Ok(info) => {
-                spawn_daemon_supervisor(
-                    state.child.clone(),
-                    state.reused_daemon.clone(),
-                    state.stderr_tail.clone(),
-                    state.shutting_down.clone(),
-                    state.supervisor_started.clone(),
-                    state.boot_in_progress.clone(),
-                    resource_dir,
-                );
-                Ok((
+        ensure_supervised_local_server(handle, &state, force_restart_daemon, hc_action).map(
+            |info| {
+                (
                     ProxyUpstream {
                         server_id: "local".to_string(),
                         server_name: tr("本机 (Local)", "Local").to_string(),
@@ -2043,10 +2066,9 @@ fn connect_window_to_server_blocking(
                         tls_sha256: None,
                     },
                     "local".to_string(),
-                ))
-            }
-            Err(err_payload) => Err(err_payload),
-        }
+                )
+            },
+        )
     } else {
         if emit_splash_on_error {
             emit_window_splash_status(
@@ -3131,6 +3153,17 @@ fn remove_server(
     Ok(saved)
 }
 
+fn forward_callbacks(app: &tauri::AppHandle) -> (UpstreamResolver, ReservedPortsFn) {
+    let resolver_app = app.clone();
+    let resolver: UpstreamResolver = Arc::new(move |sid| {
+        resolver_app
+            .state::<DesktopServerHub>()
+            .resolve_live_forward_upstream(sid)
+    });
+    let tunnels = app.state::<DesktopServerHub>().tunnels.clone();
+    (resolver, Arc::new(move || tunnels.active_local_ports()))
+}
+
 #[tauri::command]
 fn list_port_forwards(
     app: tauri::AppHandle,
@@ -3160,6 +3193,7 @@ async fn start_port_forward(
     local_port: Option<u16>,
     label: Option<String>,
     target_machine: Option<String>,
+    auto_start: Option<bool>,
 ) -> Result<PortForwardItem, String> {
     let ctx = ensure_trusted_window(&window, false)?;
     let win_label = window.label().to_string();
@@ -3208,21 +3242,7 @@ async fn start_port_forward(
         let upstream = hub.resolve_live_forward_upstream(&sid)?;
         let server_name = upstream.server_name;
 
-        let app_for_resolver = app_clone.clone();
-        let resolver: crate::port_forward::UpstreamResolver = Arc::new(move |resolve_sid| {
-            let hub_ref = app_for_resolver
-                .try_state::<DesktopServerHub>()
-                .ok_or_else(|| "DesktopServerHub unavailable".to_string())?;
-            hub_ref.resolve_live_forward_upstream(resolve_sid)
-        });
-        let app_for_reserved = app_clone.clone();
-        let reserved_fn: crate::port_forward::ReservedPortsFn = Arc::new(move || {
-            app_for_reserved
-                .try_state::<DesktopServerHub>()
-                .map(|h| h.tunnels.active_local_ports())
-                .unwrap_or_default()
-        });
-
+        let (resolver, reserved_fn) = forward_callbacks(&app_clone);
         let start_res = hub.port_forwards.start_forward(
             &sid,
             &server_name,
@@ -3230,6 +3250,11 @@ async fn start_port_forward(
             target_port,
             local_port,
             label,
+            if auto_start.unwrap_or(false) {
+                ForwardStart::Save
+            } else {
+                ForwardStart::Once
+            },
             resolver,
             reserved_fn,
         );
@@ -3247,6 +3272,43 @@ async fn start_port_forward(
     })?
 }
 
+fn authorized_forward_owner(
+    ctx: &WindowTrustContext,
+    manager: &PortForwardManager,
+    id: &str,
+) -> Result<Option<String>, String> {
+    let owner = manager
+        .list()
+        .into_iter()
+        .find(|f| f.id == id)
+        .map(|f| f.server_id);
+    if ctx.is_remote && owner.as_ref() != Some(&ctx.server_id) {
+        return Err(tr(
+            "远端 Server 窗口仅允许管理当前所连接 Server 的端口转发",
+            "Remote Server windows can only manage port forwards for their own Server.",
+        )
+        .to_string());
+    }
+    Ok(owner)
+}
+
+#[tauri::command]
+async fn set_port_forward_auto_start(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    id: String,
+    enabled: bool,
+) -> Result<PortForwardItem, String> {
+    let ctx = ensure_trusted_window(&window, false)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let hub = app.state::<DesktopServerHub>();
+        authorized_forward_owner(&ctx, &hub.port_forwards, &id)?;
+        hub.port_forwards.set_auto_start(&id, enabled)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn stop_port_forward(
     app: tauri::AppHandle,
@@ -3259,26 +3321,12 @@ async fn stop_port_forward(
         let hub = app_clone
             .try_state::<DesktopServerHub>()
             .ok_or_else(|| "DesktopServerHub unavailable".to_string())?;
-        if ctx.is_remote {
-            let owned = hub
-                .port_forwards
-                .list()
-                .into_iter()
-                .find(|item| item.id == id)
-                .map(|item| item.server_id == ctx.server_id)
-                .unwrap_or(false);
-            if !owned {
-                return Err(tr(
-                    "远端 Server 窗口无权停止其他 Server 的端口转发",
-                    "Remote Server windows cannot stop port forwards owned by another Server.",
-                )
-                .to_string());
-            }
-        }
-        if let Some(sid) = hub.port_forwards.stop_forward(&id) {
-            hub.cleanup_unused_server_resources(&app_clone, &sid);
-        }
-        Ok(())
+        let Some(sid) = authorized_forward_owner(&ctx, &hub.port_forwards, &id)? else {
+            return Ok(());
+        };
+        let stopped = hub.port_forwards.stop_forward(&id);
+        hub.cleanup_unused_server_resources(&app_clone, &sid);
+        stopped
     })
     .await
     .map_err(|e| {
@@ -3309,10 +3357,8 @@ async fn stop_server_port_forwards(
             .try_state::<DesktopServerHub>()
             .ok_or_else(|| "DesktopServerHub unavailable".to_string())?;
         let stopped = hub.port_forwards.stop_server(&server_id);
-        if stopped > 0 {
-            hub.cleanup_unused_server_resources(&app_clone, &server_id);
-        }
-        Ok(stopped)
+        hub.cleanup_unused_server_resources(&app_clone, &server_id);
+        stopped
     })
     .await
     .map_err(|e| {
@@ -3792,6 +3838,7 @@ pub fn run() {
             notifications::send_desktop_notification,
             list_port_forwards,
             start_port_forward,
+            set_port_forward_auto_start,
             stop_port_forward,
             stop_server_port_forwards,
         ])
@@ -3993,7 +4040,7 @@ pub fn run() {
                 }));
             }
             notifications::setup_notifications(&handle);
-            launch_bootstrap_task(handle, false, None);
+            thread::spawn(move || bootstrap_with_port_forwards(handle));
             Ok(())
         })
         .build(tauri::generate_context!())
@@ -4305,6 +4352,7 @@ mod tests {
             "send_desktop_notification",
             "list_port_forwards",
             "start_port_forward",
+            "set_port_forward_auto_start",
             "stop_port_forward",
             "stop_server_port_forwards",
         ];

@@ -1253,6 +1253,26 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     expect(remoteActiveHtml).toContain('2 个连接');
     expect(remoteActiveHtml).toContain('5173 端口正被本机其他进程占用');
 
+    expect(remoteActiveHtml).not.toContain('启动时自动转发');
+
+    const startupHtml = renderToStaticMarkup(
+      React.createElement(PortsPopover, {
+        liveMode: true,
+        initialBridge: {
+          ...remoteBridge,
+          capabilities: [...remoteBridge.capabilities, 'port_forward_auto_start'],
+        },
+        initialForwards: [
+          macMiniForward,
+          { ...macMiniForward, id: 'pf_2', targetPort: 6006, localPort: 6006, autoStart: true },
+        ],
+        initialOpen: true,
+      }),
+    );
+    expect(startupHtml).toContain('端口高级设置');
+    expect(startupHtml).toContain('aria-label="启动时自动转发端口 5173" aria-pressed="false"');
+    expect(startupHtml).toContain('aria-label="启动时自动转发端口 6006" aria-pressed="true"');
+
     // 5. Phase 2 Layer 3: Local Server with connected remote Execution Machine shows machine selector & forwards
     const layer3Html = renderToStaticMarkup(
       React.createElement(PortsPopover, {

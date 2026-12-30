@@ -30,6 +30,7 @@ commands.allow = [
   "send_desktop_notification",
   "list_port_forwards",
   "start_port_forward",
+  "set_port_forward_auto_start",
   "stop_port_forward",
   "stop_server_port_forwards",
 ]

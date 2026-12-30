@@ -29,6 +29,12 @@ Desktop 冷启动使用系统语言。Web 界面挂载或切换语言时，通�
 
 Desktop 能力 `proxy_traffic` 对应只读 IPC `get_proxy_traffic()`。命令按已验证的窗口绑定选择 Server，返回该 LoopbackProxy 的累计字节数 `{sent, received}`。统计上游 HTTP 和 WebSocket 在 SSH 或 TLS 封装前的字节，包含协议头。各 Server 独立计数，独立的原生通知和端口转发连接在统计范围外。前端按两次读数差和实际间隔计算本机上行、下行速率，旧版 Desktop 仅显示延迟。
 
+### 1.3 Desktop 端口转发的启动偏好（ADR-0014 后续扩展）
+
+Desktop 提供 `port_forward_auto_start` 能力。`start_port_forward` 接收可选的 `autoStart`，新建时默认关闭。重复转发复用已有监听，传入 `true` 可开启自动转发。`set_port_forward_auto_start({id, enabled})` 修改已有转发并返回当前条目。两者均校验窗口来源及 Server 归属。`list_port_forwards` 和 `muho:port-forwards-changed` 的条目包含 `autoStart`，旧版缺省时按关闭显示。
+
+仅在本机 `$MUHO_HOME/port-forwards.json` 保存已开启的规则，键为 `(server_id, target_machine, target_port)`，另存配对身份 `server_identity`、首选本机端口 `local_port` 和初始标签 `label`。Desktop 冷启动时为匹配当前 Server Profile 和配对身份的规则恢复回环监听，沿用端口冲突避让策略。每次 TCP 连接动态解析上游和凭据。关闭开关保留当前监听，显式停止、停止该 Server 全部转发或删除 Server Profile 时清除相应规则，退出应用仅释放监听。
+
 ## 2. Web 工作台核心 REST & WebSocket 契约
 
 ### Mission 归档与恢复

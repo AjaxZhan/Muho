@@ -8,6 +8,7 @@ import {
   ExternalLink,
   Network,
   Pencil,
+  Pin,
   Plus,
   RefreshCw,
   Server,
@@ -25,6 +26,7 @@ import {
   invokeListPortForwards,
   invokeLocalClipboardWrite,
   invokeLocalOpenUrl,
+  invokeSetPortForwardAutoStart,
   invokeStartPortForward,
   invokeStopPortForward,
   invokeStopServerPortForwards,
@@ -115,7 +117,8 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
   const [targetPortDraft, setTargetPortDraft] = useState('');
   const [localPortDraft, setLocalPortDraft] = useState('');
   const [labelDraft, setLabelDraft] = useState('');
-  const [showLocalPort, setShowLocalPort] = useState(false);
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [autoStart, setAutoStart] = useState(false);
   const [notes, setNotes] = useState(() => new Map<string, string>());
   const [submitting, setSubmitting] = useState(false);
   const [showForwardTip, setShowForwardTip] = useState(false);
@@ -126,6 +129,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
   const listeningSeqRef = useRef(0);
 
   const hasCapability = Boolean(bridge?.capabilities?.includes('port_forwarding'));
+  const supportsAutoStart = Boolean(bridge?.capabilities?.includes('port_forward_auto_start'));
   const activeServerId = bridge?.activeServerId ?? 'local';
   const activeServerName = bridge?.activeServerName || activeServerId;
   const isRemoteServer = Boolean(bridge?.isRemoteServer);
@@ -292,7 +296,8 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
     setTargetPortDraft('');
     setLocalPortDraft('');
     setLabelDraft('');
-    setShowLocalPort(false);
+    setShowAdvanced(false);
+    setAutoStart(false);
     setFormError(null);
   }, [activeServerId, effectiveMachine]);
 
@@ -359,7 +364,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
       return;
     }
     let parsedLocal: number | undefined;
-    const rawLocal = showLocalPort ? localPortDraft.trim() : '';
+    const rawLocal = localPortDraft.trim();
     if (rawLocal) {
       if (!/^\d+$/.test(rawLocal)) {
         setFormError(tr('请输入有效的本地端口（1–65535 整数）'));
@@ -380,6 +385,7 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
         serverId: activeServerId,
         targetPort: parsedTarget,
         localPort: parsedLocal,
+        autoStart: supportsAutoStart && autoStart,
         label: note || notes.get(key) || undefined,
         targetMachine: effectiveMachine,
       });
@@ -388,7 +394,8 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
       setTargetPortDraft('');
       setLocalPortDraft('');
       setLabelDraft('');
-      setShowLocalPort(false);
+      setShowAdvanced(false);
+      setAutoStart(false);
       await refreshForwards();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : String(err));
@@ -408,6 +415,19 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
         targetMachine: effectiveMachine,
       });
       showLinkShortcut();
+      await refreshForwards();
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleToggleAutoStart = async (item: PortForwardItem) => {
+    setFormError(null);
+    setSubmitting(true);
+    try {
+      await invokeSetPortForwardAutoStart(item.id, !item.autoStart);
       await refreshForwards();
     } catch (err) {
       setFormError(err instanceof Error ? err.message : String(err));
@@ -451,6 +471,8 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
         copied={copiedId === item.id}
         onOpen={() => void handleOpenUrl(item.localPort)}
         onCopy={() => void handleCopyUrl(item)}
+        onToggleAutoStart={supportsAutoStart ? () => void handleToggleAutoStart(item) : undefined}
+        submitting={submitting}
         onStop={() => void handleStopOne(item.id)}
       />
     );
@@ -557,7 +579,10 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
                   inputMode="numeric"
                   disabled={submitting}
                   value={targetPortDraft}
-                  onChange={(event) => setTargetPortDraft(event.target.value)}
+                  onChange={(event) => {
+                    setTargetPortDraft(event.target.value);
+                    if (!event.target.value) setAutoStart(false);
+                  }}
                   aria-label={tr('远端端口')}
                   placeholder={tr('远端端口')}
                   className={`${inputClass} w-[92px]`}
@@ -574,12 +599,12 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
                 />
                 <button
                   type="button"
-                  aria-expanded={showLocalPort}
+                  aria-expanded={showAdvanced}
                   disabled={submitting}
-                  title={tr('本机端口（默认同号）')}
-                  aria-label={tr('本机端口（默认同号）')}
-                  onClick={() => setShowLocalPort((value) => !value)}
-                  className={`${iconButton} ${showLocalPort ? 'bg-accent-soft text-primary' : ''}`}
+                  title={tr('端口高级设置')}
+                  aria-label={tr('端口高级设置')}
+                  onClick={() => setShowAdvanced((value) => !value)}
+                  className={`${iconButton} ${showAdvanced || autoStart || localPortDraft ? 'bg-accent-soft text-primary' : ''}`}
                 >
                   <SlidersHorizontal className="size-4" />
                 </button>
@@ -591,17 +616,32 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
                   {tr('转发')}
                 </button>
               </div>
-              {showLocalPort && (
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  disabled={submitting}
-                  value={localPortDraft}
-                  onChange={(event) => setLocalPortDraft(event.target.value)}
-                  placeholder={tr('本机端口（默认同号）')}
-                  aria-label={tr('本机端口（默认同号）')}
-                  className={`${inputClass} w-full`}
-                />
+              {showAdvanced && (
+                <div className="flex items-center gap-3">
+                  <input
+                    type="text"
+                    inputMode="numeric"
+                    disabled={submitting}
+                    value={localPortDraft}
+                    onChange={(event) => setLocalPortDraft(event.target.value)}
+                    placeholder={tr('本机端口（默认同号）')}
+                    aria-label={tr('本机端口（默认同号）')}
+                    className={`${inputClass} flex-1`}
+                  />
+                  {supportsAutoStart && (
+                    <label className="flex shrink-0 cursor-pointer items-center gap-2 text-secondary">
+                      {tr('启动时自动转发')}
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        checked={autoStart}
+                        disabled={submitting}
+                        onChange={(event) => setAutoStart(event.target.checked)}
+                        className="h-5 w-9 cursor-pointer appearance-none rounded-full bg-zinc-400/60 p-0.5 after:block after:size-4 after:rounded-full after:bg-white after:shadow-sm after:transition-transform checked:bg-accent checked:after:translate-x-4 checked:after:bg-[var(--accent-fg)] disabled:opacity-45"
+                      />
+                    </label>
+                  )}
+                </div>
               )}
             </form>
           )}
@@ -766,10 +806,14 @@ interface ForwardRowProps {
   copied: boolean;
   onOpen: () => void;
   onCopy: () => void;
+  onToggleAutoStart?: () => void;
+  submitting: boolean;
   onStop: () => void;
 }
 
-function ForwardRow({ item, serverName, processName, note, onSave, copied, onOpen, onCopy, onStop }: ForwardRowProps) {
+function ForwardRow({
+  item, serverName, processName, note, onSave, copied, onOpen, onCopy, onToggleAutoStart, submitting, onStop,
+}: ForwardRowProps) {
   const machine = item.targetMachine === 'local' ? serverName : item.targetMachine;
   const route = `${machine}:${item.targetPort} → localhost:${item.localPort}`;
   const fallback = note === undefined ? item.label || processName : processName;
@@ -790,13 +834,26 @@ function ForwardRow({ item, serverName, processName, note, onSave, copied, onOpe
           <div className="ml-4 wrap-anywhere font-mono-code text-[11.5px] text-secondary" title={route}>{route}</div>
         </div>
         <div className="flex shrink-0 gap-0.5 group-has-[form]/forward:hidden">
+          {onToggleAutoStart && (
+            <button
+              type="button"
+              onClick={onToggleAutoStart}
+              disabled={submitting}
+              title={item.autoStart ? tr('取消启动时自动转发') : tr('启动时自动转发')}
+              aria-label={tr('启动时自动转发端口 {0}', item.targetPort)}
+              aria-pressed={Boolean(item.autoStart)}
+              className={`${iconButton} aria-pressed:bg-[var(--accent-soft)] aria-pressed:text-accent`}
+            >
+              <Pin className={`size-3.5 ${item.autoStart ? 'fill-current' : ''}`} />
+            </button>
+          )}
           <button type="button" onClick={onOpen} title={tr('在浏览器打开 http://localhost:{0}', item.localPort)} className={iconButton}>
             <ExternalLink className="size-3.5" />
           </button>
           <button type="button" onClick={onCopy} title={tr('复制本机访问地址')} className={iconButton}>
             {copied ? <Check className="size-3.5 text-emerald-500" /> : <Copy className="size-3.5" />}
           </button>
-          <button type="button" onClick={onStop} title={tr('停止该端口转发')} className={`${iconButton} hover:bg-rose-500/15 hover:text-rose-500`}>
+          <button type="button" onClick={onStop} title={item.autoStart ? tr('停止转发并取消自动转发') : tr('停止该端口转发')} className={`${iconButton} hover:bg-rose-500/15 hover:text-rose-500`}>
             <Square className="size-3 fill-current" />
           </button>
         </div>

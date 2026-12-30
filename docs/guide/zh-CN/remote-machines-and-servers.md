@@ -70,6 +70,10 @@ muho port listening --machine gpu1
 muho port forward 6006 --machine gpu1 --local 6006
 ```
 
-桌面版也可以在 **端口（Ports）** 面板一键开关并在浏览器打开。端口转发只认 Operator 凭证、只允许回环端口，受管节点无法调用。
+在 Muho Desktop 的 **端口** 面板输入远端端口，展开 **端口高级设置**，打开 **启动时自动转发** 后点击 **转发**。开关默认关闭。下次启动时，Muho 会优先使用指定的本机端口，遇到占用时会在面板显示实际端口。
+
+已转发的端口可以用旁边的图钉开启或关闭自动转发。关闭后，当前转发会持续到手动停止或退出应用。点击停止会同时取消自动转发。
+
+端口转发只认 Operator 凭证、只允许回环端口，受管节点无法调用。
 
 传输安全与多 Server 隔离实现见 [通信与隧道设计](../../architecture/03-comm-mcp-and-tunnel.md) 与 [Web API 与安全模型](../../architecture/06-web-api-and-security.md)。
