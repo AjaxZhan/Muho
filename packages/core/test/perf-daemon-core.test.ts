@@ -649,6 +649,71 @@ describe('OPT-2 (backend): session refresh & mirror sync coalescing with change-
 });
 
 describe('OPT-7: git sync status probing caps concurrency, deduplicates inflight keys, and prioritizes forceFetch', () => {
+  it('releases a failed fetch even when transport validation throws synchronously', async () => {
+    const hc = new MockHcClient();
+    const { daemon } = createDaemon(hc);
+    const runtime = daemon as unknown as {
+      triggerWorkspaceGitFetch(machine: string, cwd: string, manual: boolean): Promise<void>;
+    };
+    let calls = 0;
+    hc.machineExec = () => {
+      calls++;
+      throw new Error('invalid machine');
+    };
+    await runtime.triggerWorkspaceGitFetch('remote', '/repo', true);
+    await runtime.triggerWorkspaceGitFetch('remote', '/repo', true);
+    expect(calls).toBe(2);
+  });
+
+  it('bounds background fetches, promotes queued manual work and releases slots after failure', async () => {
+    const hc = new MockHcClient();
+    const { daemon } = createDaemon(hc);
+    const runtime = daemon as unknown as {
+      enableBackgroundLoops: boolean;
+      gitFetchInflight: Map<string, Promise<void>>;
+      probeWorkspaceGitSyncStatus: (machine: string, cwd: string, options: {
+        forceFetch: boolean;
+        connectedMachines: Set<string>;
+      }) => Promise<unknown>;
+    };
+    runtime.enableBackgroundLoops = true;
+    const order: string[] = [];
+    let active = 0;
+    let peak = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    hc.machineExec = async ({ argv, cwd }) => {
+      active++;
+      peak = Math.max(peak, active);
+      try {
+        if (argv?.join(' ').includes('git fetch')) {
+          order.push(cwd!);
+          await gate;
+          if (cwd === '/0') throw new Error('offline');
+        }
+        const status = 'GIT=1\nROOT=/repo\nBRANCH=main\nUPSTREAM=origin/main\nAB=0\t0\n';
+        return {
+          code: 0, signal: null, stdout: Buffer.from(status).toString('base64'),
+          stderr: '', timed_out: false, truncated: false, ms: 1,
+        };
+      } finally {
+        active--;
+      }
+    };
+    const poll = (i: number, forceFetch = false) => runtime.probeWorkspaceGitSyncStatus(
+      'remote', '/' + i, { forceFetch, connectedMachines: new Set(['remote']) },
+    );
+    await Promise.all(Array.from({ length: 12 }, (_, i) => poll(i)));
+    expect(order).toHaveLength(4);
+    const manual = poll(11, true);
+    release();
+    await Promise.all([manual, ...runtime.gitFetchInflight.values()]);
+    expect(order[4]).toBe('/11');
+    expect(order).toHaveLength(12);
+    expect(peak).toBe(4);
+    expect(runtime.gitFetchInflight.size).toBe(0);
+  });
+
   it('caps concurrent git probes to 4 across 10 independent worktrees, coalesces duplicate concurrent calls, and prioritizes manual forceFetch', async () => {
     const hc = new MockHcClient({
       machines: [

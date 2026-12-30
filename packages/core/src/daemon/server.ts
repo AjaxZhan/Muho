@@ -1125,7 +1125,7 @@ export class MuhoDaemon {
   private static readonly GIT_PROBE_MAX_CONCURRENCY = 4;
   private gitProbeActive = 0;
   private readonly gitProbeHighQueue: Array<() => void> = [];
-  private readonly gitProbeNormalQueue: Array<() => void> = [];
+  private readonly gitProbeNormalQueue: Array<{ start: () => void; fetchKey?: string }> = [];
   /** Coalesces concurrent `refreshAndSyncNodeSession` calls per `(missionId, nodeId)`. */
   private readonly sessionRefreshFlights = new Map<
     string,
@@ -2115,12 +2115,18 @@ export class MuhoDaemon {
     }
   }
 
-  private triggerWorkspaceGitFetch(machine: string, cwd: string): Promise<void> {
+  private triggerWorkspaceGitFetch(machine: string, cwd: string, manual = false): Promise<void> {
     const key = `${machine}\0${cwd}`;
     const existing = this.gitFetchInflight.get(key);
-    if (existing) return existing;
+    if (existing) {
+      if (manual) {
+        const index = this.gitProbeNormalQueue.findIndex((entry) => entry.fetchKey === key);
+        if (index >= 0) this.gitProbeHighQueue.push(this.gitProbeNormalQueue.splice(index, 1)[0]!.start);
+      }
+      return existing;
+    }
 
-    const promise = (async () => {
+    const promise = this.withGitProbeSlot(manual, async () => {
       let succeeded = false;
       try {
         if (machine === 'local') {
@@ -2145,15 +2151,16 @@ export class MuhoDaemon {
           failed: !succeeded,
         });
         this.gitStatusCache.delete(key);
-        this.gitFetchInflight.delete(key);
       }
-    })();
+    }, key).finally(() => {
+      this.gitFetchInflight.delete(key);
+    });
 
     this.gitFetchInflight.set(key, promise);
     return promise;
   }
 
-  private async withGitProbeSlot<T>(highPriority: boolean, fn: () => Promise<T>): Promise<T> {
+  private async withGitProbeSlot<T>(highPriority: boolean, fn: () => Promise<T>, fetchKey?: string): Promise<T> {
     if (this.gitProbeActive < MuhoDaemon.GIT_PROBE_MAX_CONCURRENCY) {
       this.gitProbeActive++;
     } else {
@@ -2161,14 +2168,14 @@ export class MuhoDaemon {
         if (highPriority) {
           this.gitProbeHighQueue.push(resolve);
         } else {
-          this.gitProbeNormalQueue.push(resolve);
+          this.gitProbeNormalQueue.push({ start: resolve, fetchKey });
         }
       });
     }
     try {
       return await fn();
     } finally {
-      const next = this.gitProbeHighQueue.shift() ?? this.gitProbeNormalQueue.shift();
+      const next = this.gitProbeHighQueue.shift() ?? this.gitProbeNormalQueue.shift()?.start;
       if (next) {
         next();
       } else {
@@ -2201,10 +2208,12 @@ export class MuhoDaemon {
       return inflight.promise;
     }
 
-    const promise = this.withGitProbeSlot(options.forceFetch, async () => {
-      if (options.forceFetch) {
-        await this.triggerWorkspaceGitFetch(machine, cwd);
-      } else {
+    // Never wait for a fetch while holding a slot in the same queue.
+    const fetch = options.forceFetch
+      ? this.triggerWorkspaceGitFetch(machine, cwd, true)
+      : Promise.resolve();
+    const promise = fetch.then(() => this.withGitProbeSlot(options.forceFetch, async () => {
+      if (!options.forceFetch) {
         const cached = this.gitStatusCache.get(key);
         if (cached && Date.now() - cached.checkedAt < MuhoDaemon.GIT_STATUS_CACHE_TTL_MS) {
           return cached;
@@ -2249,7 +2258,7 @@ export class MuhoDaemon {
       }
 
       return status;
-    }).finally(() => {
+    })).finally(() => {
       if (this.gitStatusInflight.get(key)?.promise === promise) {
         this.gitStatusInflight.delete(key);
       }
