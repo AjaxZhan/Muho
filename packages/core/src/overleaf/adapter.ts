@@ -102,7 +102,7 @@ export class OverleafAdapter {
     return until;
   }
 
-  private assertNotInCooldown(instanceUrl: string): void {
+  protected assertNotInCooldown(instanceUrl: string): void {
     const until = this.getCooldownUntil(instanceUrl);
     if (until !== null) {
       const remainingSec = Math.max(1, Math.ceil((until - this.now()) / 1000));
@@ -122,7 +122,7 @@ export class OverleafAdapter {
     }
   }
 
-  private async getExecutor(): Promise<OverleafRuntimeExecutor> {
+  protected async getExecutor(): Promise<OverleafRuntimeExecutor> {
     if (!this.executor) {
       this.executor = await createOverleafExecutor(this.runtimeOptions);
     }
@@ -883,7 +883,7 @@ export class OverleafAdapter {
     }
   }
 
-  private classifyAndTrackRateLimit(
+  protected classifyAndTrackRateLimit(
     err: unknown,
     instanceUrl: string,
     context: { sessionKnownValid?: boolean; secretToRedact?: string } = {},

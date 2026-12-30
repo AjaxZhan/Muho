@@ -316,7 +316,7 @@ export class EmbeddedOlcliExecutor implements OverleafRuntimeExecutor {
     this.defaultTimeoutMs = options.defaultTimeoutMs ?? 15_000;
   }
 
-  private async createClient(params: {
+  async createClient(params: {
     instanceUrl: string;
     cookie: string;
     cookieName?: string;
