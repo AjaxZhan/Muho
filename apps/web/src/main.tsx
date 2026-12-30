@@ -254,6 +254,17 @@ window.addEventListener('vite:preloadError', (event) => {
   }
 });
 
+// Capture focus before React handlers, including autoFocus and fields in portals.
+// WebKit can also change case through autocorrection on a physical keyboard.
+document.addEventListener('focus', ({ target }) => {
+  if (!(target instanceof HTMLTextAreaElement) &&
+      !(target instanceof HTMLInputElement && (target.type === 'text' || target.type === 'search'))) {
+    return;
+  }
+  if (!target.hasAttribute('autocapitalize')) target.setAttribute('autocapitalize', 'none');
+  if (!target.hasAttribute('autocorrect')) target.setAttribute('autocorrect', 'off');
+}, true);
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <AppErrorBoundary>
