@@ -3,6 +3,10 @@ import React, { useMemo, useState } from 'react';
 import { RotateCcw, X, Info, Sparkles } from 'lucide-react';
 import { HARNESS_CLIENTS, HARNESS_UI_META } from '../config/harnesses';
 import { ArchivedSessionItem, HarnessClient, Mission } from '../types/muho';
+import type { DaemonMachineInfo } from '../api/daemonClient';
+import { buildMachineSelectOptions } from '../utils/machineOptions';
+import { DirectoryPicker } from './DirectoryPicker';
+import { Select, SelectOption } from './Select';
 
 export interface RestoreArchivePayload {
   mission_id: string;
@@ -19,6 +23,8 @@ export interface RestoreArchivePayload {
 interface RestoreArchiveModalProps {
   archive: ArchivedSessionItem;
   missions: Mission[];
+  liveMode?: boolean;
+  availableMachines?: DaemonMachineInfo[];
   onConfirm: (payload: RestoreArchivePayload) => Promise<void> | void;
   onClose: () => void;
 }
@@ -30,6 +36,8 @@ const RESUME_HINT: Record<HarnessClient, string> = Object.fromEntries(
 export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
   archive,
   missions,
+  liveMode = false,
+  availableMachines = [],
   onConfirm,
   onClose,
 }) => {
@@ -45,6 +53,19 @@ export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
   const [restoring, setRestoring] = useState(false);
 
   const selectedMission = missions.find((m) => m.id === missionId);
+
+  const machineOptions = useMemo<SelectOption[]>(
+    () =>
+      buildMachineSelectOptions({
+        machines: availableMachines,
+        extraMachines: [
+          archive.machine,
+          ...(selectedMission?.nodes.map((n) => n.hc.machine) ?? []),
+        ],
+        currentMachine: machine,
+      }),
+    [getLocale(), availableMachines, archive.machine, selectedMission, machine],
+  );
 
   const fallbackReason = useMemo(() => {
     if (fallbackBootstrap) return tr('已勾选强制镜像摘要降级恢复');
@@ -207,20 +228,31 @@ export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
             </div>
             <div>
               <label className="block text-[12px] font-medium text-secondary mb-1">{tr('运行机器')}</label>
-              <input
+              <Select
+                size="md"
+                mono
+                searchable
+                allowCustom
+                customPlaceholder={tr('输入机器名…')}
+                ariaLabel={tr('运行机器')}
                 value={machine}
-                onChange={(e) => setMachine(e.target.value)}
-                className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-2.5 font-mono-code text-[12.5px] text-primary"
+                options={machineOptions}
+                onChange={setMachine}
+                minMenuWidth={220}
+                className="w-full h-9"
               />
             </div>
           </div>
 
           <div>
             <label className="block text-[12px] font-medium text-secondary mb-1">{tr('工作区路径')}</label>
-            <input
+            <DirectoryPicker
+              size="md"
+              ariaLabel={tr('工作区路径')}
               value={workspacePath}
-              onChange={(e) => setWorkspacePath(e.target.value)}
-              className="h-9 w-full rounded-lg border border-hairline bg-canvas/50 px-3 font-mono-code text-[12.5px] text-primary"
+              machine={machine}
+              liveMode={liveMode}
+              onChange={setWorkspacePath}
             />
           </div>
 

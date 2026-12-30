@@ -1,9 +1,8 @@
-import { tr } from '../i18n';
+import { getLocale, tr } from '../i18n';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertTriangle,
   Check,
-  ChevronDown,
   Copy,
   ExternalLink,
   Network,
@@ -16,6 +15,7 @@ import {
   Square,
   X,
 } from 'lucide-react';
+import { Select, SelectOption } from './Select';
 import { hasSeenHint, rememberHint } from '../utils/workbenchTips';
 import { isMacPlatform } from '../utils/terminalLinks';
 import { daemonApi, ListeningPortInfo } from '../api/daemonClient';
@@ -245,6 +245,8 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
     void refreshForwards();
     void refreshListening();
     const onDocClick = (e: MouseEvent) => {
+      const targetEl = e.target as Element | null;
+      if (targetEl?.closest?.('[data-muho-select-menu]')) return;
       if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
         setOpen(false);
       }
@@ -454,6 +456,17 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
     }
   };
 
+  const machineSelectOptions = useMemo<SelectOption[]>(
+    () =>
+      selectableMachines.map((m) => ({
+        value: m.id,
+        label: m.label,
+        dotClass: 'bg-emerald-500',
+        meta: m.id === 'local' ? tr('本机') : tr('在线'),
+      })),
+    [getLocale(), selectableMachines],
+  );
+
   const renderForward = (item: PortForwardItem) => {
     const key = noteKey(item.serverId, item.targetMachine, item.targetPort);
     const onSelectedMachine = item.serverId === activeServerId && item.targetMachine === effectiveMachine;
@@ -525,25 +538,23 @@ export const PortsPopover: React.FC<PortsPopoverProps> = ({
               {tr('端口转发')}
             </h2>
             {target && (
-              <label className="relative flex min-w-0 items-center gap-1 rounded-md bg-accent-soft focus-within:ring-1 focus-within:ring-sky-500 px-2 py-1 text-[11.5px] font-medium text-secondary">
-                <span className="truncate" title={target.label}>{target.label}</span>
-                {selectableMachines.length > 1 && (
-                  <>
-                    <ChevronDown className="size-3.5 shrink-0" />
-                    <select
-                      aria-label={tr('目标机')}
-                      value={effectiveMachine}
-                      disabled={submitting}
-                      onChange={(event) => setSelectedMachine(event.target.value)}
-                      className="absolute inset-0 size-full cursor-pointer opacity-0"
-                    >
-                      {selectableMachines.map((m) => (
-                        <option key={m.id} value={m.id}>{m.label}</option>
-                      ))}
-                    </select>
-                  </>
-                )}
-              </label>
+              selectableMachines.length > 1 ? (
+                <Select
+                  size="xs"
+                  searchable
+                  ariaLabel={tr('目标机')}
+                  value={effectiveMachine}
+                  disabled={submitting}
+                  options={machineSelectOptions}
+                  onChange={setSelectedMachine}
+                  minMenuWidth={200}
+                  className="max-w-[170px] border-transparent bg-accent-soft text-[11.5px] font-medium text-secondary hover:text-primary"
+                />
+              ) : (
+                <span className="flex min-w-0 items-center gap-1 rounded-md bg-accent-soft px-2 py-1 text-[11.5px] font-medium text-secondary">
+                  <span className="truncate" title={target.label}>{target.label}</span>
+                </span>
+              )
             )}
             <div className="ml-auto flex items-center gap-0.5">
               {canForwardOnCurrentServer && liveMode && (

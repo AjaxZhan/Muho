@@ -23,6 +23,9 @@ import { FlightDeckView } from './components/topology/FlightDeckView';
 import { ConsoleHeader } from './components/ConsoleHeader';
 import { CreateMissionWizard } from './components/CreateMissionWizard';
 import { EditMissionModal } from './components/EditMissionModal';
+import { SpawnNodeModal } from './components/SpawnNodeModal';
+import { EditNodeModal } from './components/EditNodeModal';
+import { RestoreArchiveModal } from './components/RestoreArchiveModal';
 import { KanbanTab } from './components/KanbanTab';
 import { LeftRail } from './components/LeftRail';
 import { RemoteConnectionStats, trafficRates } from './components/RemoteConnectionStats';
@@ -3213,5 +3216,105 @@ describe('Workspace split view & companion Files pane SSR smoke tests', () => {
     } finally {
       setLanguage('system');
     }
+  });
+
+  test('Unified machine Select and DirectoryPicker render cleanly across SpawnNodeModal, EditNodeModal, RestoreArchiveModal, and multi-machine PortsPopover', () => {
+    const noop = () => {};
+    const node = makeMinimalNode('worker-1', null);
+    const mission = makeEmptyMission('m-pickers', [node]);
+
+    const spawnHtml = renderToStaticMarkup(
+      <SpawnNodeModal
+        missionId={mission.id}
+        existingNodes={mission.nodes}
+        defaultParentId={null}
+        liveMode
+        availableMachines={[]}
+        onClose={noop}
+        onSpawn={noop}
+      />,
+    );
+    expect(spawnHtml).toContain('aria-label="运行机器"');
+    expect(spawnHtml).toContain('aria-label="工作目录"');
+    expect(spawnHtml).toContain('aria-haspopup="dialog"');
+
+    const editHtml = renderToStaticMarkup(
+      <EditNodeModal
+        missionId={mission.id}
+        node={node}
+        existingNodes={mission.nodes}
+        liveMode
+        availableMachines={[{ name: 'gpu-01', state: 'connected' }]}
+        onClose={noop}
+        onSave={noop}
+      />,
+    );
+    expect(editHtml).toContain('aria-label="运行机器"');
+    expect(editHtml).toContain('aria-label="工作目录"');
+
+    const restoreHtml = renderToStaticMarkup(
+      <RestoreArchiveModal
+        archive={{
+          archive_id: 'arc-1',
+          mission_id: mission.id,
+          origin_mission_deleted: false,
+          origin_node_id: 'worker-1',
+          title: 'Archived worker',
+          summary: 'Summary',
+          tags: [],
+          kanban_card_id: null,
+          client: 'codex',
+          session_id: 'sid-1',
+          rollout_path: null,
+          mirror_path: null,
+          machine: 'legacy-gpu',
+          workspace_path: '/srv/work/project',
+          effective_workspace_path: '/srv/work/project',
+          isolation: 'none',
+          worktree_preserved: false,
+          model: null,
+          effort: null,
+          resume_mode: 'native',
+          archived_at: '2026-12-30T10:00:00Z',
+        }}
+        missions={[mission]}
+        liveMode
+        availableMachines={[{ name: 'gpu-01', state: 'connected' }]}
+        onConfirm={noop}
+        onClose={noop}
+      />,
+    );
+    expect(restoreHtml).toContain('aria-label="运行机器"');
+    expect(restoreHtml).toContain('aria-haspopup="listbox"');
+    expect(restoreHtml).toContain('legacy-gpu');
+    expect(restoreHtml).toContain('aria-label="工作区路径"');
+    expect(restoreHtml).toContain('aria-haspopup="dialog"');
+
+    const multiMachinePortsHtml = renderToStaticMarkup(
+      <PortsPopover
+        liveMode
+        machines={[
+          { name: 'gpu-01', state: 'connected', target: 'user@gpu-01', via: false },
+          { name: 'gpu-02', state: 'connected', target: 'user@gpu-02', via: false },
+        ]}
+        initialBridge={{
+          apiVersion: 1,
+          clientMachineId: 'm_air',
+          clientDisplayName: 'MacBook Air',
+          activeServerId: 'local',
+          activeServerName: '本机 (Local)',
+          activeServerMode: 'local',
+          isRemoteServer: false,
+          windowLabel: 'main',
+          windowId: 'win-main',
+          capabilities: ['multi_server', 'port_forwarding'],
+        }}
+        initialForwards={[]}
+        initialOpen
+      />,
+    );
+    expect(multiMachinePortsHtml).toContain('aria-label="目标机"');
+    expect(multiMachinePortsHtml).toContain('aria-haspopup="listbox"');
+    expect(multiMachinePortsHtml).not.toContain('<select');
   });
 });

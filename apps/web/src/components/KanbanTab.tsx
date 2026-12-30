@@ -33,11 +33,16 @@ import {
 } from '../utils/missionYaml';
 import { StatusDot } from './StatusBadge';
 import { Select, SelectOption } from './Select';
+import { DirectoryPicker } from './DirectoryPicker';
+import type { DaemonMachineInfo } from '../api/daemonClient';
+import { buildMachineSelectOptions } from '../utils/machineOptions';
 import { RequirementReview, requirementLabel, type UpdateRequirement } from './RequirementReview';
 import { KanbanDagView } from './KanbanDagView';
 
 interface KanbanTabProps {
   mission: Mission;
+  liveMode?: boolean;
+  availableMachines?: DaemonMachineInfo[];
   openTask?: { cardId: string } | null;
   onTaskOpened?: (value: null) => void;
   onUpdateRequirement?: UpdateRequirement;
@@ -83,6 +88,8 @@ const LIFECYCLE_LABELS: Record<NodeLifecycle, string> = {
 
 export const KanbanTab: React.FC<KanbanTabProps> = ({
   mission,
+  liveMode = false,
+  availableMachines = [],
   openTask,
   onTaskOpened,
   onUpdateRequirement,
@@ -1073,14 +1080,25 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                         <div className="grid grid-cols-2 gap-2">
                           <div>
                             <label className="block text-[11px] text-muted mb-1">{tr('目标设备')}</label>
-                            <input
-                              key={`tm-${inspectedCard.id}-v${inspectedCard.version}`}
-                              defaultValue={inspectedCard.tMachine ?? ''}
-                              placeholder={tr('留空由调度决定')}
-                              onBlur={(e) =>
-                                patchCard(inspectedCard, { tMachine: e.target.value.trim() || null })
+                            <Select
+                              size="md"
+                              mono
+                              searchable
+                              allowCustom
+                              customPlaceholder={tr('输入机器名…')}
+                              ariaLabel={tr('目标设备')}
+                              value={inspectedCard.tMachine ?? ''}
+                              options={buildMachineSelectOptions({
+                                machines: availableMachines,
+                                extraMachines: mission.nodes.map((n) => n.hc.machine),
+                                currentMachine: inspectedCard.tMachine ?? '',
+                                emptyOptionLabel: tr('由调度决定'),
+                              })}
+                              onChange={(v) =>
+                                patchCard(inspectedCard, { tMachine: v.trim() || null })
                               }
-                              className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[12px] text-primary placeholder:text-muted"
+                              minMenuWidth={200}
+                              className="w-full"
                             />
                           </div>
                           <div>
@@ -1104,14 +1122,18 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
 
                         <div>
                           <label className="block text-[11px] text-muted mb-1">{tr('目标工作区')}</label>
-                          <input
-                            key={`tw-${inspectedCard.id}-v${inspectedCard.version}`}
-                            defaultValue={inspectedCard.tWorkspace ?? ''}
+                          <DirectoryPicker
+                            size="sm"
+                            ariaLabel={tr('目标工作区')}
+                            value={inspectedCard.tWorkspace ?? ''}
+                            machine={inspectedCard.tMachine || 'local'}
+                            liveMode={liveMode}
+                            allowClear
                             placeholder={tr('留空继承 Mission 工作区')}
-                            onBlur={(e) =>
-                              patchCard(inspectedCard, { tWorkspace: e.target.value.trim() || null })
+                            onChange={(v) =>
+                              patchCard(inspectedCard, { tWorkspace: v.trim() || null })
                             }
-                            className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[12px] text-primary placeholder:text-muted"
+                            className="h-8 bg-surface"
                           />
                         </div>
 
@@ -1345,20 +1367,37 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                     <div>
                       <label className="block text-[11px] text-muted mb-1">{tr('目标设备')}</label>
-                      <input
+                      <Select
+                        size="md"
+                        mono
+                        searchable
+                        allowCustom
+                        customPlaceholder={tr('输入机器名…')}
+                        ariaLabel={tr('目标设备')}
                         value={cardTMachine}
-                        onChange={(e) => setCardTMachine(e.target.value)}
-                        placeholder={tr('留空由调度决定')}
-                        className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[12px] text-primary placeholder:text-muted"
+                        options={buildMachineSelectOptions({
+                          machines: availableMachines,
+                          extraMachines: mission.nodes.map((n) => n.hc.machine),
+                          currentMachine: cardTMachine,
+                          emptyOptionLabel: tr('由调度决定'),
+                        })}
+                        onChange={setCardTMachine}
+                        minMenuWidth={200}
+                        className="w-full"
                       />
                     </div>
                     <div>
                       <label className="block text-[11px] text-muted mb-1">{tr('目标工作区')}</label>
-                      <input
+                      <DirectoryPicker
+                        size="sm"
+                        ariaLabel={tr('目标工作区')}
                         value={cardTWorkspace}
-                        onChange={(e) => setCardTWorkspace(e.target.value)}
+                        machine={cardTMachine || 'local'}
+                        liveMode={liveMode}
+                        allowClear
                         placeholder={tr('留空继承 Mission 工作区')}
-                        className="h-8 w-full rounded-lg border border-hairline bg-surface px-2.5 font-mono-code text-[12px] text-primary placeholder:text-muted"
+                        onChange={setCardTWorkspace}
+                        className="h-8 bg-surface"
                       />
                     </div>
                   </div>

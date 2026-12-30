@@ -1,5 +1,5 @@
 import { tr } from '../i18n';
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Plus, Search } from 'lucide-react';
 
@@ -23,10 +23,12 @@ interface SelectProps {
   mono?: boolean;
   align?: 'left' | 'right';
   className?: string;
+  menuClassName?: string;
   allowCustom?: boolean;
   customPlaceholder?: string;
   searchable?: boolean;
   minMenuWidth?: number;
+  ariaLabel?: string;
 }
 
 export const Select: React.FC<SelectProps> = ({
@@ -40,22 +42,35 @@ export const Select: React.FC<SelectProps> = ({
   mono = false,
   align = 'left',
   className = '',
+  menuClassName = '',
   allowCustom = false,
   customPlaceholder = tr('输入自定义值…'),
   searchable,
   minMenuWidth,
+  ariaLabel,
 }) => {
   const [open, setOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [customDraft, setCustomDraft] = useState('');
-  const [pos, setPos] = useState<{ top: number; left: number; width: number; openUp: boolean }>({
+  const [highlightedIndex, setHighlightedIndex] = useState(-1);
+  const [pos, setPos] = useState<{
+    top: number;
+    left: number;
+    width: number;
+    maxHeight: number;
+    openUp: boolean;
+  }>({
     top: 0,
     left: 0,
     width: 160,
+    maxHeight: 320,
     openUp: false,
   });
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
+  const listRef = useRef<HTMLDivElement>(null);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const customInputRef = useRef<HTMLInputElement>(null);
 
   const showSearch = searchable ?? options.length >= 8;
   const filteredOptions = useMemo(() => {
@@ -72,17 +87,38 @@ export const Select: React.FC<SelectProps> = ({
   const selected = options.find((o) => o.value === value);
   const displayLabel = selected?.label ?? (value ? value : placeholder);
 
-  const updatePosition = () => {
+  const closeMenu = useCallback((restoreFocus = false) => {
+    setOpen(false);
+    if (restoreFocus) {
+      triggerRef.current?.focus();
+    }
+  }, []);
+
+  const selectOption = useCallback(
+    (nextValue: string, restoreFocus = false) => {
+      onChange(nextValue);
+      closeMenu(restoreFocus);
+    },
+    [onChange, closeMenu],
+  );
+
+  const updatePosition = useCallback(() => {
     const el = triggerRef.current;
     if (!el) return;
     const rect = el.getBoundingClientRect();
-    const menuWidth = Math.max(rect.width, minMenuWidth ?? (size === 'xs' ? 144 : 168));
+    const maxViewportWidth = Math.max(120, window.innerWidth - 16);
+    const menuWidth = Math.min(
+      Math.max(rect.width, minMenuWidth ?? (size === 'xs' ? 144 : 168)),
+      maxViewportWidth,
+    );
     const estHeight = Math.min(
       320,
       options.length * 32 + (showSearch ? 42 : 0) + (allowCustom ? 52 : 16),
     );
-    const spaceBelow = window.innerHeight - rect.bottom;
-    const openUp = spaceBelow < estHeight && rect.top > estHeight;
+    const spaceBelow = window.innerHeight - rect.bottom - 8;
+    const spaceAbove = rect.top - 8;
+    const openUp = spaceBelow < estHeight && spaceAbove > spaceBelow;
+    const availableHeight = Math.max(140, Math.min(360, openUp ? spaceAbove - 4 : spaceBelow - 4));
     let left = align === 'right' ? rect.right - menuWidth : rect.left;
     if (left + menuWidth > window.innerWidth - 8) {
       left = Math.max(8, window.innerWidth - menuWidth - 8);
@@ -92,29 +128,99 @@ export const Select: React.FC<SelectProps> = ({
       top: openUp ? rect.top - 4 : rect.bottom + 4,
       left,
       width: menuWidth,
+      maxHeight: availableHeight,
       openUp,
     });
-  };
+  }, [align, allowCustom, minMenuWidth, options.length, showSearch, size]);
+
+  useEffect(() => {
+    if (disabled && open) {
+      setOpen(false);
+    }
+  }, [disabled, open]);
 
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open || disabled) return;
     updatePosition();
-  }, [open, options.length]);
+  }, [open, disabled, options.length, updatePosition]);
+
+  useLayoutEffect(() => {
+    if (!open || disabled) return;
+    if (showSearch) {
+      searchInputRef.current?.focus();
+    } else {
+      menuRef.current?.focus();
+    }
+  }, [open, disabled, showSearch]);
 
   useEffect(() => {
     if (!open) {
       setSearchQuery('');
+      setHighlightedIndex(-1);
       return;
     }
+    const idx = filteredOptions.findIndex((o) => o.value === value);
+    setHighlightedIndex(idx >= 0 ? idx : filteredOptions.length > 0 ? 0 : -1);
+  }, [open, filteredOptions, value]);
+
+  useEffect(() => {
+    if (!open || highlightedIndex < 0) return;
+    const optionEl = listRef.current?.querySelector<HTMLElement>(
+      `[data-option-index="${highlightedIndex}"]`,
+    );
+    optionEl?.scrollIntoView({ block: 'nearest' });
+  }, [open, highlightedIndex]);
+
+  useEffect(() => {
+    if (!open || disabled) return;
+
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as Node;
       if (triggerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
       setOpen(false);
     };
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
+        closeMenu(true);
+        return;
+      }
+      if (e.key === 'Tab') {
         setOpen(false);
+        return;
+      }
+      if (document.activeElement === customInputRef.current) return;
+      if (e.key === 'ArrowDown') {
+        if (filteredOptions.length === 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setHighlightedIndex((prev) => (prev + 1) % filteredOptions.length);
+      } else if (e.key === 'ArrowUp') {
+        if (filteredOptions.length === 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setHighlightedIndex((prev) =>
+          prev <= 0 ? filteredOptions.length - 1 : prev - 1,
+        );
+      } else if (e.key === 'Home' && document.activeElement !== searchInputRef.current) {
+        if (filteredOptions.length === 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setHighlightedIndex(0);
+      } else if (e.key === 'End' && document.activeElement !== searchInputRef.current) {
+        if (filteredOptions.length === 0) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setHighlightedIndex(filteredOptions.length - 1);
+      } else if (e.key === 'Enter') {
+        const picked =
+          highlightedIndex >= 0 ? filteredOptions[highlightedIndex] : filteredOptions[0];
+        if (!picked) return;
+        e.preventDefault();
+        e.stopPropagation();
+        selectOption(picked.value, true);
       }
     };
     const onScrollOrResize = (e: Event) => {
@@ -133,7 +239,7 @@ export const Select: React.FC<SelectProps> = ({
       window.removeEventListener('resize', onScrollOrResize);
       window.removeEventListener('scroll', onScrollOrResize, true);
     };
-  }, [open]);
+  }, [open, disabled, filteredOptions, highlightedIndex, closeMenu, selectOption, updatePosition]);
 
   const sizeClass =
     size === 'xs'
@@ -152,7 +258,7 @@ export const Select: React.FC<SelectProps> = ({
     if (!trimmed) return;
     onChange(trimmed);
     setCustomDraft('');
-    setOpen(false);
+    closeMenu(true);
   };
 
   return (
@@ -161,11 +267,23 @@ export const Select: React.FC<SelectProps> = ({
         ref={triggerRef}
         type="button"
         disabled={disabled}
+        aria-label={ariaLabel}
+        aria-haspopup="listbox"
+        aria-expanded={open && !disabled}
+        title={selected?.title ?? displayLabel}
         onClick={(e) => {
           e.stopPropagation();
           if (!disabled) setOpen((v) => !v);
         }}
-        className={`inline-flex items-center justify-between transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${sizeClass} ${variantClass} ${
+        onKeyDown={(e) => {
+          if (disabled || open) return;
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            e.stopPropagation();
+            setOpen(true);
+          }
+        }}
+        className={`inline-flex min-w-0 items-center justify-between transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${sizeClass} ${variantClass} ${
           mono ? 'font-mono-code' : ''
         } ${open ? 'border-accent' : ''} ${className}`}
       >
@@ -183,23 +301,30 @@ export const Select: React.FC<SelectProps> = ({
       </button>
 
       {open &&
+        !disabled &&
         createPortal(
           <div
             ref={menuRef}
+            tabIndex={-1}
+            data-muho-select-menu="true"
+            onMouseDown={(e) => e.stopPropagation()}
             onClick={(e) => e.stopPropagation()}
             style={{
               position: 'fixed',
               top: pos.top,
               left: pos.left,
               width: pos.width,
+              maxHeight: pos.maxHeight,
               transform: pos.openUp ? 'translateY(-100%)' : undefined,
             }}
-            className="z-[90] overflow-hidden rounded-xl border border-strong bg-surface shadow-xl"
+            className={`z-[1000] flex flex-col overflow-hidden rounded-xl border border-strong bg-surface shadow-xl focus:outline-none ${menuClassName}`}
           >
             {showSearch && (
-              <div className="border-b border-hairline bg-elevated/35 p-1.5 flex items-center gap-1.5">
+              <div className="shrink-0 border-b border-hairline bg-elevated/35 p-1.5 flex items-center gap-1.5">
                 <Search className="h-3 w-3 text-muted shrink-0 ml-1" />
                 <input
+                  ref={searchInputRef}
+                  aria-label={tr('搜索选项')}
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder={tr('搜索…')}
@@ -207,22 +332,31 @@ export const Select: React.FC<SelectProps> = ({
                 />
               </div>
             )}
-            <div className="max-h-56 overflow-y-auto p-1 space-y-0.5">
-              {filteredOptions.map((opt) => {
+            <div
+              ref={listRef}
+              role="listbox"
+              aria-label={ariaLabel}
+              className="min-h-0 flex-1 max-h-56 overflow-y-auto p-1 space-y-0.5"
+            >
+              {filteredOptions.map((opt, idx) => {
                 const active = opt.value === value;
+                const highlighted = idx === highlightedIndex;
                 return (
                   <button
                     key={opt.value}
                     type="button"
+                    role="option"
+                    aria-selected={active}
+                    data-option-index={idx}
                     title={opt.title}
-                    onClick={() => {
-                      onChange(opt.value);
-                      setOpen(false);
-                    }}
+                    onMouseEnter={() => setHighlightedIndex(idx)}
+                    onClick={() => selectOption(opt.value, true)}
                     className={`flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12px] transition-colors cursor-pointer ${
                       active
                         ? 'bg-accent-soft text-primary font-medium'
-                        : 'text-primary hover:bg-elevated'
+                        : highlighted
+                          ? 'bg-elevated text-primary'
+                          : 'text-primary hover:bg-elevated'
                     } ${mono ? 'font-mono-code text-[11.5px]' : ''}`}
                   >
                     <span className="inline-flex items-center gap-2 min-w-0 truncate">
@@ -257,13 +391,16 @@ export const Select: React.FC<SelectProps> = ({
             </div>
 
             {allowCustom && (
-              <div className="border-t border-hairline bg-elevated/35 p-1.5 flex items-center gap-1">
+              <div className="shrink-0 border-t border-hairline bg-elevated/35 p-1.5 flex items-center gap-1">
                 <input
+                  ref={customInputRef}
                   value={customDraft}
                   onChange={(e) => setCustomDraft(e.target.value)}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return;
                     if (e.key === 'Enter') {
                       e.preventDefault();
+                      e.stopPropagation();
                       commitCustom();
                     }
                   }}

@@ -34,6 +34,7 @@ import {
   ThemeId,
 } from '../types/muho';
 import { ModelEffortFields } from './ModelEffortPicker';
+import { DirectoryPicker } from './DirectoryPicker';
 import { Select } from './Select';
 import { StatusDot } from './StatusBadge';
 import { XtermCanvas, XtermCanvasHandle } from './XtermCanvas';
@@ -888,12 +889,15 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
                 <label className="block text-[12px] font-medium text-secondary mb-1">
                   {tr('工作目录')}
                 </label>
-                <input
-                  type="text"
+                <DirectoryPicker
+                  size="sm"
+                  ariaLabel={tr('工作目录')}
                   value={editCwd}
-                  onChange={(e) => setEditCwd(e.target.value)}
+                  machine="local"
+                  liveMode={liveMode}
                   placeholder={muhoHome}
-                  className="h-8 w-full rounded-lg border border-hairline bg-canvas px-2.5 font-mono-code text-[11.5px] text-primary focus:border-accent focus:outline-none"
+                  onChange={setEditCwd}
+                  className="h-8"
                 />
               </div>
             </div>

@@ -17,7 +17,7 @@
   color:var(--dim, var(--text-secondary));
   overflow-wrap:anywhere;
 }
-.paper-link-toggle, .paper-link-row, .paper-link-meta, .paper-link button, .paper-link-ok {
+.paper-link-toggle, .paper-link-row, .paper-link-meta, .paper-link-action, .paper-link-advanced, .paper-link-inline-btn, .paper-link-ok {
   display:flex;
   align-items:center;
   gap:8px;
@@ -39,20 +39,54 @@
 .paper-link-toggle input::before {content:""; display:block; width:15px; height:15px; border-radius:50%; background:white; box-shadow:0 1px 3px #0002; transition:transform .16s}
 .paper-link-toggle input:checked{background:#207255}
 .paper-link-toggle input:checked::before{transform:translateX(15px)}
-.paper-link-row :is(select,input:not([type=checkbox])) {
-  min-width:0; height:37px; padding:0 10px; border-radius:9px;
+.paper-link-row input:not([type=checkbox]),
+.paper-link-options-row input:not([type=checkbox]) {
+  min-width:0; height:36px; padding:0 10px; border-radius:9px;
   color:var(--ink); background:var(--paper); border:1px solid var(--edge);
 }
 .paper-link-row input:not([type=checkbox]){flex:1}
-.paper-link-row select {max-width:43%}
 .paper-link-row input[type=checkbox]{accent-color:#227359}
-.paper-link button {font-size:12px; font-weight:500; cursor:pointer}
-.paper-link button:hover{color:var(--launch-accent, var(--accent))}
+.paper-link-target-row {
+  display: grid;
+  grid-template-columns: minmax(140px, 38%) minmax(0, 1fr);
+  gap: 8px;
+  min-width: 0;
+  align-items: center;
+}
+.paper-link-options-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(150px, 44%);
+  gap: 8px;
+  min-width: 0;
+  align-items: center;
+}
+.paper-link .paper-link-select,
+.paper-link .paper-link-dir {
+  background: var(--paper);
+  border-color: var(--edge);
+  color: var(--ink);
+  border-radius: 9px;
+}
+.paper-link .paper-link-select:hover:not(:disabled),
+.paper-link .paper-link-dir:hover {
+  border-color: var(--launch-card-hover, var(--border-strong));
+}
+.paper-link-action, .paper-link-advanced, .paper-link-inline-btn {
+  font-size:12px; font-weight:500; cursor:pointer;
+}
+.paper-link-action:hover:not(:disabled),
+.paper-link-advanced:hover:not(:disabled),
+.paper-link-inline-btn:hover:not(:disabled) {
+  color:var(--launch-accent, var(--accent));
+}
 .paper-link :disabled{cursor:default;opacity:.6}
-.paper-link-row button{border-radius:9px; height:36px; padding:0 12px; border:1px solid var(--edge)}
+.paper-link-action{
+  flex:none; white-space:nowrap;
+  border-radius:9px; height:36px; padding:0 12px; border:1px solid var(--edge);
+}
 .paper-link small[role=alert]{color:var(--launch-danger,#c6533d)}
 .paper-link-meta {justify-content:space-between;flex-wrap:wrap}
-.paper-link-meta button{text-decoration:underline;text-underline-offset:3px}
+.paper-link-inline-btn{text-decoration:underline;text-underline-offset:3px}
 .paper-link-ok{font-size:12px;color:#348560;overflow-wrap:anywhere}
 .paper-link-advanced {border-top:1px solid var(--edge);padding:11px 0 1px;width:100%}
 .paper-link-advanced span {font-weight:400;text-align:right;color:var(--dim)}
@@ -60,4 +94,10 @@
 .muho-launch-body:has(.paper-link-row) .muho-launch-art{aspect-ratio:2}
 .muho-launch-body:has(.paper-link-row) .muho-launch-templates{margin-bottom:16px}
 @media(max-width:570px){.muho-launch-body:has(.paper-link-row) .muho-launch-art{aspect-ratio:1.85}}
+@media(max-width:520px){
+  .paper-link-target-row,
+  .paper-link-options-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
 @media(prefers-reduced-motion:reduce){.paper-link-toggle input::before{transition:none}}

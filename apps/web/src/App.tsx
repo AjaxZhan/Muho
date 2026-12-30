@@ -7251,6 +7251,8 @@ export const App: React.FC<AppProps> = ({
               {displayActiveTab === 'kanban' && (
                 <KanbanTab
                   mission={displayActiveMission}
+                  liveMode={daemonConnected}
+                  availableMachines={daemonHealth?.machines ?? []}
                   openTask={botCard?.missionId === displayActiveMission.id ? botCard : null}
                   onTaskOpened={setBotCard}
                   onUpdateRequirement={daemonConnected && !isTourActive ? async (cardId, input) => {
@@ -7485,6 +7487,8 @@ export const App: React.FC<AppProps> = ({
         <RestoreArchiveModal
           archive={restoreTargetArchive}
           missions={missions}
+          liveMode={daemonConnected}
+          availableMachines={daemonHealth?.machines ?? []}
           onConfirm={(payload) =>
             handleConfirmRestoreArchive(restoreTargetArchive.archive_id, payload)
           }

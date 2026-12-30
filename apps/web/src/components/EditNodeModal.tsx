@@ -4,6 +4,7 @@ import { X, Save, Bot, Terminal, Check } from 'lucide-react';
 import { getHarnessDotOptions } from '../config/harnesses';
 import { HarnessClient, MuhoNode } from '../types/muho';
 import { DaemonMachineInfo, HerdrSpaceInfo } from '../api/daemonClient';
+import { buildMachineSelectOptions } from '../utils/machineOptions';
 import { ParentNodeSelect } from './ParentNodeSelect';
 import { Select, SelectOption } from './Select';
 import { DirectoryPicker } from './DirectoryPicker';
@@ -76,32 +77,15 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
   const [restartOnSave, setRestartOnSave] = useState(true);
   const [saving, setSaving] = useState(false);
 
-  const machineOptions = useMemo<SelectOption[]>(() => {
-    const map = new Map<string, SelectOption>();
-    map.set('local', { value: 'local', label: 'local', dotClass: 'bg-emerald-500', meta: tr('本机') });
-    for (const m of availableMachines) {
-      map.set(m.name, {
-        value: m.name,
-        label: m.name,
-        dotClass: m.state === 'connected' ? 'bg-emerald-500' : 'bg-rose-500',
-        meta: m.state === 'connected' ? tr('在线') : m.state,
-      });
-    }
-    for (const n of existingNodes) {
-      if (n.hc.machine && !map.has(n.hc.machine)) {
-        map.set(n.hc.machine, { value: n.hc.machine, label: n.hc.machine, dotClass: 'bg-zinc-400' });
-      }
-    }
-    if (machine.trim() && !map.has(machine.trim())) {
-      map.set(machine.trim(), {
-        value: machine.trim(),
-        label: machine.trim(),
-        dotClass: 'bg-zinc-400',
-        meta: tr('自定义'),
-      });
-    }
-    return Array.from(map.values());
-  }, [getLocale(), availableMachines, existingNodes, machine]);
+  const machineOptions = useMemo<SelectOption[]>(
+    () =>
+      buildMachineSelectOptions({
+        machines: availableMachines,
+        extraMachines: existingNodes.map((n) => n.hc.machine),
+        currentMachine: machine,
+      }),
+    [getLocale(), availableMachines, existingNodes, machine],
+  );
 
   const spaceOptions = useMemo<SelectOption[]>(() => {
     const map = new Map<string, SelectOption>();
@@ -246,10 +230,13 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
               <Select
                 size="md"
                 mono
+                searchable
+                ariaLabel={tr('运行机器')}
                 value={machine}
                 options={machineOptions}
                 allowCustom
                 customPlaceholder={tr('输入机器名…')}
+                minMenuWidth={220}
                 onChange={setMachine}
                 className="w-full"
               />
@@ -276,6 +263,7 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
             <div>
               <label className="block text-[11px] text-muted mb-1">{tr('工作目录')}</label>
               <DirectoryPicker
+                ariaLabel={tr('工作目录')}
                 value={workspacePath}
                 machine={machine}
                 liveMode={liveMode}

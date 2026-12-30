@@ -1,8 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, ChevronRight, Leaf, Loader2, Settings2 } from 'lucide-react';
 import { daemonApi, type DaemonMachineInfo } from '../../api/daemonClient';
 import type { OverleafConfig, OverleafBinding } from '../../types/muho';
-import { tr } from '../../i18n';
+import { getLocale, tr } from '../../i18n';
+import { buildMachineSelectOptions } from '../../utils/machineOptions';
+import { DirectoryPicker } from '../DirectoryPicker';
+import { Select, type SelectOption } from '../Select';
 import './binding.css';
 
 export function paperConfig(binding?: OverleafBinding | null): OverleafConfig | null {
@@ -76,6 +79,8 @@ interface Props {
   live: boolean;
 }
 
+const CHECK_INTERVALS = [0, 5, 15, 30, 60] as const;
+
 export function PaperBindingFields({ id, binding, machines = [], config, change, verify, disabled, live }: Props) {
   const [advanced, setAdvanced] = useState(false);
   const [status, setStatus] = useState('');
@@ -83,10 +88,29 @@ export function PaperBindingFields({ id, binding, machines = [], config, change,
   const [busy, setBusy] = useState(false);
   const pending = useRef<AbortController | null>(null);
   const previous = useRef(config);
-  const target = config?.machine ?? 'local';
+  const target = config?.machine?.trim() || 'local';
   const projectUrl = config?.projectUrl;
   const enabled = !!config;
-  const machineNames = new Set(['local', ...machines.map(machine => machine.name), target]);
+  const locale = getLocale();
+  const machineOptions = useMemo<SelectOption[]>(
+    () => buildMachineSelectOptions({ machines, currentMachine: target }),
+    [locale, machines, target],
+  );
+  const intervalOptions = useMemo<SelectOption[]>(() => {
+    const base = CHECK_INTERVALS.map((value) => ({
+      value: String(value),
+      label: value ? tr('每 {0} 分钟检查', value) : tr('手动检查'),
+    }));
+    const current = config?.intervalMinutes;
+    if (current !== undefined && !CHECK_INTERVALS.includes(current as (typeof CHECK_INTERVALS)[number])) {
+      base.push({
+        value: String(current),
+        label: current ? tr('每 {0} 分钟检查', current) : tr('手动检查'),
+      });
+    }
+    return base;
+  }, [locale, config?.intervalMinutes]);
+
   useEffect(() => {
     setError('');
     setStatus('');
@@ -95,7 +119,7 @@ export function PaperBindingFields({ id, binding, machines = [], config, change,
       pending.current?.abort();
       pending.current = null;
     };
-  }, [projectUrl, target, config?.directory,id]);
+  }, [projectUrl, target, config?.directory, id]);
 
   async function connect(login: boolean) {
     if (!config || pending.current) return;
@@ -107,8 +131,10 @@ export function PaperBindingFields({ id, binding, machines = [], config, change,
     try {
       const project = normalizePaper(config, id);
       const result = await verify(project, login, controller.signal, project.directory);
-      const count=result.different?.length ?? 0;
-      if (!controller.signal.aborted) setStatus(count ? result.name+' · '+tr('保留 {0} 份本地修改',count) : result.name);
+      const count = result.different?.length ?? 0;
+      if (!controller.signal.aborted) {
+        setStatus(count ? result.name + ' · ' + tr('保留 {0} 份本地修改', count) : result.name);
+      }
     } catch (err) {
       if (!controller.signal.aborted) setError(err instanceof Error ? err.message : tr('项目验证失败'));
     } finally {
@@ -118,6 +144,7 @@ export function PaperBindingFields({ id, binding, machines = [], config, change,
       }
     }
   }
+
   function toggle() {
     if (config) {
       previous.current = config;
@@ -128,6 +155,15 @@ export function PaperBindingFields({ id, binding, machines = [], config, change,
       });
     }
   }
+
+  function handleMachineChange(nextMachine: string) {
+    if (!config) return;
+    const trimmed = nextMachine.trim();
+    if (!trimmed || trimmed === target) return;
+    change({ ...config, machine: trimmed, directory: '' });
+  }
+
+  const defaultDirPlaceholder = '~/Research/' + (id || 'mission') + '/paper';
 
   return <fieldset className="paper-link" disabled={disabled}>
     <label className="paper-link-toggle">
@@ -144,42 +180,78 @@ export function PaperBindingFields({ id, binding, machines = [], config, change,
       <div className="paper-link-row">
         <input aria-label={tr('项目链接')} type="url" required autoComplete="off" spellCheck={false}
           placeholder="https://www.overleaf.com/project/…" value={config.projectUrl}
-          onChange={event => change({...config, projectUrl:event.target.value})}/>
-        {busy ? <button type="button" onClick={() => pending.current?.abort()}><Loader2 className="animate-spin" size={14}/>{tr('取消')}</button>
-          : <button type="button" onClick={() => void connect(false)} disabled={!live || !projectUrl}>{tr('验证项目')}</button>}
+          onChange={event => change({ ...config, projectUrl: event.target.value })}/>
+        {busy ? <button type="button" className="paper-link-action" onClick={() => pending.current?.abort()}><Loader2 className="animate-spin" size={14}/>{tr('取消')}</button>
+          : <button type="button" className="paper-link-action" onClick={() => void connect(false)} disabled={!live || !projectUrl}>{tr('验证项目')}</button>}
       </div>
       {status && <div className="paper-link-ok"><Check size={14}/>{status}</div>}
       {error && <small role="alert">{error}</small>}
       {binding?.error && !status && !error && <small role="alert">{binding.error}</small>}
-      <div className="paper-link-row">
-        <select aria-label={tr('执行机')} value={target} onChange={e=>change({...config,machine:e.target.value,directory:''})}>
-          {[...machineNames].map(machine=><option key={machine} value={machine}>{machine==='local'?tr('本机'):machine}</option>)}
-        </select>
-        <input aria-label={tr('论文目录')} spellCheck={false} value={config.directory}
-          onChange={e=>change({...config,directory:e.target.value})}
-          placeholder={'~/Research/' + (id || 'mission') + '/paper'}/>
+      <div className="paper-link-target-row">
+        <Select
+          size="md"
+          mono
+          searchable
+          ariaLabel={tr('执行机')}
+          disabled={disabled}
+          value={target}
+          options={machineOptions}
+          onChange={handleMachineChange}
+          minMenuWidth={220}
+          className="w-full h-9 paper-link-select"
+        />
+        <DirectoryPicker
+          size="md"
+          ariaLabel={tr('论文目录')}
+          value={config.directory}
+          machine={target}
+          liveMode={live}
+          disabled={disabled}
+          allowClear
+          placeholder={defaultDirPlaceholder}
+          onChange={(directory) => change({ ...config, directory })}
+          className="paper-link-dir"
+        />
       </div>
       <div className="paper-link-meta">
         <small>{binding ? tr('关联节点') : tr('自动创建节点')} <code>{config.nodeId || 'ol-maintainer'}</code></small>
-        {target==='local' && !busy && <button disabled={!projectUrl} type="button" title={tr('在执行机打开独立登录窗口')} onClick={()=>void connect(true)}>{tr('登录 Overleaf')}</button>}
+        {target === 'local' && !busy && (
+          <button
+            disabled={!projectUrl}
+            type="button"
+            className="paper-link-inline-btn"
+            title={tr('在执行机打开独立登录窗口')}
+            onClick={() => void connect(true)}
+          >
+            {tr('登录 Overleaf')}
+          </button>
+        )}
       </div>
-      <button type="button" aria-expanded={advanced} className="paper-link-advanced" onClick={()=>setAdvanced(!advanced)}>
-        <Settings2 size={14}/>{tr('同步设置')}<span>{config.intervalMinutes ? tr('每 {0} 分钟检查',config.intervalMinutes):tr('手动检查')}</span>
-        <ChevronRight size={15} className={advanced?'rotate-90':''}/>
+      <button type="button" aria-expanded={advanced} className="paper-link-advanced" onClick={() => setAdvanced(!advanced)}>
+        <Settings2 size={14}/>{tr('同步设置')}<span>{config.intervalMinutes ? tr('每 {0} 分钟检查', config.intervalMinutes) : tr('手动检查')}</span>
+        <ChevronRight size={15} className={advanced ? 'rotate-90' : ''}/>
       </button>
       {advanced && <div className="paper-link-options">
-        <div className="paper-link-row">
-          <input aria-label={tr('维护节点 ID')} placeholder="ol-maintainer" value={config.nodeId??''}
-            onChange={e=>change({...config,nodeId:e.target.value})}/>
-          <select aria-label={tr('检查远端')} value={config.intervalMinutes} onChange={e=>{
-            const intervalMinutes=Number(e.target.value);
-            change({...config,intervalMinutes,autoSync:intervalMinutes>0 && config.autoSync});
-          }}>
-            {[0,5,15,30,60].map(value=><option key={value} value={value}>{value ? tr('每 {0} 分钟检查',value):tr('手动检查')}</option>)}
-          </select>
+        <div className="paper-link-options-row">
+          <input aria-label={tr('维护节点 ID')} placeholder="ol-maintainer" value={config.nodeId ?? ''}
+            onChange={e => change({ ...config, nodeId: e.target.value })}/>
+          <Select
+            size="md"
+            searchable={false}
+            ariaLabel={tr('检查远端')}
+            disabled={disabled}
+            value={String(config.intervalMinutes)}
+            options={intervalOptions}
+            onChange={(nextValue) => {
+              const intervalMinutes = Number(nextValue);
+              change({ ...config, intervalMinutes, autoSync: intervalMinutes > 0 && config.autoSync });
+            }}
+            minMenuWidth={180}
+            className="w-full h-9 paper-link-select"
+          />
         </div>
         {!!config.intervalMinutes && <label className="paper-link-row">
-          <input type="checkbox" checked={config.autoSync} onChange={e=>change({...config,autoSync:e.target.checked})}/>
+          <input type="checkbox" checked={config.autoSync} onChange={e => change({ ...config, autoSync: e.target.checked })}/>
           {tr('允许定时同步已批准的版本')}
         </label>}
       </div>}
