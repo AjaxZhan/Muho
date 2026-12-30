@@ -188,7 +188,17 @@ export const Select: React.FC<SelectProps> = ({
         return;
       }
       if (e.key === 'Tab') {
-        setOpen(false);
+        if (allowCustom && !e.shiftKey && document.activeElement !== customInputRef.current) {
+          e.preventDefault();
+          customInputRef.current?.focus();
+          return;
+        }
+        if (e.shiftKey && showSearch && document.activeElement === customInputRef.current) {
+          e.preventDefault();
+          searchInputRef.current?.focus();
+          return;
+        }
+        closeMenu(true);
         return;
       }
       if (document.activeElement === customInputRef.current) return;
@@ -217,10 +227,9 @@ export const Select: React.FC<SelectProps> = ({
       } else if (e.key === 'Enter') {
         const picked =
           highlightedIndex >= 0 ? filteredOptions[highlightedIndex] : filteredOptions[0];
-        if (!picked) return;
         e.preventDefault();
         e.stopPropagation();
-        selectOption(picked.value, true);
+        if (picked) selectOption(picked.value, true);
       }
     };
     const onScrollOrResize = (e: Event) => {

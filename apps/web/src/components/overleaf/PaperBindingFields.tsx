@@ -201,6 +201,7 @@ export function PaperBindingFields({ id, binding, machines = [], config, change,
           className="w-full h-9 paper-link-select"
         />
         <DirectoryPicker
+          selectOnNavigate={false}
           size="md"
           ariaLabel={tr('论文目录')}
           value={config.directory}

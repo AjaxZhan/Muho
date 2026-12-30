@@ -32,6 +32,8 @@ interface DirectoryPickerProps {
   ariaLabel?: string;
   className?: string;
   allowClear?: boolean;
+  /** Immediate selection is retained for the original Node workspace picker. */
+  selectOnNavigate?: boolean;
   onChange: (path: string) => void;
 }
 
@@ -75,6 +77,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
   ariaLabel,
   className = '',
   allowClear = false,
+  selectOnNavigate = true,
   onChange,
 }) => {
   const [open, setOpen] = useState(false);
@@ -134,7 +137,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
         } else {
           setNotice(null);
         }
-        if (options?.commitOnSuccess) {
+        if (options?.commitOnSuccess && !res.fallback_from) {
           onChange(res.path);
         }
         return res;
@@ -241,7 +244,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
   useEffect(() => {
     if (!open || disabled || !liveMode) return;
     setCreating(false);
-    void loadDirectory(value || undefined, showHidden);
+    void loadDirectory(value || undefined);
 
     const onDown = (e: MouseEvent) => {
       const target = e.target as Node;
@@ -282,7 +285,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
       window.removeEventListener('scroll', onScrollOrResize, true);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, machine, showHidden, disabled, liveMode]);
+  }, [open, machine, disabled, liveMode]);
 
   const filteredDirs = useMemo(() => {
     const dirs = listing?.dirs ?? [];
@@ -312,9 +315,9 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
         setError(tr('无权限访问目录 "{0}"', dir.path));
         return;
       }
-      void loadDirectory(dir.path, showHidden, { commitOnSuccess: true });
+      void loadDirectory(dir.path, showHidden, { commitOnSuccess: selectOnNavigate });
     },
-    [loadDirectory, showHidden],
+    [loadDirectory, showHidden, selectOnNavigate],
   );
 
   const breadcrumbs = useMemo(
@@ -460,7 +463,10 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
 
               <button
                 type="button"
-                onClick={() => setShowHidden((v) => !v)}
+                onClick={() => {
+                  setShowHidden(!showHidden);
+                  void loadDirectory(listing?.path || value || undefined, !showHidden);
+                }}
                 title={showHidden ? tr('隐藏点目录') : tr('显示隐藏目录')}
                 className={`flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors cursor-pointer ${
                   showHidden
@@ -502,6 +508,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
                   } else if (e.key === 'Enter') {
                     e.preventDefault();
                     e.stopPropagation();
+                    if (loading) return;
                     const picked =
                       highlightedIdx >= 0
                         ? filteredDirs[highlightedIdx]
@@ -510,7 +517,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
                           : undefined;
                     if (picked) {
                       handleOpenDir(picked);
-                    } else if (listing?.path) {
+                    } else if (listing?.path && !filterText.trim()) {
                       onChange(listing.path);
                       closePicker(true);
                     }

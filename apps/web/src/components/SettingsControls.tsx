@@ -124,28 +124,34 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
   </div>
 );
 
-function handleRadioArrowKey<T extends string>(
-  e: React.KeyboardEvent,
-  enabledValues: readonly T[],
-  currentValue: T,
-  onChange: (next: T) => void,
+function radioTabStop<T extends string>(
+  options: readonly { value: T; disabled?: boolean }[],
+  value: T,
 ) {
-  if (enabledValues.length < 2) return;
-  if (
-    e.key !== 'ArrowRight' &&
-    e.key !== 'ArrowDown' &&
-    e.key !== 'ArrowLeft' &&
-    e.key !== 'ArrowUp'
-  ) {
-    return;
-  }
-  e.preventDefault();
-  const idx = enabledValues.indexOf(currentValue);
-  const delta = e.key === 'ArrowRight' || e.key === 'ArrowDown' ? 1 : -1;
-  const nextIndex = idx < 0 ? 0 : (idx + delta + enabledValues.length) % enabledValues.length;
-  const next = enabledValues[nextIndex];
-  if (next !== undefined) {
-    onChange(next);
+  return options.some(opt => opt.value === value && !opt.disabled)
+    ? value
+    : options.find(opt => !opt.disabled)?.value;
+}
+
+// Navigate the visible choices in DOM order, including filtered lists.
+export function handleRadioArrowKey(event: React.KeyboardEvent<HTMLButtonElement>) {
+  const forward = event.key === 'ArrowRight' || event.key === 'ArrowDown';
+  const backward = event.key === 'ArrowLeft' || event.key === 'ArrowUp';
+  if (!forward && !backward && event.key !== 'Home' && event.key !== 'End') return;
+
+  const group = event.currentTarget.closest('[role="radiogroup"]');
+  if (!group) return;
+  const choices = Array.from(group.querySelectorAll<HTMLButtonElement>('button[role="radio"]:enabled'));
+  if (!choices.length) return;
+  event.preventDefault();
+  let index = choices.indexOf(event.currentTarget);
+  if (event.key === 'Home') index = 0;
+  else if (event.key === 'End') index = choices.length - 1;
+  else index = (index + (forward ? 1 : -1) + choices.length) % choices.length;
+  const next = choices[index];
+  if (next && next !== event.currentTarget) {
+    next.focus();
+    next.click();
   }
 }
 
@@ -182,10 +188,7 @@ export function SegmentedControl<T extends string>({
   wrap = false,
   className = '',
 }: SegmentedControlProps<T>) {
-  const enabledValues = useMemo(
-    () => options.filter((o) => !o.disabled).map((o) => o.value),
-    [options],
-  );
+  const tabStop = radioTabStop(options, value);
   const padCls = size === 'sm' ? 'px-2.5 py-1 text-[12px]' : 'px-3 py-1.5 text-[12.5px]';
 
   return (
@@ -205,15 +208,14 @@ export function SegmentedControl<T extends string>({
             type="button"
             role="radio"
             aria-checked={active}
+            tabIndex={opt.value === tabStop ? 0 : -1}
             lang={opt.lang}
             title={opt.title}
             disabled={isDisabled}
             onClick={() => {
               if (!isDisabled) onChange(opt.value);
             }}
-            onKeyDown={(e) => {
-              if (!disabled) handleRadioArrowKey(e, enabledValues, opt.value, onChange);
-            }}
+            onKeyDown={handleRadioArrowKey}
             className={`${
               fullWidth ? 'flex-1 justify-center' : ''
             } inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-[var(--accent)] ${padCls} ${
@@ -282,10 +284,7 @@ export function OptionCardGroup<T extends string>({
   disabled = false,
   className = '',
 }: OptionCardGroupProps<T>) {
-  const enabledValues = useMemo(
-    () => options.filter((o) => !o.disabled).map((o) => o.value),
-    [options],
-  );
+  const tabStop = radioTabStop(options, value);
   const gridCls =
     columns === 4
       ? 'grid-cols-2 sm:grid-cols-4'
@@ -308,13 +307,12 @@ export function OptionCardGroup<T extends string>({
             type="button"
             role="radio"
             aria-checked={active}
+            tabIndex={opt.value === tabStop ? 0 : -1}
             disabled={isDisabled}
             onClick={() => {
               if (!isDisabled) onChange(opt.value);
             }}
-            onKeyDown={(e) => {
-              if (!disabled) handleRadioArrowKey(e, enabledValues, opt.value, onChange);
-            }}
+            onKeyDown={handleRadioArrowKey}
             className={`group relative flex items-start gap-3 rounded-xl border p-3 text-left transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-[var(--accent)] ${
               active
                 ? 'border-accent bg-accent-soft/75 ring-1 ring-[var(--accent-border)]'
@@ -413,7 +411,7 @@ export function SelectableChipGroup<T extends string>({
   const showSearch = options.length > searchThreshold;
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = showSearch ? query.trim().toLowerCase() : '';
     if (!q) return options;
     return options.filter(
       (opt) =>
@@ -421,12 +419,9 @@ export function SelectableChipGroup<T extends string>({
         opt.value.toLowerCase().includes(q) ||
         (opt.sublabel?.toLowerCase().includes(q) ?? false),
     );
-  }, [options, query]);
+  }, [options, query, showSearch]);
 
-  const enabledValues = useMemo(
-    () => filtered.filter((o) => !o.disabled).map((o) => o.value),
-    [filtered],
-  );
+  const tabStop = radioTabStop(filtered, value);
 
   const sizeCls =
     size === 'xs'
@@ -450,6 +445,9 @@ export function SelectableChipGroup<T extends string>({
             value={query}
             disabled={disabled}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.preventDefault();
+            }}
             placeholder={searchPlaceholder ?? tr('筛选选项…')}
             className="min-w-0 flex-1 bg-transparent text-[12px] text-primary placeholder:text-muted focus:outline-none"
           />
@@ -484,14 +482,13 @@ export function SelectableChipGroup<T extends string>({
               type="button"
               role="radio"
               aria-checked={active}
+              tabIndex={opt.value === tabStop ? 0 : -1}
               title={opt.title ?? opt.label}
               disabled={isDisabled}
               onClick={() => {
                 if (!isDisabled) onChange(opt.value);
               }}
-              onKeyDown={(e) => {
-                if (!disabled) handleRadioArrowKey(e, enabledValues, opt.value, onChange);
-              }}
+              onKeyDown={handleRadioArrowKey}
               className={`inline-flex max-w-full items-center border transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-[var(--accent)] ${
                 layout === 'grid' ? 'w-full justify-between text-left' : ''
               } ${sizeCls} ${mono ? 'font-mono-code' : ''} ${
@@ -561,7 +558,7 @@ export const MultiSelectTagList: React.FC<MultiSelectTagListProps> = ({
   const showSearch = options.length > searchThreshold;
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = showSearch ? query.trim().toLowerCase() : '';
     if (!q) return options;
     return options.filter(
       (opt) =>
@@ -569,7 +566,7 @@ export const MultiSelectTagList: React.FC<MultiSelectTagListProps> = ({
         opt.value.toLowerCase().includes(q) ||
         (opt.sublabel?.toLowerCase().includes(q) ?? false),
     );
-  }, [options, query]);
+  }, [options, query, showSearch]);
 
   const toggleValue = (val: string) => {
     if (disabled) return;
@@ -626,6 +623,9 @@ export const MultiSelectTagList: React.FC<MultiSelectTagListProps> = ({
             value={query}
             disabled={disabled}
             onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') e.preventDefault();
+            }}
             placeholder={searchPlaceholder ?? tr('筛选选项…')}
             className="min-w-0 flex-1 bg-transparent text-[12px] text-primary placeholder:text-muted focus:outline-none"
           />
@@ -710,7 +710,7 @@ export const HarnessSelector: React.FC<HarnessSelectorProps> = ({
   <div
     role="radiogroup"
     aria-label={ariaLabel}
-    className={`grid grid-cols-2 sm:grid-cols-4 gap-2 ${className}`}
+    className={`grid grid-cols-[repeat(auto-fit,minmax(min(100%,150px),1fr))] gap-2 ${className}`}
   >
     {HARNESS_CLIENTS.map((id) => {
       const meta = HARNESS_UI_META[id];
@@ -721,11 +721,11 @@ export const HarnessSelector: React.FC<HarnessSelectorProps> = ({
           type="button"
           role="radio"
           aria-checked={active}
+          tabIndex={active || (!HARNESS_CLIENTS.includes(value) && HARNESS_CLIENTS[0] === id) ? 0 : -1}
+          title={meta.displayName}
           disabled={disabled}
           onClick={() => onChange(id)}
-          onKeyDown={(e) => {
-            if (!disabled) handleRadioArrowKey(e, HARNESS_CLIENTS, id, onChange);
-          }}
+          onKeyDown={handleRadioArrowKey}
           className={`group relative flex items-center gap-2.5 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed focus-visible:outline-2 focus-visible:outline-offset-[-1px] focus-visible:outline-[var(--accent)] ${
             compact ? 'px-2.5 py-2' : 'px-3 py-2.5'
           } ${

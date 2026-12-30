@@ -134,7 +134,6 @@ export function MemoryLocations({
       subtitle={tr('若 Studio 与服务地址不同，请复制目录到 Studio 文件系统中打开。')}
       noPadding
     >
-      {/* Direct Mission Selector (chips or searchable bounded list — no dropdown) */}
       {missions.length > 0 && (
         <div className="border-b border-hairline bg-canvas/45 px-4 py-3 sm:px-5 space-y-2">
           <div className="text-[11.5px] font-medium text-muted">{tr('当前 Mission')}</div>

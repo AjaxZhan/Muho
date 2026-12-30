@@ -1123,8 +1123,10 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                         <div>
                           <label className="block text-[11px] text-muted mb-1">{tr('目标工作区')}</label>
                           <DirectoryPicker
+                            selectOnNavigate={false}
                             size="sm"
                             ariaLabel={tr('目标工作区')}
+                            key={inspectedCard.id}
                             value={inspectedCard.tWorkspace ?? ''}
                             machine={inspectedCard.tMachine || 'local'}
                             liveMode={liveMode}
@@ -1381,7 +1383,10 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                           currentMachine: cardTMachine,
                           emptyOptionLabel: tr('由调度决定'),
                         })}
-                        onChange={setCardTMachine}
+                        onChange={(next) => {
+                          if (next !== cardTMachine) setCardTWorkspace('');
+                          setCardTMachine(next);
+                        }}
                         minMenuWidth={200}
                         className="w-full"
                       />
@@ -1389,6 +1394,7 @@ export const KanbanTab: React.FC<KanbanTabProps> = ({
                     <div>
                       <label className="block text-[11px] text-muted mb-1">{tr('目标工作区')}</label>
                       <DirectoryPicker
+                        selectOnNavigate={false}
                         size="sm"
                         ariaLabel={tr('目标工作区')}
                         value={cardTWorkspace}

@@ -890,8 +890,10 @@ export const OperatorWorkbench: React.FC<OperatorWorkbenchProps> = ({
                   {tr('工作目录')}
                 </label>
                 <DirectoryPicker
+                  selectOnNavigate={false}
                   size="sm"
                   ariaLabel={tr('工作目录')}
+                  allowClear
                   value={editCwd}
                   machine="local"
                   liveMode={liveMode}

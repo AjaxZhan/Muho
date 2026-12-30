@@ -205,9 +205,6 @@ export function OpenVikingPanel({
             <span>OpenViking</span>
           </span>
         }
-        description={tr(
-          '跨会话记住你的工作偏好与 Mission 上下文，支持多执行机安装与目录直达。',
-        )}
         actions={
           connected && (!status || error) ? (
             <button
@@ -232,7 +229,6 @@ export function OpenVikingPanel({
       {connected && (
         <>
           <MemoryMachinePanel
-            key={machine}
             machine={machine}
             machines={machines}
             state={machineState}
@@ -255,6 +251,7 @@ export function OpenVikingPanel({
                 : undefined
             }
             onChange={(name) => {
+              if (name === machine) return;
               setMachine(name);
               setMachineState(undefined);
             }}
@@ -272,7 +269,6 @@ export function OpenVikingPanel({
 
           {status && (machineState?.online || status.enabled || managed) && (
             <MemoryLocations
-              key={mission}
               missions={missions}
               mission={mission}
               status={status}

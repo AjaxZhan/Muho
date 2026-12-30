@@ -80,10 +80,11 @@ export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
   }, [getLocale(), archive, client, fallbackBootstrap, machine, workspacePath]);
 
   const isNative = fallbackReason === null;
+  const missingWorkspace = machine !== archive.machine && !workspacePath.trim();
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!missionId || !nodeId.trim()) return;
+    if (!missionId || !nodeId.trim() || missingWorkspace) return;
     setRestoring(true);
     try {
       await onConfirm({
@@ -237,7 +238,11 @@ export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
                 ariaLabel={tr('运行机器')}
                 value={machine}
                 options={machineOptions}
-                onChange={setMachine}
+                onChange={(next) => {
+                  if (machine === next) return;
+                  setMachine(next);
+                  setWorkspacePath(next === archive.machine ? archive.workspace_path : '');
+                }}
                 minMenuWidth={220}
                 className="w-full h-9"
               />
@@ -247,6 +252,7 @@ export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
           <div>
             <label className="block text-[12px] font-medium text-secondary mb-1">{tr('工作区路径')}</label>
             <DirectoryPicker
+              selectOnNavigate={false}
               size="md"
               ariaLabel={tr('工作区路径')}
               value={workspacePath}
@@ -275,7 +281,7 @@ export const RestoreArchiveModal: React.FC<RestoreArchiveModalProps> = ({
             </button>
             <button
               type="submit"
-              disabled={restoring || !missionId}
+              disabled={restoring || !missionId || missingWorkspace}
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent px-4 text-[13px] font-medium hover:opacity-90 disabled:opacity-50 cursor-pointer"
             >
               <RotateCcw className="h-3.5 w-3.5" />

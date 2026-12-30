@@ -3108,7 +3108,6 @@ export const english = {
   '待连接服务': 'Connection required',
   '搜索执行机…': 'Search machines…',
   '搜索 Mission…': 'Search Missions…',
-  '跨会话记住你的工作偏好与 Mission 上下文，支持多执行机安装与目录直达。': 'Remember your preferences and Mission context across sessions, with multi-machine setup and direct folder access.',
   'Bot 已启用': 'Bot enabled',
   'Bot 未启用': 'Bot disabled',
   '未保存更改': 'Unsaved changes',

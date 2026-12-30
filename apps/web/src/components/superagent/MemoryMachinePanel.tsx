@@ -18,7 +18,7 @@ import { HARNESS_CLIENTS, HARNESS_UI_META } from '../../config/harnesses';
 import { tr } from '../../i18n';
 import { invokeLocalOpenUrl, isTauriDesktop } from '../../utils/desktopBridge';
 import { NodeAppIcon } from '../NodeAppIcon';
-import { OptionCardGroup, SelectableChipGroup, SettingsCard } from '../SettingsControls';
+import { handleRadioArrowKey, OptionCardGroup, SelectableChipGroup, SettingsCard } from '../SettingsControls';
 
 const button =
   'inline-flex items-center justify-center gap-1.5 rounded-lg border border-hairline bg-surface px-3 py-1.5 text-[12px] font-medium text-secondary hover:bg-elevated hover:text-primary disabled:opacity-50 transition-colors cursor-pointer';
@@ -106,11 +106,6 @@ function SetupStep({
               {isCurrent && (
                 <span className="rounded-full bg-accent-soft px-2 py-0.5 text-[10.5px] font-semibold text-accent">
                   {tr('下一步')}
-                </span>
-              )}
-              {isDone && (
-                <span className="rounded-full bg-emerald-500/12 px-2 py-0.5 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300">
-                  {tr('已完成')}
                 </span>
               )}
             </div>
@@ -247,6 +242,11 @@ export function MemoryMachinePanel({
   }
 
   useEffect(() => {
+    setSelected(undefined);
+    setProvider('cloud');
+    setEndpoint('');
+    setCopied(false);
+    setCopiedLocalCmd(false);
     void run({ action: 'inspect', machine });
     return () => {
       sequence.current++;
@@ -345,7 +345,6 @@ export function MemoryMachinePanel({
         }
         noPadding
       >
-        {/* Execution Machine direct chip selector (no dropdown) */}
         {machines.length > 1 && (
           <div className="border-b border-hairline bg-canvas/45 px-4 py-3 sm:px-5 space-y-2">
             <div className="text-[11.5px] font-medium text-muted">{tr('执行机')}</div>
@@ -401,7 +400,8 @@ export function MemoryMachinePanel({
                           type="button"
                           role="radio"
                           aria-checked={active}
-                          aria-pressed={active}
+                          tabIndex={active ? 0 : -1}
+                          onKeyDown={handleRadioArrowKey}
                           disabled={!!busy}
                           onClick={() => {
                             setSelected(client);
