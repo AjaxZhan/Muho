@@ -75,6 +75,8 @@ import {
 import { isMacPlatform } from '../utils/terminalLinks';
 import { shortHost, StatusDot } from './StatusBadge';
 import { NodeTerminalPanel } from './NodeTerminalPanel';
+const PaperWorkspace = React.lazy(() => import('./overleaf/PaperWorkspace'));
+const PaperSyncControls = React.lazy(() => import('./overleaf/PaperSyncControls'));
 import type { PtyPresentationState } from './XtermCanvas';
 import { MissionLogPanel } from './MissionLogPanel';
 import { ConstellationView } from './topology/ConstellationView';
@@ -409,6 +411,7 @@ export interface TopologyConsoleTabProps {
   glossaryContextLines?: number;
   onCaptureGlossaryTerm?: (capture: TerminalTermCapture) => void;
   onOpenSystemUpdates?: () => void;
+  onPaperSettings?: () => void;
   forceLogPanelOpen?: boolean;
   onNodePtyPresentationChange?: (nodeId: string, state: PtyPresentationState) => void;
   onNodeUserInteraction?: (nodeId: string) => void;
@@ -756,6 +759,7 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
   glossaryContextLines = 8,
   onCaptureGlossaryTerm,
   onOpenSystemUpdates,
+  onPaperSettings,
   forceLogPanelOpen = false,
   onNodePtyPresentationChange,
   onNodeUserInteraction,
@@ -1917,20 +1921,9 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
             positioned && (!isMultiPane || positioned.leaf.id === effectiveFocusedLeafId),
           );
           const isZoomedPane = Boolean(positioned && zoomedLeaf?.id === positioned.leaf.id);
-          return (
-            <div
-              key={`${mission.id}:${nodeId}`}
-              data-pane-leaf={positioned?.leaf.id}
-              style={positioned ? rectToAbsoluteStyle(positioned.rect) : undefined}
-              onMouseDown={
-                positioned ? () => onFocusLeaf?.(positioned.leaf.id) : undefined
-              }
-              className={
-                isVisible
-                  ? 'flex min-w-0 min-h-0 flex-col overflow-hidden bg-canvas'
-                  : 'hidden'
-              }
-            >
+          const binding = mission.template === 'research' && mission.overleaf?.state === 'ready' &&
+            mission.overleaf.nodeId === nodeId ? mission.overleaf : null;
+          const terminal = (
               <NodeTerminalPanel
                 missionId={mission.id}
                 node={tabNode}
@@ -2002,6 +1995,27 @@ export const TopologyConsoleTab: React.FC<TopologyConsoleTabProps> = ({
                 onCaptureGlossaryTerm={onCaptureGlossaryTerm}
                 onOpenSystemUpdates={onOpenSystemUpdates}
               />
+          );
+          return (
+            <div
+              key={`${mission.id}:${nodeId}`}
+              data-pane-leaf={positioned?.leaf.id}
+              style={positioned ? rectToAbsoluteStyle(positioned.rect) : undefined}
+              onMouseDown={positioned ? () => onFocusLeaf?.(positioned.leaf.id) : undefined}
+              className={isVisible ? 'flex min-w-0 min-h-0 flex-col overflow-hidden bg-canvas' : 'hidden'}
+            >
+              {binding ? (
+                <React.Suspense fallback={<div className="flex-1 bg-canvas animate-pulse"/>}>
+                  <div data-paper-workspace className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+                    <PaperWorkspace key={binding.generation} missionId={mission.id} nodeId={nodeId}
+                      visible={isVisible} generation={binding.generation} rootDoc={binding.rootDoc}
+                      actions={<PaperSyncControls missionId={mission.id} nodeId={nodeId}
+                        generation={binding.generation} visible={isVisible} onReconnect={onPaperSettings}/>}>
+                      {terminal}
+                    </PaperWorkspace>
+                  </div>
+                </React.Suspense>
+              ) : terminal}
             </div>
           );
         })}

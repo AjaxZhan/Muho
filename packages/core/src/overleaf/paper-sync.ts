@@ -24,6 +24,7 @@ export interface PaperSyncContext {
   generation: string;
   expectedAccount?: OverleafAccountIdentity;
   signal?: AbortSignal;
+  assertCurrent?: () => void;
 }
 type LocalContext = Omit<PaperSyncContext, 'credential'> & { credential?: OverleafCredentialInput };
 
@@ -59,6 +60,7 @@ async function locked<T>(ctx: LocalContext, run: (store: PaperStore) => Promise<
   const { generation, signal } = ctx;
   const assertActive = () => {
     signal?.throwIfAborted();
+    ctx.assertCurrent?.();
     if (ctx.generation !== generation || ctx.signal !== signal)
       throw new Error('Paper binding changed');
   };

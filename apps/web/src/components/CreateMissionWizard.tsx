@@ -12,14 +12,18 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { KnowledgeLink, Mission, MissionTemplate } from '../types/muho';
+import { KnowledgeLink, Mission, MissionTemplate, type OverleafConfig } from '../types/muho';
+import { type DaemonMachineInfo } from '../api/daemonClient';
+import { normalizePaper, PaperBindingFields } from './overleaf/PaperBindingFields';
 import { isValidMissionId, suggestMissionId } from '../utils/missionId';
 import { nowTimeStr } from '../utils/missionYaml';
 
 interface CreateMissionWizardProps {
   existingMissionIds: string[];
   onClose: () => void;
-  onCreate: (mission: Mission) => Promise<void> | void;
+  onCreate: (mission: Mission, overleaf?: OverleafConfig) => Promise<void> | void;
+  liveMode?: boolean;
+  machines?: DaemonMachineInfo[];
   onOpenOperator?: () => void;
 }
 
@@ -31,7 +35,10 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
   onClose,
   onCreate,
   onOpenOperator,
+  liveMode = false,
+  machines,
 }) => {
+  const [paper, setPaper] = useState<OverleafConfig | null>(null);
   const [template, setTemplate] = useState<MissionTemplate>('general');
   const [missionName, setMissionName] = useState('');
   const [customId, setCustomId] = useState('');
@@ -132,7 +139,8 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
     setError('');
     setSubmitting(true);
     try {
-      await onCreate(newMission);
+      const config = template === 'research' && paper ? normalizePaper(paper, resolvedId) : undefined;
+      await onCreate(newMission, config);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       if (/already exists|archived|invalid mission id/i.test(msg)) {
@@ -275,6 +283,10 @@ export const CreateMissionWizard: React.FC<CreateMissionWizardProps> = ({
               />
             </label>
 
+            {template === 'research' && (
+              <PaperBindingFields id={effectiveId} config={paper} change={setPaper}
+                live={liveMode} machines={machines} disabled={submitting}/>
+            )}
             <button
               type="button"
               aria-expanded={showDetails}

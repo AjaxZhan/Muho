@@ -556,6 +556,24 @@ export function getNodeDisplayStatus(
 
 export type MissionTemplate = 'general' | 'research';
 
+export interface OverleafConfig {
+  projectUrl: string;
+  machine: string;
+  directory: string;
+  nodeId?: string;
+  intervalMinutes: number;
+  autoSync: boolean;
+}
+
+export interface OverleafBinding extends OverleafConfig {
+  nodeId: string;
+  generation: string;
+  state: 'pending' | 'ready' | 'paused' | 'error';
+  projectName?: string;
+  rootDoc?: string;
+  error?: string;
+}
+
 export function normalizeMissionTemplate(value: unknown): MissionTemplate {
   return value === 'research' ? 'research' : 'general';
 }
@@ -566,6 +584,8 @@ export interface Mission {
   id: string;
   name: string;
   template?: MissionTemplate;
+  overleaf?: OverleafBinding | null;
+  status?: 'active' | 'paused';
   background: string;
   agentsMd: string;
   knowledge: KnowledgeLink[];

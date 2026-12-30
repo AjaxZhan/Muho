@@ -28,7 +28,7 @@ const DICTIONARY = {
   // Prompt bar
   'prompt.title': { 'zh-CN': '论文有 {0} 处修改', en: '{0} paper changes' },
   'prompt.titleSingle': { 'zh-CN': '论文有新修改', en: 'Paper updated' },
-  'prompt.subtitle': { 'zh-CN': '查看差异后确认同步', en: 'Review before syncing' },
+  'prompt.subtitle': { 'zh-CN': '现在同步到 Overleaf 吗？', en: 'Sync to Overleaf now?' },
   'prompt.dirtyHint': { 'zh-CN': '编辑器有未保存修改，同步前请先保存', en: 'Save editor changes before syncing' },
   'prompt.later': { 'zh-CN': '稍后', en: 'Later' },
   'prompt.reviewAndSync': { 'zh-CN': '查看并同步', en: 'Review & sync' },

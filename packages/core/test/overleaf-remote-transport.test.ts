@@ -15,6 +15,8 @@ import {
 } from 'node:fs';
 import { basename, join } from 'node:path';
 import { MockHcClient } from '@muho/hc-client';
+import AdmZip from 'adm-zip';
+import { defaultOlcliConfigPath } from '../src/overleaf/credentials.ts';
 import { paperTarget } from '../src/overleaf/remote-build.ts';
 import * as command from '../src/overleaf/remote-commands.ts';
 import { PART_BYTES } from '../src/overleaf/remote-protocol.ts';
@@ -342,4 +344,102 @@ describe.skipIf(process.platform === 'win32')('remote paper transport on isolate
     expect(existsSync(join(home, 'published'))).toBe(false);
     expect(jobs()).toEqual([]);
   }, 10000);
+
+  test('production worker authenticates, installs and checkpoints only in the remote home', async () => {
+    const actual = new PaperRemoteTransport(hc, { tmpDir: temp, prebuiltDir: '' });
+    const projectId = '1234567890abcdef12345678';
+    const doc = { _id: 'rootDoc', name: 'main.tex' };
+    const project = {
+      _id: projectId,
+      name: 'Test',
+      rootDoc_id: doc._id,
+      rootFolder: [{ _id: 'root', name: 'rootFolder', docs: [doc], fileRefs: [], folders: [] }],
+    };
+    const archive = new AdmZip();
+    archive.addFile(doc.name, 'First draft');
+    let reply = '';
+    const testService = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      async fetch(req) {
+        if (!req.headers.get('cookie')?.includes('only-for-target-fixture'))
+          return new Response('', { status: 401 });
+        const path = new URL(req.url).pathname;
+        if (path === '/project')
+          return new Response(
+            '<meta name="ol-csrfToken" content="fixture"><meta name="ol-user_id" content="test">',
+          );
+        if (path === '/project/' + projectId)
+          return new Response(`<meta name="ol-project" content='${JSON.stringify(project)}'>`);
+        if (path.endsWith('/download/zip')) return new Response(new Uint8Array(archive.toBuffer()));
+        if (path === '/socket.io/1/') {
+          reply =
+            '5:::' +
+            JSON.stringify({
+              name: 'joinProjectResponse',
+              args: [{ project, permissionsLevel: 'owner' }],
+            });
+          return new Response('sid:60:60:xhr-polling');
+        }
+        if (path.endsWith('/xhr-polling/sid')) {
+          if (req.method === 'GET') return new Response(reply);
+          const ack = (await req.text()).match(/^5:(\d+)\+::.*joinDoc/);
+          if (ack)
+            reply =
+              '6:::' + ack[1] + '+' + JSON.stringify([null, ['First draft'], 1, { ops: [] }, {}]);
+          return new Response('1');
+        }
+        return new Response('', { status: 404 });
+      },
+    });
+    const send = <T>(job: unknown) =>
+      actual.request<T>('paper', { serverId: 'integration-test', job });
+    try {
+      const directory = await send<string>({ type: 'directory', directory: '~/research/paper' });
+      expect(directory).toBe(join(home, 'research/paper'));
+      await expect(
+        send({ type: 'directory', directory: '~/research/../outside' }),
+      ).rejects.toThrow();
+      const file = defaultOlcliConfigPath(process.platform, home, {});
+      mkdirSync(join(file, '..'), { recursive: true });
+      writeFileSync(
+        file,
+        JSON.stringify({
+          baseUrl: testService.url.origin,
+          sessionCookie: 'only-for-target-fixture',
+        }),
+        { mode: 0o600 },
+      );
+      const projectUrl = testService.url.origin + '/project/' + projectId;
+      const target = {
+        id: 'test',
+        binding: {
+          projectUrl,
+          directory,
+          machine: 'paper',
+          generation: 'one',
+          nodeId: 'writer',
+          state: 'ready',
+          intervalMinutes: 15,
+          autoSync: false,
+        },
+      };
+      expect(await send({ type: 'verify', projectUrl })).toMatchObject({ name: 'Test' });
+      expect(await send({ type: 'install', target })).toMatchObject({
+        different: [],
+        rootDoc: doc.name,
+      });
+      writeFileSync(join(directory, doc.name), 'Second draft');
+      expect(
+        await send({ type: 'action', target, action: { op: 'checkpoint', source: 'local' } }),
+      ).toMatchObject({ changed: 1 });
+      expect(await send({ type: 'action', target, action: { op: 'preview' } })).toMatchObject({
+        files: [{ path: doc.name, kind: 'local' }],
+      });
+      expect(jobs()).toEqual([]);
+    } finally {
+      testService.stop(true);
+      await actual.dispose();
+    }
+  }, 60000);
 });

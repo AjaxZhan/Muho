@@ -100,6 +100,21 @@ Windows Desktop 在 `GET /api/ui/system/update/status` 的 `ready_to_restart` �
 
 `POST /api/agent/context` 可携带 `{"delivery":"M-…"}` 单独获取 `delivery: {id, from, relation, kind, reply, body}` 和 `_state`。仅向令牌所属 Mission 的目标节点返回已进入投递的消息。无效格式返回 400，其他节点、排队、撤回或版本复核失败统一返回 404。
 
+### 科研 Mission 与论文工作区
+
+创建与编辑 Mission 时在请求顶层传可选 `overleaf`，仅限 Operator，参考 [绑定字段](01-domain-and-data.md)。快照在 `mission.overleaf` 返回状态，首次拉取保留的本地差异另见 `overleafDifferences`。仅绑定节点加载论文工具。沿用鉴权、Origin、归档校验，拒绝受管 Agent 和 SuperAgent 代为绑定、编译、读取历史或批准。
+
+| 路由 | 契约 |
+| --- | --- |
+| `POST /api/ui/overleaf/verify`、`POST /api/ui/overleaf/login` | 接收 projectUrl、machine 和可选 directory。前者验证已有会话，后者由用户发起独立浏览器登录，仅支持有图形环境的本机。返回项目名和可选目录差异。 |
+| `GET /api/ui/missions/:id/overleaf/compile`、`POST .../compile` | 读取最后成功结果或用 source（local 或 cloud）、rootDoc 编译，返回 revision、success、diagnostics、log。缺少旧结果返回 404。 |
+| `GET .../pdf`、`POST .../synctex` | 按 revision 读取 PDF。定位用 file、line 或 page、x、y，页行从 1 开始，坐标为左上原点的 PDF 点。 |
+| `GET .../sync/status`、`POST .../sync/dismiss`、`POST .../sync/cancel` | 状态包含 connection、pending、revision、changed、lastCheck、scheduled、intervalMinutes、autoSync。稍后操作携带待办 revision，取消撤销待执行的定时同步。 |
+| `POST .../sync/preview`、`POST .../sync/publish` | 返回版本摘要与各文件的本地、远端、基线及可选合并稿。用户提交 revision、files、可选 resolutions 和 schedule。立即执行返回逐文件 results，定时返回 scheduled，版本漂移要求重新审阅。 |
+| `GET .../sync/history`、`POST .../sync/restore` | 返回近期历史，按 id 恢复为本地稿。 |
+
+绑定后的 GET 查询和 POST 请求体都必须携带 generation。仅绑定可用且节点实际目录、机器和代次一致时执行。WS 事件 `paper.changed` 提示客户端刷新，正文和 PDF 单独按需获取。编译使用 Tectonic 离线包、隔离工作目录和系统沙箱，失败保留上一版。浏览器按需加载 PDF.js 同源模块和 .mjs worker。
+
 ### OpenViking 连接
 
 - `GET /api/ui/superagent/openviking` 返回 `enabled, endpoint, missions, plugin, revision, hasKey, invalid, pending, lastSync, syncError, recallError`，时间为毫秒。密钥留在 Server。

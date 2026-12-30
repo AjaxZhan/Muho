@@ -19,14 +19,17 @@ import {
   MissionRecoveryConfig,
   MissionSchedulerConfig,
   MissionTemplate,
+  type OverleafConfig,
   normalizeMissionTemplate,
 } from '../types/muho';
-import { daemonApi } from '../api/daemonClient';
+import { daemonApi, type DaemonMachineInfo } from '../api/daemonClient';
+import { normalizePaper, paperConfig, PaperBindingFields } from './overleaf/PaperBindingFields';
 import { ModelEffortFields } from './ModelEffortPicker';
 
 export interface EditMissionPayload {
   name: string;
   template: MissionTemplate;
+  overleaf?: OverleafConfig | null;
   status: 'active' | 'paused';
   background: string;
   knowledge: KnowledgeLink[];
@@ -41,6 +44,7 @@ export interface EditMissionPayload {
 interface EditMissionModalProps {
   mission: Mission;
   liveMode?: boolean;
+  machines?: DaemonMachineInfo[];
   onSave: (payload: EditMissionPayload) => Promise<void> | void;
   onClose: () => void;
 }
@@ -48,6 +52,7 @@ interface EditMissionModalProps {
 export const EditMissionModal: React.FC<EditMissionModalProps> = ({
   mission,
   liveMode = false,
+  machines,
   onSave,
   onClose,
 }) => {
@@ -56,7 +61,9 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
   const [template, setTemplate] = useState<MissionTemplate>(
     normalizeMissionTemplate(mission.template),
   );
-  const [status, setStatus] = useState<'active' | 'paused'>('active');
+  const [status, setStatus] = useState<'active' | 'paused'>(mission.status ?? 'active');
+  const [paper, setPaper] = useState(() => mission.template === 'research' ? paperConfig(mission.overleaf) : null);
+  const [saveError, setSaveError] = useState('');
   const [background, setBackground] = useState(mission.background);
   const [knowledge, setKnowledge] = useState<KnowledgeLink[]>(mission.knowledge ?? []);
   const [notifyNodes, setNotifyNodes] = useState(false);
@@ -110,12 +117,17 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!name.trim() || saving) return;
+    setSaveError('');
     setSaving(true);
     try {
+      const next = template === 'research' && paper ? normalizePaper(paper, mission.id) : null;
+      const changed = JSON.stringify(next) !== JSON.stringify(paperConfig(mission.overleaf));
       await onSave({
         name: name.trim(),
         template,
+        ...(template === 'research' && status === 'active' && (changed || (next && mission.overleaf?.state !== 'ready'))
+          ? { overleaf: next } : {}),
         status,
         background,
         knowledge: knowledge.filter((k) => k.name.trim() && k.location.trim()),
@@ -139,6 +151,9 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
           : {}),
       });
       onClose();
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : tr('更新 Mission 失败'));
+      setTab('basic');
     } finally {
       setSaving(false);
     }
@@ -258,6 +273,14 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
                     );
                   })}
                 </fieldset>
+                {template === 'research' ? (
+                  <PaperBindingFields id={mission.id} binding={mission.overleaf} config={paper} change={setPaper}
+                    live={liveMode} machines={machines} disabled={saving || status==='paused'}/>
+                ) : mission.overleaf?.state === 'ready' && (
+                  <p className="paper-paused">{tr('切回通用将暂停同步，保留草稿和历史')}</p>
+                )}
+                {template==='research' && status==='paused' &&
+                  <p className="paper-paused">{tr('恢复运行后可修改论文绑定')}</p>}
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                   <div className="sm:col-span-2">
@@ -550,6 +573,7 @@ export const EditMissionModal: React.FC<EditMissionModalProps> = ({
             )}
           </div>
 
+          {saveError && <div role="alert" className="px-5 py-2 text-[12px] text-rose-500 break-words">{saveError}</div>}
           <div className="flex items-center justify-end gap-2 border-t border-hairline px-5 py-3.5">
             <button
               type="button"

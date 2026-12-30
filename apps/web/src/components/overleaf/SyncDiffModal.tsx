@@ -302,7 +302,7 @@ export const SyncDiffModalContent: React.FC<SyncDiffModalContentProps> = ({
 
   const scheduleAllowed = canScheduleSync(status);
   const schedulableSelection = isSchedulableSelection(selectedList);
-  const canSchedule = canPublish && scheduleAllowed && schedulableSelection;
+  const canSchedule = canPublish && scheduleAllowed && schedulableSelection && !hasAnyConflict;
 
   const resultSummary = useMemo(() => {
     if (!publishResults || publishResults.length === 0) return null;

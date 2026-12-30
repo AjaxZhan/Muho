@@ -17,6 +17,7 @@ import {
   KanbanCard,
   KanbanField,
   Mission,
+  type OverleafConfig,
   MissionFileJumpTarget,
   MuhoNode,
   NodeResumeOptions,
@@ -386,6 +387,8 @@ export function mergePolledMissions(
       const metaChanged =
         existing.name !== fresh.name ||
         (existing.template ?? 'general') !== (fresh.template ?? 'general') ||
+        existing.status !== fresh.status ||
+        !areValuesStructurallyEqual(existing.overleaf, fresh.overleaf) ||
         existing.background !== fresh.background ||
         !areValuesStructurallyEqual(existing.knowledge, fresh.knowledge);
       resolved =
@@ -394,6 +397,8 @@ export function mergePolledMissions(
               ...existing,
               name: fresh.name,
               template: fresh.template,
+              status: fresh.status,
+              overleaf: fresh.overleaf,
               background: fresh.background,
               knowledge: areValuesStructurallyEqual(existing.knowledge, fresh.knowledge)
                 ? existing.knowledge
@@ -1719,6 +1724,14 @@ export const App: React.FC<AppProps> = ({
             if (!matchedAny) scheduleRefresh();
             return;
           }
+          if (parsed.type === 'paper.changed') {
+            window.dispatchEvent(new CustomEvent('muho:paper-status',{ detail: {missionId:activeMission.id} }));
+            const writer = activeMission.overleaf?.nodeId;
+            if (writer) window.dispatchEvent(new CustomEvent('muho:paper-changed', {
+              detail:{missionId:activeMission.id,nodeId:writer},
+            }));
+            return;
+          }
           if (parsed.type === 'node.status' && parsed.nodeId) {
             receiveNodeStatus(activeMission.id, parsed.nodeId, parsed);
             return;
@@ -1775,7 +1788,7 @@ export const App: React.FC<AppProps> = ({
       if (reconnectTimer !== null) window.clearTimeout(reconnectTimer);
       ws?.close();
     };
-  }, [daemonConnected, activeMission?.id, refreshActiveMissionFromDaemon, pushToast, receiveNodeStatus]);
+  }, [daemonConnected, activeMission?.id, activeMission?.overleaf?.nodeId, refreshActiveMissionFromDaemon, pushToast, receiveNodeStatus]);
 
   // Persistent `/ws/system/events` bridge for native Tauri Desktop notifications (click-to-jump to Mission/Node)
   const [desktopBridge, setDesktopBridge] = useState<DesktopBridgeInfo | null>(() =>
@@ -2475,11 +2488,11 @@ export const App: React.FC<AppProps> = ({
     [missions, activeMissionId, closeAllOverlays, resetPaneTree]
   );
 
-  const handleCreateMission = async (newMission: Mission) => {
+  const handleCreateMission = async (newMission: Mission, overleaf?: OverleafConfig) => {
     if (daemonConnected) {
       let created: Mission | null = null;
       try {
-        created = await daemonApi.createMission(newMission);
+        created = await daemonApi.createMission(newMission, overleaf);
         missionListVersion.current++;
         missionSync.current = undefined;
         closeAllOverlays();
@@ -2491,16 +2504,17 @@ export const App: React.FC<AppProps> = ({
         setActiveMissionId(synced.id);
         setActiveView('console');
         setActiveTab('topology');
-        resetPaneTree({ kind: 'topology' });
-        setOpenNodeTabs([]);
-        setSelectedNodeId(synced.nodes[0]?.id ?? '');
+        const writer = synced.overleaf?.state === 'ready' ? synced.overleaf.nodeId : undefined;
+        resetPaneTree(writer ? { kind: 'node', nodeId: writer } : { kind: 'topology' });
+        setOpenNodeTabs(writer ? [writer] : []);
+        setSelectedNodeId(writer ?? synced.nodes[0]?.id ?? '');
         pushToast({
-          tone: 'success',
+          tone: synced.overleaf?.error ? 'warning' : 'success',
           title: tr('Mission {0} 已创建', synced.id),
           description:
-            synced.nodes.length > 0
+            synced.overleaf?.error ?? (synced.nodes.length > 0
               ? tr('已启动 {0} 个受管节点', synced.nodes.length)
-              : tr('可在拓扑画布中添加首个节点'),
+              : tr('可在拓扑画布中添加首个节点')),
         });
       } catch (err) {
         if (created) {
@@ -6579,32 +6593,30 @@ export const App: React.FC<AppProps> = ({
   const handleSaveMissionEdit = async (missionId: string, payload: EditMissionPayload) => {
     const existing = missions.find((m) => m.id === missionId);
     if (daemonConnected) {
-      try {
-        const updated = await daemonApi.updateMission(missionId, payload, existing);
-        missionListVersion.current++;
-        missionSync.current = undefined;
-        setMissions((prev) => prev.map((m) => (m.id === missionId ? updated : m)));
-        const dispatcherId = payload.scheduler.dispatcher_node || 'dispatcher';
-        const dispatcherNewlyCreated =
-          payload.scheduler.enabled &&
-          !existing?.nodes.some((n) => n.id === dispatcherId) &&
-          updated.nodes.some((n) => n.id === dispatcherId);
-        pushToast({
-          tone: 'success',
-          title: dispatcherNewlyCreated
-            ? tr('已开启自动调度并创建节点「{0}」', dispatcherId)
-            : tr('已更新 Mission「{0}」', missionId),
-          description: dispatcherNewlyCreated
-            ? tr('已自动启动常驻 dispatcher 节点并写入 mission.yaml')
-            : tr('已保留注释写回 mission.yaml 并同步 SQLite'),
-        });
-      } catch (err) {
-        pushToast({
-          tone: 'warning',
-          title: tr('更新 Mission 失败'),
-          description: err instanceof Error ? err.message : String(err),
-        });
+      const updated = await daemonApi.updateMission(missionId, payload, existing);
+      missionListVersion.current++;
+      missionSync.current = undefined;
+      setMissions((prev) => prev.map((m) => (m.id === missionId ? updated : m)));
+      if (updated.overleaf?.state === 'error') {
+        throw new Error(updated.overleaf.error || tr('项目验证失败'));
       }
+      if (updated.overleaf?.state === 'ready' && existing?.overleaf?.generation !== updated.overleaf.generation) {
+        handleJumpToNode(updated.overleaf.nodeId, missionId);
+      }
+      const dispatcherId = payload.scheduler.dispatcher_node || 'dispatcher';
+      const dispatcherNewlyCreated =
+        payload.scheduler.enabled &&
+        !existing?.nodes.some((n) => n.id === dispatcherId) &&
+        updated.nodes.some((n) => n.id === dispatcherId);
+      pushToast({
+        tone: 'success',
+        title: dispatcherNewlyCreated
+          ? tr('已开启自动调度并创建节点「{0}」', dispatcherId)
+          : tr('已更新 Mission「{0}」', missionId),
+        description: dispatcherNewlyCreated
+          ? tr('已自动启动常驻 dispatcher 节点并写入 mission.yaml')
+          : tr('已保留注释写回 mission.yaml 并同步 SQLite'),
+      });
       return;
     }
     updateMissionById(missionId, (m) => ({
@@ -7130,6 +7142,7 @@ export const App: React.FC<AppProps> = ({
             >
               {displayActiveTab === 'topology' && (
                 <TopologyConsoleTab
+                  onPaperSettings={() => setEditMissionId(displayActiveMission.id)}
                   renderHeader={mergePaneTabs ? renderConsoleHeader : undefined}
                   mission={displayActiveMission}
                   theme={theme}
@@ -7441,6 +7454,7 @@ export const App: React.FC<AppProps> = ({
       {editMissionTarget && (
         <EditMissionModal
           mission={editMissionTarget}
+          machines={daemonHealth?.machines}
           liveMode={daemonConnected}
           onSave={(payload) => handleSaveMissionEdit(editMissionTarget.id, payload)}
           onClose={() => setEditMissionId(null)}
@@ -7480,6 +7494,8 @@ export const App: React.FC<AppProps> = ({
 
       {showWizard && (
         <CreateMissionWizard
+          liveMode={daemonConnected}
+          machines={daemonHealth?.machines}
           existingMissionIds={missions.map((m) => m.id)}
           onClose={() => setShowWizard(false)}
           onCreate={handleCreateMission}

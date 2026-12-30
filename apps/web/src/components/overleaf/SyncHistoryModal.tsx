@@ -16,6 +16,16 @@ import { DiffPatchView } from './DiffPatchView';
 import { formatSyncTimestamp, syncTrForLocale } from './syncI18n';
 import type { OverleafHistoryEntry, OverleafPublishFileResult } from './syncTypes';
 
+function historyLabel(source: string, locale: Locale) {
+  const labels: Record<string, [string, string]> = {
+    publish: ['同步到 Overleaf', 'Published to Overleaf'],
+    local: ['本地编辑', 'Local edit'],
+    pull: ['拉取远端修改', 'Pulled from Overleaf'],
+    restore: ['恢复草稿', 'Restored draft'],
+  };
+  return Object.hasOwn(labels, source) ? labels[source]?.[locale === 'en' ? 1 : 0] : source;
+}
+
 export interface SyncHistoryModalContentProps {
   locale: Locale;
   entries: OverleafHistoryEntry[];
@@ -215,7 +225,7 @@ export const SyncHistoryModalContent: React.FC<SyncHistoryModalContentProps> = (
                       {formatSyncTimestamp(entry.at, locale)}
                     </span>
                     <span className="w-full truncate text-[12.5px] font-medium text-primary">
-                      {entry.source}
+                      {historyLabel(entry.source, locale)}
                     </span>
                     <span className="text-[11px] text-muted">
                       {syncTrForLocale(locale, 'history.filesCount', entry.files.length)}

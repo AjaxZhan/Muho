@@ -288,7 +288,7 @@ export const OverleafConfigSchema = z.object({
   machine: z.string().trim().min(1),
   directory: z.string().trim().min(1),
   nodeId: NodeConfigSchema.shape.id.optional(),
-  intervalMinutes: z.number().int().refine(value => [5, 15, 30, 60].includes(value)).default(15),
+  intervalMinutes: z.number().int().refine(value => [0, 5, 15, 30, 60].includes(value)).default(15),
   autoSync: z.boolean().default(false),
 }).strict();
 export type OverleafConfig = z.infer<typeof OverleafConfigSchema>;

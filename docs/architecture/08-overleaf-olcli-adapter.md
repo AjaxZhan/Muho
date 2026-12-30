@@ -1,7 +1,7 @@
 ---
 version: v1.1+
 status: verified-isolated
-implements: [KB-119]
+implements: [KB-119, KB-120, KB-121, KB-122, KB-123, KB-124]
 related_cards: [KB-117, KB-118, KB-119, KB-120, KB-121, KB-124, KB-125]
 ---
 
@@ -106,3 +106,13 @@ related_cards: [KB-117, KB-118, KB-119, KB-120, KB-121, KB-124, KB-125]
 - `OverleafAdapterError`、`classifyOverleafError`
 - `reconcileUnknownWriteOutcome`、`conservativeMerge3Way`
 - `runIsolatedBrowserLogin`、`findInstalledBrowser`、`isHeadlessExecutionEnvironment`
+
+## 7. 论文生命周期
+
+首次绑定通过项目 URL 和执行机配置校验实例。登录凭据仅从该机已授权的 olcli 环境或配置、以及 Muho 私有凭据库读取。页面可主动选择独立登录。远端机器先在该机授权。目录预检返回同路径差异和缺失数，绑定时重新校验。模板、节点和代次见 [数据规范](01-domain-and-data.md)，接口见 [Web 契约](06-web-api-and-security.md)。
+
+PaperSyncService 逐文件比对，并在写入前核对版本、文档 ID、批准稿和撤销信号。SDK 补丁在实际发送变更和重试前执行保护。先记录意图，回读核验后更新基线。无回执时重新读取，保留正在产生的新稿。受保护的文本可使用 OT，云端删除、改名与无版本保护的二进制覆盖保留原件，需人工处理。历史接口读取最近 100 项，约 8 MiB 时停止继续添加条目。
+
+PaperController 在 Server 的后台循环中合并到期检查。每个项目独立串行，审批绑定代次和 revision。冲突、换号、过期、远端漂移及后续改稿撤销定时批准，失联后先回读。写入前撤销可阻止派发，已发出时只核对结果。Agent 完成事件用节点、会话和 completion_id 去重，有正文变更时显示内联询问。确认通过 Operator 工作台完成，终端输出不能授权发布。
+
+PaperRemoteTransport 通过已连接执行机的文件和命令通道运行隔离程序。源码态按 Linux 或 macOS 的 arm64、x64 目标生成二进制，编译态可在受信的 MUHO_PAPER_WORKER_DIR 提供 paper-worker-<平台>-<架构>。执行机在私有 .muho-paper-remote 下按 Server 身份隔离数据。请求和响应分别限制 16、32 MiB，按 4 MiB 分片校验，并拒绝凭据字段。远端依赖见 remote-commands.ts。浏览器会话、PDF 与同步回执的实机验证范围以对应测试记录为准。

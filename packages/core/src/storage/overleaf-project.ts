@@ -18,6 +18,8 @@ import { dirname, isAbsolute, join, parse, resolve, sep } from 'node:path';
 import { type OverleafBinding, type OverleafConfig, OverleafConfigSchema } from '@muho/shared';
 import AdmZip from 'adm-zip';
 import {
+  inspectExistingOlcliCredentials,
+  normalizeOverleafInstanceUrl,
   normalizeOverleafProjectUrl,
   OverleafAdapter,
   OverleafCredentialStore,
@@ -135,28 +137,35 @@ export async function prepareLocalOverleafProject(
   const store = OverleafCredentialStore.fromFile(join(muhoHome, 'overleaf', 'credentials.json'));
   const record = await store.get({ machine: 'local', instanceUrl, accountKey: 'default' });
   if (
-    record?.machine !== 'local' ||
-    record.instanceUrl !== instanceUrl ||
-    record.accountKey !== 'default' ||
-    !record.cookie
-  ) {
-    throw new Error('Sign in to this Overleaf instance on the execution machine first.');
-  }
+    record &&
+    (record.machine !== 'local' ||
+      record.instanceUrl !== instanceUrl ||
+      record.accountKey !== 'default' ||
+      !record.cookie)
+  )
+    throw new Error('Invalid Overleaf account.');
+  const prior = record ? null : inspectExistingOlcliCredentials({ allowDefaultHostPaths: true });
+  const credential = record
+    ? { cookie: record.cookie, cookieName: record.cookieName, source: 'muho_store' as const }
+    : prior?.credential &&
+        normalizeOverleafInstanceUrl(prior.instanceUrlHint || 'https://www.overleaf.com')
+          .instanceUrl === instanceUrl
+      ? prior.credential
+      : null;
+  if (!credential) throw new Error('Sign in to Overleaf on the execution machine first.');
   const request = {
     instanceUrl,
     projectId,
     signal,
-    credential: {
-      cookie: record.cookie,
-      cookieName: record.cookieName,
-      source: 'muho_store' as const,
-    },
+    credential,
   };
   const access = await adapter.verifyProjectAccess({
     ...request,
     projectUrlOrId: projectUrl,
     requireEditPermission: true,
-    expectedAccount: { accountEmail: record.accountEmail, accountUserId: record.accountUserId },
+    expectedAccount: record
+      ? { accountEmail: record.accountEmail, accountUserId: record.accountUserId }
+      : undefined,
   });
   if (!access.ok || !access.canEdit || !access.account) {
     throw new Error(
@@ -164,6 +173,20 @@ export async function prepareLocalOverleafProject(
     );
   }
   const accountFingerprint = access.account.accountFingerprint;
+  if (!access.account.accountUserId && !access.account.accountEmail)
+    throw new Error('Unable to verify Overleaf account.');
+  if (!record) {
+    signal.throwIfAborted();
+    await store.set(
+      { machine: 'local', instanceUrl },
+      {
+        cookie: credential.cookie,
+        cookieName: credential.cookieName,
+        accountEmail: access.account.accountEmail,
+        accountUserId: access.account.accountUserId,
+      },
+    );
+  }
   return {
     projectName: access.projectName ?? undefined,
     accountFingerprint,
@@ -247,6 +270,37 @@ function readBaseline(base: string) {
   return files;
 }
 
+// Keep the content lineage separate from the short-lived authorization generation.
+// A restore must compare against the original common ancestor, not today's ZIP.
+function lineageKey(binding: OverleafBinding, accountFingerprint: string) {
+  return sha256Hex(
+    JSON.stringify([binding.projectUrl, binding.machine, binding.directory, accountFingerprint]),
+  );
+}
+
+export function paperLineage(home: string, id: string, binding: OverleafBinding) {
+  const parent = join(realpathSync(home), 'overleaf', 'projects', id);
+  const folder = join(parent, binding.generation);
+  checkDirectory(folder);
+  const read = (file: string) => {
+    const path = join(folder, file);
+    if (!lstatSync(path).isFile()) throw new Error('Invalid paper lineage');
+    return readFileSync(path, 'utf8');
+  };
+  const key = lineageKey(binding, read('account'));
+  if (read('identity') !== key) throw new Error('Verify the paper workspace before continuing.');
+  const index = join(parent, key + '.lineage');
+  if (!lstatSync(index).isFile() || readFileSync(index, 'utf8') !== binding.generation)
+    throw new Error('Stale paper generation.');
+  const generation = read('lineage');
+  if (!/^[a-zA-Z0-9_-]+$/.test(generation)) throw new Error('Invalid paper lineage');
+  const cacheDir = join(parent, generation);
+  checkDirectory(cacheDir);
+  if (!lstatSync(join(cacheDir, 'installed')).isFile())
+    throw new Error('Verify the paper installation.');
+  return { cacheDir, generation };
+}
+
 export function installPaperFiles(
   muhoHome: string,
   missionId: string,
@@ -258,6 +312,25 @@ export function installPaperFiles(
   const project = join(realpathSync(muhoHome), 'overleaf', 'projects', missionId, generation);
   const base = join(project, 'base');
   checkDirectory(project, true);
+  const identity = lineageKey(binding, accountFingerprint);
+  const index = join(dirname(project), identity + '.lineage');
+  const existing = lstatSync(index, { throwIfNoEntry: false });
+  if (existing && !existing.isFile()) throw new Error('Unsafe paper lineage pointer.');
+  const previous = existing ? readFileSync(index, 'utf8') : generation;
+  if (!/^[a-zA-Z0-9_-]+$/.test(previous)) throw new Error('Invalid paper lineage');
+  if (previous !== generation) {
+    const first = paperLineage(muhoHome, missionId, { ...binding, generation: previous });
+    const { different } = previewPaperFiles(directory, files);
+    writeAtomicFile(join(project, 'account'), accountFingerprint, { mode: 0o600 });
+    writeAtomicFile(join(project, 'identity'), identity, { mode: 0o600 });
+    writeAtomicFile(join(project, 'lineage'), first.generation, { mode: 0o600 });
+    writeAtomicFile(index, generation, { mode: 0o600 });
+    return different;
+  }
+  if (existing && lstatSync(join(project, 'lineage'), { throwIfNoEntry: false })) {
+    const first = paperLineage(muhoHome, missionId, binding);
+    if (first.generation !== generation) return previewPaperFiles(directory, files).different;
+  }
   const manifest = join(project, 'base.sha256');
   const installed = join(project, 'installed');
   const marker = lstatSync(installed, { throwIfNoEntry: false });
@@ -288,6 +361,10 @@ export function installPaperFiles(
   }
   const { different, missing } = previewPaperFiles(directory, baseline);
   if (!marker) {
+    const uncertain = join(project, 'unbased.json');
+    if (!lstatSync(uncertain, { throwIfNoEntry: false })) {
+      writeAtomicFile(uncertain, JSON.stringify(different), { mode: 0o600 });
+    }
     for (const name of missing) {
       const target = join(directory, name);
       checkDirectory(dirname(target), true);
@@ -304,5 +381,8 @@ export function installPaperFiles(
     }
     writeAtomicFile(installed, 'ok', { mode: 0o600 });
   }
+  writeAtomicFile(join(project, 'identity'), identity, { mode: 0o600 });
+  writeAtomicFile(join(project, 'lineage'), generation, { mode: 0o600 });
+  writeAtomicFile(index, generation, { mode: 0o600 });
   return different;
 }

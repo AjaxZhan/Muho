@@ -262,6 +262,10 @@ test.skipIf(!offline)(
       return compiler.compile(ctx, 'local', 'main.tex');
     };
     expect((await run(`\\input{${outside}}`)).success).toBe(false);
+    writeFileSync(join(ctx.directory, 'credentials.txt'), 'SYNTHETICMARKER_sensitive');
+    const secret = await run('Test\\InputIfFileExists{credentials.txt}{}{}');
+    expect(secret.success).toBe(true);
+    expect(secret.log ?? '').not.toContain('SYNTHETICMARKER');
     await run(`Test\\immediate\\write18{/usr/bin/touch ${marker}}`);
     expect(existsSync(marker)).toBe(false);
     const last = await compiler.last(ctx);

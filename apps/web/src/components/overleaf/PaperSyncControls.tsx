@@ -308,13 +308,18 @@ export const PaperSyncControls: React.FC<PaperSyncControlsProps> = ({
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
       void refreshStatus(false);
     };
+    const handleStatus = (event:Event) => {
+      if ((event as CustomEvent).detail?.missionId === missionId) void refreshStatus(true);
+    };
 
+    window.addEventListener('muho:paper-status',handleStatus);
     document.addEventListener('visibilitychange', handleResume);
     window.addEventListener('focus', handleResume);
     window.addEventListener('online', handleResume);
 
     return () => {
       window.clearInterval(timer);
+      window.removeEventListener('muho:paper-status',handleStatus);
       document.removeEventListener('visibilitychange', handleResume);
       window.removeEventListener('focus', handleResume);
       window.removeEventListener('online', handleResume);

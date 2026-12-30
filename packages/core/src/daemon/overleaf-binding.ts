@@ -5,8 +5,10 @@ import {
   NodeConfigSchema,
   type OverleafBinding,
   type OverleafConfig,
+  OverleafConfigSchema,
   patchMissionMetaInYaml,
 } from '@muho/shared';
+import { normalizeOverleafProjectUrl } from '../overleaf/url.ts';
 import type { MissionStore } from '../storage/mission-store.ts';
 import {
   installPaperFiles,
@@ -14,6 +16,7 @@ import {
   pathsOverlap,
   prepareLocalOverleafProject,
 } from '../storage/overleaf-project.ts';
+import type { PaperController } from './paper-controller.ts';
 
 const writes = new Map<string, Promise<void>>();
 
@@ -37,6 +40,7 @@ export async function withOverleafProjectLock<T>(
 export class BindingConflict extends Error {}
 
 interface BindingOptions {
+  papers: PaperController;
   store: MissionStore;
   maxNodes: number;
   defaultClient: () => HarnessClient;
@@ -96,7 +100,7 @@ export class OverleafBindings {
       node &&
       (!reuse ||
         !node.agent ||
-        node.hc.machine !== machine ||
+        (node.hc.machine !== machine && file.mission.overleaf?.nodeId !== nodeId) ||
         node.workspace.isolation !== 'none' ||
         node.workspace.inherit_from ||
         node.ownership === 'adopted' ||
@@ -142,7 +146,22 @@ export class OverleafBindings {
       mission: { id, template, overleaf: previous },
     } = file;
     if (template !== 'research') throw new Error('Overleaf requires a research Mission.');
-    const input = localOverleafConfig(store.muhoHome, raw);
+    const parsed = OverleafConfigSchema.parse(raw);
+    const remote = parsed.machine !== 'local';
+    const input = remote
+      ? {
+          ...parsed,
+          projectUrl: normalizeOverleafProjectUrl(parsed.projectUrl).projectUrl,
+          directory: await this.options.papers.request<string>(
+            parsed.machine,
+            {
+              type: 'directory',
+              directory: parsed.directory,
+            },
+            signal,
+          ),
+        }
+      : localOverleafConfig(store.muhoHome, parsed);
     const { directory, projectUrl } = input;
     const formerId = creating || previous ? undefined : store.lastOverleafMaintainer(id);
     const nodeId = input.nodeId ?? previous?.nodeId ?? formerId ?? 'ol-maintainer';
@@ -194,7 +213,16 @@ export class OverleafBindings {
         save({ ...activeBinding, ...config });
         return;
       }
-      const project = await prepareLocalOverleafProject(store.muhoHome, config, signal);
+      const project = remote
+        ? null
+        : await prepareLocalOverleafProject(store.muhoHome, config, signal);
+      const verified = remote
+        ? await this.options.papers.request<{ name: string }>(
+            config.machine,
+            { type: 'verify', projectUrl },
+            signal,
+          )
+        : null;
       const latest = current();
       this.checkTarget(latest, config, reuse);
       const retry =
@@ -203,9 +231,10 @@ export class OverleafBindings {
         ...config,
         generation: retry ? previous.generation : randomUUID(),
         state: 'pending',
-        projectName: project.projectName,
+        projectName: project?.projectName ?? verified?.name,
       };
       save(binding);
+      this.options.papers.invalidate(id);
       const record = (kind: string) =>
         store.appendEvent({
           missionId: id,
@@ -227,24 +256,37 @@ export class OverleafBindings {
       let step = 'download';
       try {
         record('pulling');
-        const { files, rootDoc } = await project.pull();
+        const download = await project?.pull();
         const active = pending();
         if (!active) return;
         signal.throwIfAborted();
         step = 'install';
         const node = this.checkTarget(active, config, reuse);
         if (!existing && node) throw new BindingConflict('Node created during download.');
-        binding.rootDoc = rootDoc;
-        const different = installPaperFiles(
-          store.muhoHome,
-          id,
-          binding,
-          files,
-          project.accountFingerprint,
-        );
+        let different: string[];
+        if (project && download) {
+          binding.rootDoc = download.rootDoc;
+          different = installPaperFiles(
+            store.muhoHome,
+            id,
+            binding,
+            download.files,
+            project.accountFingerprint,
+          );
+        } else {
+          const installed = await this.options.papers.install({ id, binding }, signal);
+          const live = pending();
+          if (!live) return;
+          signal.throwIfAborted();
+          if (this.checkTarget(live, config, reuse)?.id !== node?.id)
+            throw new BindingConflict('Node changed during installation.');
+          binding.rootDoc = installed.rootDoc;
+          different = installed.different;
+        }
         step = 'start maintainer';
         record('starting');
-        const moved = !!node && node.workspace.path !== directory;
+        const moved =
+          !!node && (node.workspace.path !== directory || node.hc.machine !== config.machine);
         if (!node) {
           store.addNodeToMission(
             id,
@@ -260,7 +302,10 @@ export class OverleafBindings {
             }),
           );
         } else if (moved) {
-          store.updateNodeInMission(id, nodeId, { workspace: { path: directory } });
+          store.updateNodeInMission(id, nodeId, {
+            workspace: { path: directory },
+            hc: { machine: config.machine },
+          });
         }
         const workspaceChanged =
           moved || (previous?.nodeId === nodeId && previous.directory !== directory);

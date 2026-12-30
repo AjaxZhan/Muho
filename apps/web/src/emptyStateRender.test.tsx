@@ -592,14 +592,17 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
       );
       expect(enEditHtml).toContain('Mission Template');
       expect(enEditHtml).toContain('Research');
-      expect(enEditHtml).not.toContain('Overleaf');
+      expect(enEditHtml).toContain('Link an Overleaf project');
+      expect(enEditHtml).not.toContain('Project URL');
     } finally {
       setLanguage('system');
     }
 
     // Verify incremental polling merges template changes even on the active Mission
     const prevActive = makeEmptyMission('active-m');
-    const freshActive: Mission = { ...prevActive, template: 'research', name: '科研项目' };
+    const freshActive: Mission = { ...prevActive, template: 'research', name: '科研项目',
+      overleaf: {state:'ready',generation:'test',machine:'local',directory:'/paper',nodeId:'writer',
+        projectUrl:'https://www.overleaf.com/project/1234567890abcdef12345678',intervalMinutes:15,autoSync:false} };
     const merged = mergePolledMissions([prevActive], [freshActive], {
       activeMissionId: 'active-m',
       savingOrder: new Set(),
@@ -608,6 +611,7 @@ describe('Empty-state & malformed-data SSR render smoke tests', () => {
     });
     expect(merged[0]?.template).toBe('research');
     expect(merged[0]?.name).toBe('科研项目');
+    expect(merged[0]?.overleaf).toEqual(freshActive.overleaf);
   });
 
   test('LeftRail prioritizes node titles by hiding local host label, keeping remote host tags, and supporting custom width', () => {

@@ -184,6 +184,7 @@ import {
 } from '../storage/mission-store.ts';
 import { ModelCatalogService } from '../storage/model-catalog.ts';
 import { BindingConflict, OverleafBindings } from './overleaf-binding.ts';
+import { PaperController } from './paper-controller.ts';
 import { type RestorePlanResult, SessionArchiveService } from '../storage/session-archive.ts';
 import {
   HARNESS_CLIENTS,
@@ -350,9 +351,11 @@ type WsData =
 const MIME_BY_EXT: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'application/javascript; charset=utf-8',
+  '.mjs': 'application/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.webp': 'image/webp',
   '.json': 'application/json; charset=utf-8',
   '.ico': 'image/x-icon',
 };
@@ -1001,6 +1004,7 @@ export class MuhoDaemon {
   readonly dbHandle: MuhoDatabaseHandle;
   readonly store: MissionStore;
   private readonly overleafBindings: OverleafBindings;
+  readonly papers: PaperController;
   readonly sharedSpace: SharedSpaceService;
   readonly kanban: KanbanService;
   readonly delivery: DeliveryEngine;
@@ -1193,7 +1197,12 @@ export class MuhoDaemon {
     this.initialPort = initialPort;
     this.dbHandle = openMuhoDatabase(join(this.muhoHome, 'muho.db'));
     this.store = new MissionStore({ muhoHome: this.muhoHome, db: this.dbHandle.db });
+    this.papers = new PaperController({
+      store: this.store, hc: this.hc, headless: this.headless, serverId: this.identity.server_id,
+      notify: (id) => this.broadcastMissionEvent(id, { type: 'paper.changed' }),
+    });
     this.overleafBindings = new OverleafBindings({
+      papers: this.papers,
       store: this.store,
       maxNodes: this.maxNodesPerMission,
       defaultClient: () => this.modelCatalog.getDispatcherDefaults().client,
@@ -1201,18 +1210,27 @@ export class MuhoDaemon {
         const { nodeId, directory } = binding;
         const result = await this.ensureAgentNodeAlive(id, nodeId);
         if (!result.ok || !result.address) throw new Error('Maintainer unavailable.');
-        const terminal = await this.hc.terminalGet(result.address);
+        let terminal = await this.hc.terminalGet(result.address);
+        const machineOf = (address:string) => address.includes('/') ? address.split('/')[0] : 'local';
         if (terminal.state !== 'live' || terminal.labels['muho.mission'] !== id ||
             terminal.labels['muho.node'] !== nodeId) {
           throw new Error('Maintainer terminal mismatch.');
         }
-        if (terminal.cwd !== directory) {
+        const changedMachine=machineOf(terminal.address)!==binding.machine;
+        if (terminal.cwd !== directory || changedMachine) {
           const active = this.store.readMissionYaml(id).mission.overleaf;
           if (!moved || active?.generation !== binding.generation || active.state !== 'pending') {
             throw new Error('Maintainer workspace mismatch.');
           }
           const client = this.store.getNodeRow(id, nodeId)?.client;
-          await this.restartOrResumeNode(id, nodeId, { forceFresh: client === 'omp' || client === 'mcode' });
+          const next=await this.restartOrResumeNode(id, nodeId, {
+            forceFresh: changedMachine || client === 'omp' || client === 'mcode',
+          });
+          terminal=await this.hc.terminalGet(next.address);
+          if(terminal.state!=='live'||machineOf(terminal.address)!==binding.machine||terminal.cwd!==directory||
+              terminal.labels['muho.mission']!==id||terminal.labels['muho.node']!==nodeId){
+            throw new Error('Maintainer did not start on the selected machine.');
+          }
         }
       },
     });
@@ -1558,11 +1576,17 @@ export class MuhoDaemon {
   }
 
   broadcastMissionEvent(missionId: string, payload: Record<string, unknown>): void {
+    if (payload.type === 'node.status' && payload.state === 'live' && payload.hcStatus === 'done' &&
+        typeof payload.completionId === 'string' && typeof payload.nodeId === 'string') {
+      this.papers.noteChange(missionId, payload.nodeId, payload.completionId);
+    }
+    if (['mission.updated', 'mission.deleted', 'mission.archived', 'node.removed', 'node.updated',
+      'node.archived'].includes(String(payload.type))) this.papers.invalidate(missionId);
     // Other Missions have no dedicated socket. Never duplicate cards, messages or PTY
     // data on the system channel. Clients coalesce invalidations before pulling deltas.
     if (payload.type === 'node.status') {
       this.broadcastSystemEvent({ ...payload, type: 'mission.node_status', missionId });
-    } else if (payload.type !== 'node.seen') {
+    } else if (payload.type !== 'node.seen' && payload.type !== 'paper.changed') {
       this.broadcastSystemEvent({ type: 'mission.changed', missionId });
     }
     const sockets = this.missionEventSockets.get(missionId);
@@ -3519,9 +3543,14 @@ export class MuhoDaemon {
   ): string {
     const globalAgents = this.store.readGlobalAgentsMd().trim();
     const missionAgents = this.store.readAgentsMd(missionId);
+    const paper = this.store.getMissionRow(missionId)?.template === 'research'
+      ? this.store.readMissionYaml(missionId).mission.overleaf : null;
     return [
       globalAgents,
       missionAgents.trim(),
+      paper && (paper.state === 'ready' || paper.state === 'pending')
+        ? 'When you change the bound paper, end your turn by asking once whether to sync to Overleaf. The user reviews and approves the exact changes in Muho. Never approve or push on their behalf.'
+        : '',
       `Node Identity: mission=${missionId} node=${node.id} parent=${node.parent ?? 'none'} role=${node.role ?? 'terminal'}`,
     ]
       .filter(Boolean)
@@ -6246,6 +6275,7 @@ export class MuhoDaemon {
               }
             }
             const event = { type: archived ? 'mission.archived' : 'mission.restored', missionId: id };
+            this.papers.invalidate(id);
             this.broadcastMissionEvent(id, event);
             this.broadcastSystemEvent(event);
           }
@@ -10028,6 +10058,7 @@ export class MuhoDaemon {
             expectedMtimeMs,
             force,
           });
+          if (rawScope.startsWith('node:')) this.papers.noteChange(id, rawScope.slice(5));
           return c.json(result, 200, {
             'Cache-Control': 'no-store',
             ...(result.etag ? { ETag: result.etag } : {}),
@@ -11221,6 +11252,7 @@ export class MuhoDaemon {
 
     registerUiRoutes('/api/ui');
     registerUiRoutes('/api');
+    this.papers.register(app);
 
     // 4) Managed Node endpoints (`/api/agent/*`, strictly scoped by MUHO_NODE_TOKEN)
     const getIdentity = (c: import('hono').Context) =>
@@ -13018,7 +13050,7 @@ export class MuhoDaemon {
     if (this.webDistDir) {
       const distRoot = resolve(this.webDistDir);
       const gzipCache = new Map<string, { mtimeMs: number; gz: Uint8Array }>();
-      const compressibleExts = new Set(['.js', '.css', '.html', '.svg', '.json']);
+      const compressibleExts = new Set(['.js', '.mjs', '.css', '.html', '.svg', '.json']);
       const staticAssetExts = new Set([
         '.js',
         '.mjs',
@@ -14608,6 +14640,7 @@ export class MuhoDaemon {
     this.auth.writeDaemonJson(this.runtimeInfo);
     await this.feishu.start(this.enableBackgroundLoops);
     if (this.enableBackgroundLoops) this.memory.start();
+    if (this.enableBackgroundLoops) this.papers.start();
     this.delivery.recoverRouterDeliveries();
     await this.superagent.recover();
 
@@ -15317,6 +15350,7 @@ export class MuhoDaemon {
     this.idleAgents.clear();
     await this.idleSweep;
     await this.memory.stop();
+    await this.papers.dispose();
     await this.feishu.stop();
     if (this.ptyHeartbeatTimer) {
       clearInterval(this.ptyHeartbeatTimer);

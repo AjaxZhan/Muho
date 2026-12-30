@@ -23,7 +23,7 @@ const doc = { _id: '507f1f77bcf86cd799439012', name: 'main.tex' };
 const image = { _id: '507f1f77bcf86cd799439013', name: 'fig.png' };
 const mission = { mission: { id: 'paper', name: '论文', template: 'research' } };
 const secret = 'only-for-local-testing';
-const remote = 'Paper source';
+let remote = 'Paper source';
 const png = Buffer.from([0, 1, 255]);
 
 function instance() {
@@ -47,6 +47,7 @@ function instance() {
         await onDownload?.();
         return new Response(new Uint8Array(zip.toBuffer()));
       }
+      if (path === `/project/${projectId}/file/${image._id}`) return new Response(png);
       if (path.startsWith('/project')) {
         return new Response(
           '<meta name="ol-csrfToken" content="csrf"><meta name="ol-user_id" content="alice">' +
@@ -89,6 +90,7 @@ async function boot() {
 }
 
 beforeEach(async () => {
+  remote = 'Paper source';
   onDownload = undefined;
   root = realpathSync(mkdtempSync(join(tmpdir(), 'muho-binding-')));
   muhoHome = join(root, 'home');
@@ -334,6 +336,92 @@ test('refuses an existing local file link, preserves the created Mission and ret
   });
   expect(result.nodes).toHaveLength(1);
   expect(readFileSync(target, 'utf8')).toBe(remote);
+});
+
+test('operator session, agent completion, diff, approval and stale generation use the same binding', async () => {
+  const created = await api('POST', '', { mission, overleaf: { ...config, autoSync: true } }, 201);
+  const { generation, nodeId } = created.mission.overleaf;
+  const headers = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
+  const path = endpoint + '/paper/overleaf/';
+  const request = async (route: string, body?: object, expected = 200) => {
+    const res = await fetch(path + route + (body ? '' : '?generation=' + generation), {
+      headers,
+      method: body ? 'POST' : 'GET',
+      body: body ? JSON.stringify({ generation, ...body }) : undefined,
+    });
+    const json = await res.json();
+    expect(JSON.stringify(json)).not.toContain(secret);
+    expect(res.status, JSON.stringify(json).slice(0, 200)).toBe(expected);
+    return json as {
+      pending: boolean;
+      changed: number;
+      revision: string;
+      scheduled: boolean;
+      files: { path: string }[];
+    };
+  };
+  const nodeToken = daemon.auth.issueNodeToken('paper', nodeId);
+  expect(
+    (
+      await fetch(path + 'sync/status?generation=' + generation, {
+        headers: { Authorization: 'Bearer ' + nodeToken },
+      })
+    ).status,
+  ).toBe(403);
+  await request('compile', undefined, 404);
+  await request('sync/preview', { generation: 'obsolete' }, 409);
+  writeFileSync(join(config.directory, 'main.tex'), 'Agent edit');
+  daemon.store.patchNodeRuntime('paper', nodeId, { hcStatus: 'done', completionId: 'first' });
+  const done = {
+    type: 'node.status',
+    state: 'live',
+    hcStatus: 'done',
+    completionId: 'first',
+    nodeId,
+  };
+  daemon.broadcastMissionEvent('paper', done);
+  for (let i = 0; i < 40 && !(await request('sync/status')).pending; i++) await Bun.sleep(5);
+  expect((await request('sync/status')).pending).toBe(true);
+  await request('sync/dismiss', {});
+  daemon.broadcastMissionEvent('paper', done);
+  expect((await request('sync/status')).pending).toBe(false);
+  const preview = await request('sync/preview', {});
+  expect(preview.files.map((f) => f.path)).toEqual(['main.tex']);
+  const publish = { revision: preview.revision, files: ['main.tex'], schedule: true };
+  expect((await request('sync/publish', publish)).scheduled).toBe(true);
+  await request('sync/cancel', {});
+  expect((await request('sync/status')).scheduled).toBe(false);
+  expect(await request('sync/history')).toHaveLength(1);
+  await api('PATCH', '/paper', { overleaf: null });
+  await request('sync/publish', publish, 409);
+});
+
+test('resuming a paused project retains history and never adopts a collaborator edit as the new base', async () => {
+  const first = (await api('POST', '', { mission, overleaf: config }, 201)).mission.overleaf;
+  writeFileSync(join(config.directory, 'main.tex'), 'local draft');
+  daemon.papers.noteChange('paper', first.nodeId);
+  const history = '/paper/overleaf/sync/history?generation=';
+  expect(await api('GET', history + first.generation)).toHaveLength(1);
+  await api('POST', '/paper/archive');
+  remote = 'collaborator draft';
+  await api('POST', '/paper/restore');
+  const rebound = (await api('PATCH', '/paper', { overleaf: config })).mission.overleaf;
+  expect(rebound.generation).not.toBe(first.generation);
+  expect(await api('GET', history + rebound.generation)).toHaveLength(1);
+  const preview = await api('POST', '/paper/overleaf/sync/preview', {
+    generation: rebound.generation,
+  });
+  expect(preview).toMatchObject({
+    files: [
+      {
+        kind: 'conflict',
+        path: 'main.tex',
+        base: 'Paper source',
+        remote: 'collaborator draft',
+        local: 'local draft',
+      },
+    ],
+  });
 });
 
 test('rejects path traversal, symlinks, and ambiguous archive names', () => {

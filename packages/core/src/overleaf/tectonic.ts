@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { inside, maxPdf, maxSyncTeX, projectPath, readRegular } from './compiler-files.ts';
 import { redactOverleafSecrets } from './credentials.ts';
+import { safePart } from './paper-store.ts';
 
 const inputExtension =
   /\.(tex|ltx|sty|cls|clo|def|cfg|fd|bib|bst|bbl|bbx|cbx|lbx|tikz|pgf|pdf|png|jpe?g|eps|svg|otf|ttf|pfb|tfm|enc|map|csv|tsv|dat|txt|xml|ist|ldf|dtx|asy)$/i;
@@ -27,7 +28,7 @@ async function snapshot(directory: string, src: string, rootDoc: string, signal:
       signal.throwIfAborted();
       const name = join(folder, entry.name);
       if (++entries > 5000 || name.split('/').length > 32) throw new Error('Project too large');
-      if (!projectPath(name)) continue;
+      if (!projectPath(name) || !safePart(entry.name)) continue;
       if (entry.isSymbolicLink()) throw new Error('Symlink in project');
       if (entry.isDirectory()) {
         if (!ignored.has(entry.name)) await copy(name);

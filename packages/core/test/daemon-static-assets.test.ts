@@ -30,6 +30,7 @@ describe('Daemon static Web Workbench serving', () => {
     mkdirSync(join(webDist, 'assets'), { recursive: true });
     writeFileSync(join(webDist, 'index.html'), '<!doctype html><html><body>MUHO_SPA</body></html>');
     writeFileSync(join(webDist, 'assets', 'FilesTab-new.js'), 'export default 1;\n');
+    writeFileSync(join(webDist, 'assets', 'pdf.worker.mjs'), 'export default 1;\n');
 
     const daemon = new MuhoDaemon({
       muhoHome: home,
@@ -39,6 +40,9 @@ describe('Daemon static Web Workbench serving', () => {
     });
     daemons.push(daemon);
     const info = await daemon.start(0);
+    const worker = await fetch(`${info.url}/assets/pdf.worker.mjs`);
+    expect(worker.headers.get('content-type')).toContain('application/javascript');
+    await worker.text();
 
     const missingChunk = await fetch(`${info.url}/assets/FilesTab-old.js`);
     expect(missingChunk.status).toBe(404);

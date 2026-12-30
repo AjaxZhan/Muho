@@ -43,6 +43,7 @@ import {
   MissionRecoveryConfig,
   MissionSchedulerConfig,
   MissionTemplate,
+  type OverleafConfig,
   MuhoNode,
   normalizeMissionTemplate,
   NodeLifecycle,
@@ -476,6 +477,7 @@ export interface RawDaemonSnapshot {
     id: string;
     name: string;
     template?: MissionTemplate | string;
+    overleaf?: Mission['overleaf'];
     rootPath: string;
     status: string;
     background: string;
@@ -1492,6 +1494,8 @@ export function mapDaemonSnapshotToMission(
     id: snap.mission.id,
     name: snap.mission.name,
     template: normalizeMissionTemplate(snap.mission.template),
+    status: snap.mission.status === 'paused' ? 'paused' : 'active',
+    overleaf: snap.mission.overleaf ?? null,
     background: snap.mission.background,
     agentsMd: snap.agentsMd,
     knowledge: snap.mission.knowledge ?? [],
@@ -2436,8 +2440,15 @@ export const daemonApi = {
     };
   },
 
-  async createMission(mission: Mission): Promise<Mission> {
+  async verifyPaper(projectUrl: string, machine: string, login: boolean, signal: AbortSignal, directory:string) {
+    return daemonFetch<{ name: string; different?:string[] }>(`/api/ui/overleaf/${login ? 'login' : 'verify'}`, {
+      method: 'POST', signal, body: JSON.stringify({ projectUrl, machine, directory }),
+    });
+  },
+
+  async createMission(mission: Mission, overleaf?: OverleafConfig): Promise<Mission> {
     const payload = {
+      overleaf,
       mission: {
         version: 1,
         mission: {
@@ -2757,6 +2768,7 @@ export const daemonApi = {
     patch: {
       name?: string;
       template?: MissionTemplate;
+      overleaf?: OverleafConfig | null;
       status?: string;
       background?: string;
       knowledge?: Array<{ name: string; location: string }>;

@@ -196,6 +196,11 @@ export class PaperStore {
       if (directory(initial) !== initial) throw new Error('Invalid initial paper baseline');
       this.observed = this.scan(initial);
       this.base = new Map(Array.from(this.observed, ([path, hash]) => [path, { hash }]));
+      const unbased = join(cache, 'unbased.json');
+      if (lstatSync(unbased, { throwIfNoEntry: false })) {
+        const differences = z.array(z.string()).parse(JSON.parse(readRegular(unbased).toString('utf8')));
+        for (const path of differences) this.base.delete(path);
+      }
       this.history = [];
       this.account = bound;
       this.save();
