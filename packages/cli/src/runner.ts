@@ -423,6 +423,8 @@ const GROUP_A_COMMANDS = new Set([
   'superagent',
 ]);
 
+const promotionHelp = 'Removal or archive moves direct children up one level. Agent children receive a notice requiring no action or reply.';
+
 function formatRootHelp(ctx: { isNodeMode: boolean; missionId?: string; nodeId?: string }): string {
   if (ctx.isNodeMode) {
     const scope =
@@ -447,6 +449,7 @@ Collaboration & Execution Commands:
   muho shared ls [subdir] | read <path> | write <path> <content|-> | stage <path> --dest <dir>
   muho glossary search <query> [--mission-only] [--limit <n>] | ls | get <term>
   muho node archive <node_id> [options]     Archive self or child session (--title, --summary, --tag, --drop-worktree)
+  ${promotionHelp}
 
 Run \`muho <command> --help\` (e.g. \`muho delegate --help\`, \`muho kanban upsert --help\`) for all flags.
 Note: Running in Managed Node mode — Operator commands (status, node ls, hc, inbox, message, superagent, machine, skill, daemon, server, port, update) are unavailable; use \`muho context\` instead.
@@ -474,6 +477,7 @@ Group A (Operator Mode) [global: --server/-S <id>]:
   muho node edit <id> [-m <id>] [--parent <p|none>] [--role <r>] [--desc <text>] [--space <s>] [--tag <t>]
   muho node adopt <hc_address> [node_id] | --plan <file|-> | --space <s> [--tag <q>]... [-m <id>] [--bootstrap]
   muho node ls | rm <id> [--kill-terminal] | resume <id> | attach <id> [--observe] | archive <id> ...
+  ${promotionHelp}
   muho archive ls [-m <id>|--all] | show <id> | restore <id> ... | rm <id>
   muho hc ls [--machine <m>] [--space <space>] [--tag <query>] [--unmanaged]
   muho hc check-update | update [--version <v>] [--sync-remotes] | restart
@@ -610,6 +614,7 @@ In Node mode, scoped to child/descendant Pure Terminal nodes in your subtree (or
 
 Removes a Pure Terminal node from the Mission (killing its managed PTY unless \`--keep-terminal\` is passed;
 adopted external terminals are cleanly detached without killing).
+${promotionHelp}
 In Node mode, scoped to child/descendant Pure Terminal nodes in your subtree (or any Pure Terminal for dispatcher).
 `;
     }
@@ -754,7 +759,8 @@ Manages curated global Skills on the hub ($MUHO_HOME/skills/) and syncs them acr
     if (isNodeMode || sub === 'archive') {
       return `Usage: muho node archive <node_id> [-m <id>] [--title <t>] [--summary <s>] [--tag <t>]... [--tags a,b] [--drop-worktree]
 
-Archives a finished Agent session (in Node mode, scoped to self, direct children, or dispatcher).
+Archives a finished Agent session (in Node mode, scoped to self, descendants, or dispatcher).
+${promotionHelp}
 `;
     }
     if (sub === 'adopt') {
@@ -806,6 +812,8 @@ Options:
   muho node resume <id> [-m <id>]
   muho node attach <id> [-m <id>] [--observe]
   muho node archive <id> [-m <id>] [--title <t>] [--summary <s>] [--tag <t>]... [--drop-worktree]
+
+${promotionHelp}
 `;
   }
   if (cmd === 'mission' && !isNodeMode) {

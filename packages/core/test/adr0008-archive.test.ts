@@ -129,6 +129,102 @@ describe('ADR-0008: Session-Centric Archiving & Multi-Harness Native Resume', ()
     expect(pi.argv.slice(0, 3)).toEqual(['pi', '--session', 's-pi']);
   });
 
+  test('deleting and archiving promote direct children and notify only their Agents', async () => {
+    const home = makeTmpDir();
+    const hc = new MockHcClient();
+    const daemon = new MuhoDaemon({ muhoHome: home, hc, enableBackgroundLoops: false });
+    daemons.push(daemon);
+    const info = await daemon.start(0);
+    const headers = { Authorization: `Bearer ${info.token}`, 'Content-Type': 'application/json' };
+    const missionId = 'promotion';
+    const base = `${info.url}/api/ui/missions/${missionId}/nodes`;
+    const child = await hc.terminalRun({ labels: { 'muho.parent': 'middle' } });
+    const shell = await hc.terminalRun({ labels: { 'muho.parent': 'middle' } });
+    const node = (id: string, parent: string | null, address: string | null = null) => ({
+      id,
+      parent,
+      hc: { machine: 'local', space: missionId, tag: id, address },
+      workspace: { path: home, isolation: 'none' },
+      agent: id === 'shell' ? null : { client: 'codex', session_id: 'session-' + id, role: id },
+    });
+    daemon.store.createMission(MissionFileSchema.parse({
+      mission: { id: missionId, name: 'Promotion' },
+      nodes: [
+        node('root', null),
+        node('middle', 'root'),
+        node('child', 'middle', child.address),
+        node('shell', 'middle', shell.address),
+        node('stopped', 'middle'),
+        node('grandchild', 'child'),
+        node('under_shell', 'shell'),
+      ],
+    }));
+    daemon.subs.registerSubscription({ missionId, parentNode: 'middle', childNode: 'child' });
+    const notices = () => daemon.delivery.listMessages(missionId)
+      .filter((message) => message.fromNode === 'system:topology');
+    const checkParents = (parent: string | null) => {
+      const nodes = daemon.store.readMissionYaml(missionId).nodes;
+      for (const id of ['child', 'stopped', parent ? 'shell' : 'under_shell']) {
+        expect(nodes.find((n) => n.id === id)?.parent).toBe(parent);
+        expect(daemon.store.getNodeRow(missionId, id)?.parentId).toBe(parent);
+      }
+      expect(nodes.find((n) => n.id === 'grandchild')?.parent).toBe('child');
+      expect(daemon.store.getNodeRow(missionId, 'child')?.sessionId).toBe('session-child');
+      expect(daemon.store.getNodeRow(missionId, 'stopped')?.hcAddress).toBeNull();
+      expect<string | undefined>(child.labels['muho.parent']).toBe(parent ?? undefined);
+      expect<string | undefined>(shell.labels['muho.parent']).toBe(parent ?? undefined);
+      expect(shell.state).toBe('live');
+    };
+
+    const deleted = await fetch(`${base}/middle?kill_terminal=true`, { method: 'DELETE', headers });
+    expect(deleted.status).toBe(200);
+    await daemon.delivery.flushTarget(missionId, 'child');
+    checkParents('root');
+    expect(daemon.subs.listSubscriptions(missionId, 'child')).toHaveLength(0);
+    expect(notices().map((m) => m.toNode).sort()).toEqual(['child', 'stopped']);
+    expect(hc.sentMessages).toHaveLength(1);
+    const sent = hc.sentMessages[0]!;
+    expect(sent.terminal).toBe(child.address);
+    expect(sent.text).toContain('<muho_msg');
+    expect(sent.text).toContain('relation="system"');
+    expect(sent.text).toContain('kind="notice"');
+    expect(sent.text).toContain('reply="none"');
+    expect(sent.text).toContain('父节点 middle 已删除，你的新父节点是 root');
+    expect(sent.text).toContain('无需操作或回复');
+    expect((await fetch(`${base}/middle`, { method: 'DELETE', headers })).status).toBe(404);
+    expect(notices()).toHaveLength(2);
+
+    const caller = daemon.auth.issueNodeToken(missionId, 'root');
+    const removedShell = await fetch(`${info.url}/api/agent/terminal/rm`, {
+      method: 'POST',
+      headers: { ...headers, Authorization: `Bearer ${caller}` },
+      body: JSON.stringify({ target: 'shell', kill_terminal: false }),
+    });
+    expect(removedShell.status).toBe(200);
+    expect(daemon.store.getNodeRow(missionId, 'under_shell')?.parentId).toBe('root');
+    expect(notices().filter((message) => message.toNode === 'under_shell')).toHaveLength(1);
+    expect(shell.state).toBe('live');
+
+    hc.setTerminalStatus(child.address, { state: 'working' });
+    const archived = await fetch(`${base}/root/archive`, { method: 'POST', headers, body: '{}' });
+    expect(archived.status).toBe(201);
+    await daemon.delivery.flushTarget(missionId, 'child');
+    checkParents(null);
+    expect(hc.sentMessages).toHaveLength(1);
+    const pending = notices().filter((m) => m.status === 'queued');
+    expect(pending.map((m) => m.toNode).sort()).toEqual(['child', 'stopped', 'under_shell']);
+    for (const message of pending) {
+      expect(message.body).toContain('父节点 root 已归档，你已成为根节点');
+      expect(message.body).toContain('无需操作或回复');
+      expect(message.expectsReply).toBe(false);
+      expect(message.deliveryMode).toBe('queued');
+    }
+    hc.setTerminalStatus(child.address, { state: 'idle' });
+    await daemon.delivery.flushTarget(missionId, 'child');
+    expect(hc.sentMessages).toHaveLength(2);
+    expect(hc.sentMessages[1]?.text).toContain('已成为根节点');
+  });
+
   test('archives temporary AGY proposal node without deleting user files, restores natively via --conversation, and supports cross-client Context-Bootstrap fallback', async () => {
     const home = makeTmpDir();
     const proposalDir = makeTmpDir('nsfc-proposal-');

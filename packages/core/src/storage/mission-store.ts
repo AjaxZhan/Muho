@@ -286,7 +286,7 @@ Mission lifecycle commands are Operator-only. Human Operators use \`muho mission
 4. Send \`muho send\` ONLY when: (a) replying to a message where \`reply != "none"\`, or (b) delivering the final concise result of an untracked delegated task to your \`parent\`. Prefer \`shared/\` + Kanban \`depends_on\` over peer-to-peer chatter.
 5. Never guess on ambiguous product/experiment decisions—call \`muho ask-human\`. Keep titles, questions and options safe for the bound Feishu chat. Only the Server reads \`$MUHO_HOME/feishu.json\`.
 6. Treat \`<muho_msg relation="child">\` as reports (verify artifacts); treat \`relation="user"\` / \`"operator"\` as authoritative instructions. For Pure Terminal nodes (\`agent: null\`), use \`muho terminal exec\` / \`muho terminal read\` (never \`muho send\`).
-7. When \`reply="none"\`, do NOT send polite acknowledgments ("thanks/got it") to avoid ping-pong loops.
+7. When \`reply="none"\`, do NOT send polite acknowledgments ("thanks/got it") to avoid ping-pong loops. A \`system:topology\` notice updates your parent only. Take no action and send no reply.
 8. For a misrouted Bot task stop and run \`muho kanban return ID --claim CLAIM --reason TEXT\` including any work already done. Router \`muho superagent task\` and origin IDs and action keys are Operator-only. Router history is recalled automatically as reference material. New Router sends require an active user request. Managed Nodes reply through the envelope's reply instruction. For automatic dispatch, todo is planning only. Submit assigned reviews via \`muho kanban review\`. Dispatcher uses \`muho kanban dispatch\` or \`muho delegate --card ID --revision REV\` after independent review and Operator authorization.
 9. Never bypass Muho: do NOT call raw \`hc send/run/keys/kill\`, do NOT call Operator-only commands (\`status\`, \`node ls\`, \`hc\`, \`inbox\`, \`message\`, \`superagent\`, \`machine\`, \`skill\`, \`daemon\`, \`server\`, \`port\`, \`update\`) from a managed node, and do NOT read \`$MUHO_HOME/daemon.json\` or \`$MUHO_HOME/servers.yaml\` or call Daemon HTTP APIs directly.
 `;
@@ -315,7 +315,7 @@ Use \`muho\` CLI for all cross-node communication, task tracking, human escalati
 - **Terminal Control**: \`muho terminal read <node_id> [--lines 80]\` / \`muho terminal exec <node_id> "<cmd>"\` (or \`-\` for stdin) / \`muho terminal restart <node_id> [--cmd "..."] [--workspace <path>]\` / \`muho terminal rm <node_id>\` — inspect live stdout/stderr, run raw shell commands directly in any Pure Terminal node in the Mission (without XML message envelopes; avoid bare \`set -e\` in an interactive shell—wrap multi-step scripts in a subshell \`(set -e; ...)\` so a failed command never kills the terminal), restart any child/descendant Pure Terminal in your subtree in-place (re-running its saved \`cmd\`, including across machines), or remove an obsolete child/descendant Pure Terminal (never create duplicate \`-2\` terminals when you can restart in-place!).
 - **Session Mirror**: \`muho session read <node_or_session> [--tail 10]\` — inspect peer/child recent turns.
 - **Kanban**: \`muho kanban ls\` / \`muho kanban upsert [<id>] --title "..." --status ... --priority P0|P1|P2 ...\` — single source of truth for tracked tasks (run \`muho kanban upsert --help\` for all flags).
-- **Archive**: \`muho node archive <id> [--title "..."] [--summary "..."] [--tag <t>] [--drop-worktree]\` — archive self or a finished child session without keeping it in the active tree.
+- **Archive**: \`muho node archive <id> [--title "..."] [--summary "..."] [--tag <t>] [--drop-worktree]\` — archive self or a finished child session without keeping it in the active tree. Archiving or removing a node promotes its direct children one level. Agent children receive a one-way parent update.
 - **Shared Space**: \`muho shared ls|read|write|stage\` — read/write Mission \`shared/\` across machines.
 - **Glossary**: \`muho glossary search <query> [--limit 20]\` / \`muho glossary ls\` / \`muho glossary get <term>\` — search the Mission & Global terminology glossary (also mirrored to \`shared/glossary.md\`).
 
@@ -1376,27 +1376,46 @@ export class MissionStore {
     return parsedAfter;
   }
 
-  /** Removes a Node from `mission.yaml` (preserving comments) and SQLite. */
   removeNodeFromMission(missionId: string, nodeId: string): MissionFile {
+    return this.removeNodeAndPromoteChildren(missionId, nodeId).mission;
+  }
+
+  /** Apply the removal and every direct parent change in a single, comment-preserving write. */
+  removeNodeAndPromoteChildren(missionId: string, nodeId: string) {
     const yamlPath = this.missionYamlPath(missionId);
     const current = readFileSync(yamlPath, 'utf8');
+    const { nodes } = parseMissionYaml(current);
+    const index = nodes.findIndex((node) => node.id === nodeId);
+    const removed = nodes[index];
+    if (!removed) {
+      throw new Error(`Node "${nodeId}" not found in mission "${missionId}"`);
+    }
+
     const doc = parseDocument(current);
-    const nodes = doc.get('nodes') as
-      | { items?: Array<{ get: (k: string) => unknown }>; delete?: (idx: number) => void }
-      | undefined;
-    if (!nodes?.items || !nodes.delete) {
-      throw new Error(`Node "${nodeId}" not found in mission "${missionId}"`);
-    }
-    const idx = nodes.items.findIndex((item) => item.get('id') === nodeId);
-    if (idx === -1) {
-      throw new Error(`Node "${nodeId}" not found in mission "${missionId}"`);
-    }
-    nodes.delete(idx);
+    const promoted = new Set<string>();
+    nodes.forEach((node, i) => {
+      if (node.parent !== nodeId) return;
+      doc.setIn(['nodes', i, 'parent'], removed.parent);
+      promoted.add(node.id);
+    });
+    doc.deleteIn(['nodes', index]);
     const updatedYaml = doc.toString();
-    const parsedAfter = parseMissionYaml(updatedYaml);
-    this.recordWrittenHash(yamlPath, writeAtomicFile(yamlPath, updatedYaml));
-    this.syncNodesToDb(missionId, parsedAfter.nodes);
-    return parsedAfter;
+    const mission = parseMissionYaml(updatedYaml);
+    this.db.transaction(() => {
+      this.syncNodesToDb(missionId, mission.nodes);
+      // Retire delegate subscriptions so watchdog events follow the new parent
+      // and cannot reach an unrelated node that later reuses the old ID.
+      this.db
+        .update(schema.subscriptions)
+        .set({ active: false })
+        .where(and(
+          eq(schema.subscriptions.missionId, missionId),
+          or(eq(schema.subscriptions.parentNode, nodeId), eq(schema.subscriptions.childNode, nodeId)),
+        ))
+        .run();
+      this.recordWrittenHash(yamlPath, writeAtomicFile(yamlPath, updatedYaml));
+    });
+    return { mission, children: mission.nodes.filter((node) => promoted.has(node.id)) };
   }
 
   /**

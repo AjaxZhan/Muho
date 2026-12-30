@@ -63,6 +63,8 @@ R2 消融实验已通过 exp_verifier 核验，结论见 shared/r2_results.md，
 - **`kind`**：消息意图——`task`（委托）| `report`（进度/完工）| `request`（请示/提问）| `review`（Diff 批注）| `steer`（紧急纠偏）| `notice`（系统事件如 `AGENTS.md` 更新）。
 - **`reply`**：`none`（单向通知/汇报，明确禁止回复“收到/谢谢”）或具体回复指引（如 `muho send exp_manager "<reply>"`）。关联文件路径直接在正文中提及即可，不额外冗余属性。
 
+单个节点被删除或归档时，Server 向每个直接子 Agent 排队发送一条 `from="system:topology" relation="system" kind="notice" reply="none"` 通知，说明原父节点去向、新父节点 ID 或根节点身份，并明确无需操作或回复。连续提升只保留最新的待发通知。单独的身份通知不会拉起已停止的 Agent。纯终端只调整层级。整项 Mission 删除前的批量归档跳过通知。
+
 ### 4.2 多条排队合并投递（`<muho_inbox>`）
 当目标节点处于 `working` / `blocked` 导致多条消息排队时，在目标进入 `idle` / `done` 瞬间合并为**单次 `terminal.send`** 一次性投递，避免多次唤醒空转：
 ```xml

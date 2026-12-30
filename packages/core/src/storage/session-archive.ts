@@ -131,6 +131,38 @@ export class SessionArchiveService {
     });
   }
 
+  /** Shared by explicit removal and session archiving. Only surviving direct children move. */
+  async removeActiveNode(
+    missionId: string,
+    nodeId: string,
+    reason: 'deleted' | 'archived' | 'mission_deleted',
+  ): Promise<void> {
+    const { children } = this.store.removeNodeAndPromoteChildren(missionId, nodeId);
+    if (reason === 'mission_deleted') return;
+
+    await Promise.all(children.map(async (child) => {
+      if (child.agent) {
+        try {
+          this.delivery.notifyParentChange(missionId, child.id, nodeId, child.parent, reason);
+        } catch (error) {
+          // The tree is already committed. One failed notification must not block siblings.
+          this.store.appendEvent({
+            missionId,
+            actorNode: 'system:topology',
+            targetNode: child.id,
+            kind: 'node.parent_notice_failed',
+            payload: { previous: nodeId, parent: child.parent, error: String(error) },
+          });
+        }
+      }
+      const address = this.store.getNodeRow(missionId, child.id)?.hcAddress;
+      if (address) {
+        // Only update the logical parent. Reconcile retries if the Machine is offline.
+        await this.hc.terminalLabel(address, { 'muho.parent': child.parent ?? '' }).catch(() => {});
+      }
+    }));
+  }
+
   /**
    * Archives an active Agent Node (ADR-0008 D1):
    * 1) Rejects Pure Terminal Nodes (`client === null`).
@@ -362,14 +394,11 @@ export class SessionArchiveService {
       await stripMuhoLabels(this.hc, nodeRow.hcAddress).catch(() => {});
     }
 
-    // Re-parent any surviving child nodes to this node's parent before removing from mission.yaml
-    const currentYaml = this.store.readMissionYaml(missionId);
-    for (const child of currentYaml.nodes) {
-      if (child.parent === nodeId) {
-        this.store.updateNodeInMission(missionId, child.id, { parent: nodeRow.parentId ?? null });
-      }
-    }
-    this.store.removeNodeFromMission(missionId, nodeId);
+    await this.removeActiveNode(
+      missionId,
+      nodeId,
+      options.originMissionDeleted ? 'mission_deleted' : 'archived',
+    );
 
     this.store.appendEvent({
       missionId,

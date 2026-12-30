@@ -191,6 +191,22 @@ function readSavedTheme(): ThemeId {
   return 'frost-light';
 }
 
+function withoutNode(nodes: MuhoNode[], nodeId: string): MuhoNode[] {
+  const parent = nodes.find((node) => node.id === nodeId)?.parent ?? null;
+  return nodes
+    .filter((node) => node.id !== nodeId)
+    .map((node) => node.parent === nodeId ? { ...node, parent } : node);
+}
+
+function childPromotionNotice(nodes: MuhoNode[], target: MuhoNode) {
+  const children = nodes.filter((node) => node.parent === target.id);
+  if (!children.length) return null;
+  const names = children.map((child) => child.name || child.id).join(', ');
+  return target.parent
+    ? tr('直接子节点（{0}）将提升一级，挂到 {1} 下。', names, target.parent)
+    : tr('直接子节点（{0}）将提升为根节点。', names);
+}
+
 // Keep fresh node state and append any nodes created while a save was in flight.
 function orderNodes(nodes: MuhoNode[], ids: string[]): MuhoNode[] {
   const remaining = new Map(nodes.map(node => [node.id, node]));
@@ -4532,8 +4548,6 @@ export const App: React.FC<AppProps> = ({
     if (!activeMission || !deleteTargetNodeId || deletingNode) return;
     const missionId = activeMission.id;
     const nodeId = deleteTargetNodeId;
-    const childNodes = activeMission.nodes.filter((n) => n.parent === nodeId);
-    if (childNodes.length > 0) return;
 
     if (daemonConnected) {
       setDeletingNode(true);
@@ -4568,7 +4582,7 @@ export const App: React.FC<AppProps> = ({
 
     updateMissionById(missionId, (m) => ({
       ...m,
-      nodes: m.nodes.filter((n) => n.id !== nodeId),
+      nodes: withoutNode(m.nodes, nodeId),
     }));
     setOpenNodeTabs((prev) => prev.filter((id) => id !== nodeId));
     setPaneTree((prev) => {
@@ -6847,7 +6861,7 @@ export const App: React.FC<AppProps> = ({
     }
     updateMissionById(missionId, (m) => ({
       ...m,
-      nodes: m.nodes.filter((n) => n.id !== nodeId),
+      nodes: withoutNode(m.nodes, nodeId),
     }));
     pushToast({ tone: 'success', title: tr('已归档会话 {0}', nodeId) });
   };
@@ -7572,6 +7586,7 @@ export const App: React.FC<AppProps> = ({
         <ArchiveNodeModal
           missionId={activeMission.id}
           node={archiveTargetNode}
+          childNotice={childPromotionNotice(activeMission.nodes, archiveTargetNode)}
           onConfirm={(payload) =>
             handleConfirmArchiveNode(activeMission.id, archiveTargetNode.id, payload)
           }
@@ -7832,7 +7847,7 @@ export const App: React.FC<AppProps> = ({
       {deleteTargetNodeId && activeMission && (() => {
         const targetNode = activeMission.nodes.find((n) => n.id === deleteTargetNodeId);
         if (!targetNode) return null;
-        const childNodes = activeMission.nodes.filter((n) => n.parent === targetNode.id);
+        const childNotice = childPromotionNotice(activeMission.nodes, targetNode);
         return (
           <div
             onClick={(e) => {
@@ -7846,42 +7861,36 @@ export const App: React.FC<AppProps> = ({
                   {targetNode.ownership === 'adopted' ? tr('解绑接入终端') : tr('删除节点')}{' '}
                   <code className="font-mono-code">{targetNode.id}</code>
                 </h3>
-                {childNodes.length > 0 ? (
-                  <div className="rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2.5 text-[13px] text-amber-800 dark:text-amber-300">
-                    {tr('请先删除其子节点：')}
-                    <span className="font-mono-code font-medium">
-                      {childNodes.map((c) => c.id).join(', ')}
+                <p className="text-[13.5px] text-secondary">
+                  {targetNode.ownership === 'adopted' ? (
+                    <>
+                      {tr('将从')} <code className="font-mono-code">mission.yaml</code>{' '}
+                      {tr('移除该节点并剥离 Muho 标签，默认保留原进程在 Herdr 中继续运行。')}
+                    </>
+                  ) : (
+                    <>
+                      {tr('将从')} <code className="font-mono-code">mission.yaml</code> {tr('中移除该节点。')}
+                    </>
+                  )}
+                </p>
+                {childNotice && (
+                  <p className="wrap-anywhere rounded-lg border border-hairline bg-rail px-3 py-2 text-[13px] text-secondary">
+                    {childNotice}
+                  </p>
+                )}
+                {daemonConnected && targetNode.hc.paneId && (
+                  <label className="flex items-center gap-2.5 rounded-lg border border-hairline bg-elevated/50 px-3 py-2.5 text-[13px] text-primary cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={deleteKillTerminal}
+                      onChange={(e) => setDeleteKillTerminal(e.target.checked)}
+                      className="accent-rose-600"
+                    />
+                    <span>
+                      {tr('同时终止终端进程')}{' '}
+                      <code className="font-mono-code text-muted">{targetNode.hc.paneId}</code>
                     </span>
-                  </div>
-                ) : (
-                  <>
-                    <p className="text-[13.5px] text-secondary">
-                      {targetNode.ownership === 'adopted' ? (
-                        <>
-                          {tr('将从')} <code className="font-mono-code">mission.yaml</code>{' '}
-                          {tr('移除该节点并剥离 Muho 标签，默认保留原进程在 Herdr 中继续运行。')}
-                        </>
-                      ) : (
-                        <>
-                          {tr('将从')} <code className="font-mono-code">mission.yaml</code> {tr('中移除该节点。')}
-                        </>
-                      )}
-                    </p>
-                    {daemonConnected && targetNode.hc.paneId && (
-                      <label className="flex items-center gap-2.5 rounded-lg border border-hairline bg-elevated/50 px-3 py-2.5 text-[13px] text-primary cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={deleteKillTerminal}
-                          onChange={(e) => setDeleteKillTerminal(e.target.checked)}
-                          className="accent-rose-600"
-                        />
-                        <span>
-                          {tr('同时终止终端进程')}{' '}
-                          <code className="font-mono-code text-muted">{targetNode.hc.paneId}</code>
-                        </span>
-                      </label>
-                    )}
-                  </>
+                  </label>
                 )}
               </div>
               <div className="flex items-center justify-end gap-2 border-t border-hairline bg-elevated/40 px-5 py-3">
@@ -7895,7 +7904,7 @@ export const App: React.FC<AppProps> = ({
                 </button>
                 <button
                   type="button"
-                  disabled={deletingNode || childNodes.length > 0}
+                  disabled={deletingNode}
                   onClick={() => void handleConfirmDeleteNode()}
                   className="h-9 rounded-lg bg-rose-600 px-4 text-[13.5px] font-medium text-white hover:bg-rose-500 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 >

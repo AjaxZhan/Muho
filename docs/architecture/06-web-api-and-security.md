@@ -84,6 +84,8 @@ Windows Desktop 在 `GET /api/ui/system/update/status` 的 `ready_to_restart` �
 | `WS /ws/superagent/stream`, `WS /ws/superagent/terminal?cols=<c>&rows=<r>&history=500&observe=false` | **ADR-0011 SuperAgent 双通道实时桥接**：`stream` 实时推送结构化对话增量、工具动作卡片、投递回执跳变与跨 Mission Live Attention 自动消解事件；`terminal` 为右上角 `>_` 引擎盖逃生舱提供底层 `hc-core` PTY 直连（同时向后兼容 `/ws/operators/:id/terminal`） |
 | `WS /ws/ports/tunnel?machine=local\|<m>&port=<1..65535>` | **ADR-0014 客户端端口转发 Raw TCP-over-WebSocket 中继**：仅 Operator / 可吊销 `client_token` 原生 Bearer 可用（拒绝 Cookie 与浏览器 `Origin` 防跨端口 CSWSH、严禁 `MUHO_NODE_TOKEN`、拒绝任意 `host` 与 Server 自身控制端口）；`machine=local` 直拨本机回环（`127.0.0.1 → ::1`），`machine=<m>` 经 SSH `ssh -W` 复用 ControlMaster 拨号下游执行机回环（Layer 3，零中间监听端口）；Binary 帧透传原始 TCP 流、Text 帧同步 `ready`/`eof`/`error`，纳入 `socketsByTokenId` 实现吊销即 `4001` 断连 |
 
+`DELETE /api/ui/missions/:id/nodes/:nid` 和 `POST /api/ui/missions/:id/nodes/:nid/archive` 将直接子节点挂到原父节点的上级，移除根节点时将其直接子节点提升为根节点。一次写回 `mission.yaml` 完成提升和移除，更新 SQLite，停用涉及已移除节点的订阅并热更新子节点的 `muho.parent`。Agent 端的 `terminal/rm`、`node/archive` 沿用相同处理和各自的子树权限检查。
+
 `PATCH /api/ui/missions/:id/nodes/:nid` 修改工作目录或隔离方式后，已绑定终端的节点会返回 `needsRestart: true`。指定 `restart: true` 时，Server 直接按新配置启动，成功后返回 `restarted: true`。
 
 「文件」页支持右键图片或文件树中的图片文件，选择「在本机打开」。预览区复用已加载的原图，文件树按所在节点或 `shared` 从 `raw-image` 读取。Desktop 通过 `open_temp_image` 接收原始字节，校验 16 MiB 上限及 PNG、JPEG、GIF、WebP 文件签名，在本机应用缓存内创建临时副本并交给系统看图应用。每次打开时清理超过 24 小时的副本，最多保留 30 张。Web 端在新标签页中显示原图。

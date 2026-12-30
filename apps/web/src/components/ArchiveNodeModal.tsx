@@ -14,6 +14,7 @@ export interface ArchiveNodePayload {
 interface ArchiveNodeModalProps {
   missionId: string;
   node: MuhoNode;
+  childNotice?: string | null;
   onConfirm: (payload: ArchiveNodePayload) => Promise<void> | void;
   onClose: () => void;
 }
@@ -21,6 +22,7 @@ interface ArchiveNodeModalProps {
 export const ArchiveNodeModal: React.FC<ArchiveNodeModalProps> = ({
   missionId,
   node,
+  childNotice,
   onConfirm,
   onClose,
 }) => {
@@ -107,6 +109,7 @@ export const ArchiveNodeModal: React.FC<ArchiveNodeModalProps> = ({
             <div>
               {tr('只归档会话记忆（不保留活跃节点）：释放 PTY 并从')} <code className="font-mono-code">{missionId}/mission.yaml</code> {tr('移除，随时可在「设置 → 会话归档」一键恢复。')}
             </div>
+            {childNotice && <p className="wrap-anywhere">{childNotice}</p>}
             <div className="font-mono-code text-[11.5px] text-muted">
               {node.agent?.client ?? 'agent'} · {node.hc.machine} · {node.workspace.path}
             </div>

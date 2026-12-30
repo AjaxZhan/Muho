@@ -137,6 +137,8 @@ muho superagent rotate [--summary <text | ->]    # 空闲时提前切换会话�
 
 ---
 
+`muho node rm`、`muho terminal rm` 和 `muho node archive` 将直接子节点提升到被移除节点所在层级。每个直接子 Agent 收到一条免操作、免回复的身份通知。移除根节点时，直接子节点各自成为根节点。
+
 ### Router 关联参数（ADR-0015）
 
 Operator 使用 `muho superagent status --json` 可查看 `feishu.state`、待回传与待核实数量。绑定由 [Muho Server 本地配置](03-comm-mcp-and-tunnel.md#8-飞书私聊adr-0015-5) 管理。受管节点通过 `muho ask-human` 请求决定，标题、问题与选项可能回到原飞书私聊，应省略工具轨迹与凭据。Server 统一处理引用和单次决议。

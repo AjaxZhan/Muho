@@ -656,6 +656,27 @@ export class DeliveryEngine {
     return this.platform === 'win32' && node.hcMachine === 'local' && node.client === 'codex';
   }
 
+  notifyParentChange(
+    missionId: string,
+    toNode: string,
+    previous: string,
+    parent: string | null,
+    reason: 'deleted' | 'archived',
+  ): void {
+    const action = reason === 'archived' ? '归档' : '删除';
+    const identity = parent ? `你的新父节点是 ${parent}` : '你已成为根节点';
+    // Only the most recent change is useful when a busy child moves up several levels.
+    this.cancelPendingFrom(missionId, 'system:topology', toNode);
+    this.enqueueMessage({
+      missionId,
+      fromNode: 'system:topology',
+      toNode,
+      kind: 'notice',
+      expectsReply: false,
+      content: `父节点 ${previous} 已${action}，${identity}。无需操作或回复。`,
+    });
+  }
+
   /**
    * Audits and enqueues a message immediately (non-blocking), kicking off an async flush
    * worker for the target node.
@@ -803,9 +824,14 @@ export class DeliveryEngine {
         return { delivered: 0, status: 'empty' };
       }
       if (nodeRow.deliveryHold) return { delivered: 0, status: 'deferred' };
-      if (!nodeRow?.hcAddress) {
-        if (nodeRow && nodeRow.client !== null && nodeRow.reconcileState !== 'machine_offline') {
-          void this.onEnsureAgentAlive?.(missionId, toNode)?.catch(() => {});
+      // A parent change alone should neither restart a stopped Agent nor answer a trust prompt.
+      const noticeOnly = pendingRows.every((row) => row.fromNode === 'system:topology');
+      const ensureForPendingWork = () => {
+        if (!noticeOnly) void this.onEnsureAgentAlive?.(missionId, toNode)?.catch(() => {});
+      };
+      if (!nodeRow.hcAddress) {
+        if (nodeRow.reconcileState !== 'machine_offline') {
+          ensureForPendingWork();
         }
         return { delivered: 0, status: 'deferred' };
       }
@@ -817,19 +843,19 @@ export class DeliveryEngine {
       try {
         liveTerm = await this.hc.terminalGet(nodeRow.hcAddress);
       } catch {
-        void this.onEnsureAgentAlive?.(missionId, toNode)?.catch(() => {});
+        ensureForPendingWork();
         return { delivered: 0, status: 'deferred' };
       }
 
       if (liveTerm.state !== 'live') {
-        void this.onEnsureAgentAlive?.(missionId, toNode)?.catch(() => {});
+        ensureForPendingWork();
         return { delivered: 0, status: 'deferred' };
       }
 
       const recentLaunchAtMs = this.getRecentLaunchAt?.(missionId, toNode);
       if (isAgentTerminalFallenBackToShell(liveTerm, { recentLaunchAtMs })) {
         // Never inject `<muho_msg>` into a bare shell prompt; trigger auto-recovery and keep queued.
-        void this.onEnsureAgentAlive?.(missionId, toNode)?.catch(() => {});
+        ensureForPendingWork();
         return { delivered: 0, status: 'deferred' };
       }
 
@@ -841,6 +867,7 @@ export class DeliveryEngine {
 
       const liveState = liveTerm.status?.state ?? null;
       if (
+        !noticeOnly &&
         liveTerm.turn === 0 &&
         nodeRow.ownership !== 'adopted' &&
         (liveState === null || liveState === 'blocked') &&

@@ -9131,6 +9131,9 @@ export class MuhoDaemon {
           }
           const updatedMission = this.store.updateNodeInMission(id, nid, body);
           const updatedCfg = updatedMission.nodes.find((n) => n.id === nid);
+          if (updatedCfg && updatedCfg.parent !== existing.parentId) {
+            this.delivery.cancelPendingFrom(id, 'system:topology', nid);
+          }
           const clientChanged = Boolean(
             existing.client &&
               updatedCfg?.agent?.client &&
@@ -9216,6 +9219,22 @@ export class MuhoDaemon {
         if (!existing) {
           return c.json({ error: { kind: 'not_found', message: `Node "${nid}" not found` } }, 404);
         }
+        try {
+          await this.archives.removeActiveNode(id, nid, 'deleted');
+        } catch (err) {
+          return c.json(
+            {
+              error: {
+                kind: 'conflict',
+                message: err instanceof Error ? err.message : String(err),
+              },
+            },
+            409,
+          );
+        }
+        this.delivery.cancelPendingTo(id, nid);
+        this.cleanupNodeEnvFile(id, nid);
+        this.auth.revokeNodeTokens(id, nid);
         if (killTerminal && existing.hcAddress) {
           await this.killAndCleanManagedTerminal(existing.hcAddress);
           if (this.syncHerdrApp && existing.ownership !== 'adopted') {
@@ -9232,23 +9251,6 @@ export class MuhoDaemon {
         }
         if (existing.hcAddress) {
           this.terminalAddrToNode.delete(existing.hcAddress);
-        }
-        this.delivery.cancelPendingTo(id, nid);
-        this.cleanupNodeEnvFile(id, nid);
-        this.auth.revokeNodeTokens(id, nid);
-        try {
-          this.store.removeNodeFromMission(id, nid);
-        } catch (err) {
-          return c.json(
-            {
-              error: {
-                kind: 'conflict',
-                message: err instanceof Error ? err.message : String(err),
-                hint: 'Remove or reparent child nodes before deleting a parent node',
-              },
-            },
-            409,
-          );
         }
         this.subs.autoResolveNodeStateItems({
           missionId: id,
@@ -12458,16 +12460,17 @@ export class MuhoDaemon {
         );
       }
 
-      const children = this.store.listNodeRows(missionId).filter((n) => n.parentId === targetId);
-      if (children.length > 0) {
+      try {
+        await this.archives.removeActiveNode(missionId, targetId, 'deleted');
+      } catch (err) {
         return c.json(
           {
             error: {
-              kind: 'conflict',
-              message: `Cannot remove "${targetId}" while it still has child nodes (${children.map((ch) => ch.id).join(', ')})`,
+              kind: 'invalid_params',
+              message: err instanceof Error ? err.message : String(err),
             },
           },
-          409,
+          400,
         );
       }
 
@@ -12487,20 +12490,6 @@ export class MuhoDaemon {
           await stripMuhoLabels(this.hc, targetRow.hcAddress).catch(() => {});
         }
         this.terminalAddrToNode.delete(targetRow.hcAddress);
-      }
-
-      try {
-        this.store.removeNodeFromMission(missionId, targetId);
-      } catch (err) {
-        return c.json(
-          {
-            error: {
-              kind: 'invalid_params',
-              message: err instanceof Error ? err.message : String(err),
-            },
-          },
-          400,
-        );
       }
 
       this.subs.autoResolveNodeStateItems({

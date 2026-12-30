@@ -52,6 +52,8 @@ muho node adopt --space my-space --machine local -m first-run
 
 ## Archiving Sessions
 
+Removing a node or archiving its session moves its direct children up one level. Children of a root node become roots themselves. Each direct Agent child receives a notice naming its new parent or root status. No action or reply is needed.
+
 Nodes are disposable slots; **Sessions** hold the history. Archive a finished session (optionally dropping its worktree) and restore it later—natively on the same machine/CLI, or via **Context-Bootstrap** across machines or CLIs:
 
 ```sh
