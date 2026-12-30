@@ -1,4 +1,4 @@
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { HcClient } from '@muho/hc-client';
 import type { HarnessClient } from '@muho/shared';
@@ -71,11 +71,33 @@ export class SessionMirrorService {
   private readonly store: MissionStore;
   private readonly hc: HcClient;
   private readonly syncLocks = new Map<string, Promise<void>>();
+  private readonly activeSyncs = new Map<
+    string,
+    { startGen: number; chunkLimit: number; promise: Promise<SessionMirrorSyncResult | null> }
+  >();
   private readonly bindGenerations = new Map<string, number>();
+  private readonly turnsCache = new Map<
+    string,
+    { ino: bigint; size: bigint; mtimeNs: bigint; turns: NormalizedTurn[] }
+  >();
+  private static readonly MAX_TURNS_CACHE_ENTRIES = 64;
 
   constructor(options: { store: MissionStore; hc: HcClient }) {
     this.store = options.store;
     this.hc = options.hc;
+  }
+
+  getBindGeneration(missionId: string, nodeId: string): number {
+    return this.bindGenerations.get(`${missionId}:${nodeId}`) ?? 0;
+  }
+
+  private invalidateTurnsCacheForPath(localPath: string): void {
+    const prefix = `${localPath}\0`;
+    for (const key of this.turnsCache.keys()) {
+      if (key.startsWith(prefix)) {
+        this.turnsCache.delete(key);
+      }
+    }
   }
 
   localSessionPath(missionId: string, sessionId: string): string {
@@ -156,6 +178,12 @@ export class SessionMirrorService {
     chunkLimit = 500,
   ): Promise<SessionMirrorSyncResult | null> {
     const key = `${missionId}:${nodeId}`;
+    const startGen = this.bindGenerations.get(key) ?? 0;
+    const active = this.activeSyncs.get(key);
+    if (active && active.startGen === startGen && active.chunkLimit === chunkLimit) {
+      return active.promise;
+    }
+
     const prev = this.syncLocks.get(key) ?? Promise.resolve();
     let release!: () => void;
     const next = new Promise<void>((resolve) => {
@@ -163,15 +191,25 @@ export class SessionMirrorService {
     });
     const tail = prev.then(() => next);
     this.syncLocks.set(key, tail);
-    await prev;
-    try {
-      return await this.syncNodeSessionUnlocked(missionId, nodeId, chunkLimit);
-    } finally {
-      release();
-      if (this.syncLocks.get(key) === tail) {
-        this.syncLocks.delete(key);
+
+    let runPromise!: Promise<SessionMirrorSyncResult | null>;
+    runPromise = (async (): Promise<SessionMirrorSyncResult | null> => {
+      await prev;
+      try {
+        return await this.syncNodeSessionUnlocked(missionId, nodeId, chunkLimit);
+      } finally {
+        release();
+        if (this.syncLocks.get(key) === tail) {
+          this.syncLocks.delete(key);
+        }
+        if (this.activeSyncs.get(key)?.promise === runPromise) {
+          this.activeSyncs.delete(key);
+        }
       }
-    }
+    })();
+
+    this.activeSyncs.set(key, { startGen, chunkLimit, promise: runPromise });
+    return runPromise;
   }
 
   private async syncNodeSessionUnlocked(
@@ -239,6 +277,7 @@ export class SessionMirrorService {
         } else {
           appendFileSync(localPath, normalizedChunk, 'utf8');
         }
+        this.invalidateTurnsCacheForPath(localPath);
 
         const count = delta.last - delta.first + 1;
         appendedLines += count;
@@ -291,7 +330,6 @@ export class SessionMirrorService {
     if (!existsSync(localPath)) {
       return { sessionId, turns: [] };
     }
-    const raw = readFileSync(localPath, 'utf8');
     let resolvedClient = (nodeRow?.client as HarnessClient | null) ?? null;
     if (!resolvedClient) {
       const bySessionNode = this.store
@@ -316,13 +354,53 @@ export class SessionMirrorService {
         resolvedClient = archived.client as HarnessClient;
       }
     }
+
+    let fileStat: { ino: bigint; size: bigint; mtimeNs: bigint } | null = null;
+    try {
+      const st = statSync(localPath, { bigint: true });
+      fileStat = { ino: st.ino, size: st.size, mtimeNs: st.mtimeNs };
+    } catch {
+      fileStat = null;
+    }
+
+    const cacheKey = `${localPath}\0${resolvedClient ?? 'auto'}\0${tailTurns}`;
+    if (fileStat) {
+      const cached = this.turnsCache.get(cacheKey);
+      if (
+        cached &&
+        cached.ino === fileStat.ino &&
+        cached.size === fileStat.size &&
+        cached.mtimeNs === fileStat.mtimeNs
+      ) {
+        return { sessionId, turns: cached.turns.slice() };
+      }
+    }
+
+    const raw = readFileSync(localPath, 'utf8');
     if (!resolvedClient) {
       resolvedClient = sniffClientFromJsonl(raw);
     }
     const adapter = getHarnessAdapter(resolvedClient ?? 'codex');
+    const turns = adapter.normalizeSessionTurns(raw, tailTurns);
+
+    if (fileStat) {
+      if (this.turnsCache.has(cacheKey)) {
+        this.turnsCache.delete(cacheKey);
+      } else if (this.turnsCache.size >= SessionMirrorService.MAX_TURNS_CACHE_ENTRIES) {
+        const oldestKey = this.turnsCache.keys().next().value;
+        if (oldestKey !== undefined) this.turnsCache.delete(oldestKey);
+      }
+      this.turnsCache.set(cacheKey, {
+        ino: fileStat.ino,
+        size: fileStat.size,
+        mtimeNs: fileStat.mtimeNs,
+        turns: turns.slice(),
+      });
+    }
+
     return {
       sessionId,
-      turns: adapter.normalizeSessionTurns(raw, tailTurns),
+      turns,
     };
   }
 }

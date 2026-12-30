@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { KanbanCard } from '@muho/shared';
 import type { DeliveryEngine } from '../comm/delivery.ts';
 import type { SubscriptionAndInboxService } from '../comm/subscriptions.ts';
@@ -6,9 +8,43 @@ import {
   GateError,
   type OperatorInput,
   type Requirement,
+  requirementFields,
   type ReviewInput,
+  sessionKey,
 } from '../shared/requirements.ts';
-import type { MissionStore } from '../storage/mission-store.ts';
+import { type MissionStore, sha256Hex } from '../storage/mission-store.ts';
+
+export interface RequirementDescribeContext {
+  requirementsByCardId?: Map<string, Requirement>;
+  nodeById?: Map<string, ReturnType<MissionStore['listNodeRows']>[number]>;
+  dispatcherNodeId?: string;
+  messageStatusById?: Map<string, string | undefined>;
+}
+
+function cardFingerprint(card: KanbanCard): string {
+  return sha256Hex(
+    JSON.stringify([
+      card.title,
+      card.t_machine,
+      card.t_workspace,
+      [...card.depends_on].sort(),
+      card.acceptance_type,
+      card.acceptance_criteria,
+      card.lifecycle,
+      requirementFields(card),
+    ]),
+  );
+}
+
+function cardDiskHash(store: MissionStore, missionId: string, id: string): string {
+  if (!/^[a-zA-Z0-9_-]+$/.test(id)) return '';
+  const path = join(store.missionSharedDir(missionId), 'kanban', 'cards', `${id}.yaml`);
+  try {
+    return sha256Hex(readFileSync(path));
+  } catch {
+    return '';
+  }
+}
 
 export class RequirementReview {
   constructor(
@@ -27,8 +63,10 @@ export class RequirementReview {
     return card;
   }
 
-  describe(missionId: string, card: KanbanCard) {
-    const state = this.kanban.requirements.get(missionId, card.id);
+  describe(missionId: string, card: KanbanCard, context?: RequirementDescribeContext) {
+    const state =
+      context?.requirementsByCardId?.get(card.id) ??
+      this.kanban.requirements.get(missionId, card.id);
     const {
       revision,
       reviewer,
@@ -42,21 +80,82 @@ export class RequirementReview {
       proposers,
       history,
     } = state;
-    const approved = this.kanban.requirements.approved(missionId, card, state);
+
+    let reviewerLookup: { ok: true; session: string } | { ok: false } | null = null;
+    const getReviewerSession = (reviewerId: string) => {
+      if (!reviewerLookup) {
+        try {
+          let session: string;
+          if (context?.nodeById && context.dispatcherNodeId !== undefined) {
+            const node = context.nodeById.get(reviewerId);
+            if (
+              !node?.client ||
+              node.ownership !== 'managed' ||
+              node.reconcileState !== 'synced' ||
+              !node.hcAddress ||
+              node.hcStatus === 'error' ||
+              node.hcStatus === 'stopped'
+            ) {
+              throw new GateError(`需要在线的受管 Agent Node · ${reviewerId}`, 403);
+            }
+            if (
+              node.nodeRole === 'dispatcher' ||
+              reviewerId === context.dispatcherNodeId ||
+              reviewerId === card.assignee_node ||
+              reviewerId === state.claim?.targetNode ||
+              state.proposers.includes(reviewerId)
+            ) {
+              throw new GateError('审核节点必须独立于提案、调度和执行节点', 403);
+            }
+            session = sessionKey(node);
+          } else {
+            session = this.kanban.requirements.reviewer(missionId, card, state, reviewerId);
+          }
+          reviewerLookup = { ok: true, session };
+        } catch {
+          reviewerLookup = { ok: false };
+        }
+      }
+      return reviewerLookup;
+    };
+
+    let approved = false;
+    if (
+      state.authorizedBy &&
+      state.review?.verdict === 'approved' &&
+      state.reviewer &&
+      !state.inboxId &&
+      !state.paused &&
+      state.review.revision === state.revision
+    ) {
+      if (context) {
+        if (
+          state.fingerprint === cardFingerprint(card) &&
+          Boolean(state.diskHash) &&
+          state.diskHash === cardDiskHash(this.store, missionId, card.id)
+        ) {
+          const lookedUp = getReviewerSession(state.reviewer);
+          approved = lookedUp.ok && lookedUp.session === state.reviewerSession;
+        }
+      } else {
+        approved = this.kanban.requirements.approved(missionId, card, state);
+      }
+    }
+
     let reason = paused;
-    const deliveryStatus = claim && this.kanban.requirements.messageStatus(claim);
+    const deliveryStatus = claim
+      ? claim.messageId && context?.messageStatusById?.has(claim.messageId)
+        ? context.messageStatusById.get(claim.messageId)
+        : this.kanban.requirements.messageStatus(claim)
+      : undefined;
     if (deliveryStatus === 'unconfirmed') reason = '投递结果待核实';
     if (deliveryStatus === 'cancelled') reason = '委派已取消，请核实后释放';
     if (!reason && reviewer) {
-      try {
-        if (
-          state.reviewerSession !==
-          this.kanban.requirements.reviewer(missionId, card, state, reviewer)
-        ) {
-          reason = '审核会话已变化，请重新送审';
-        }
-      } catch {
+      const lookedUp = getReviewerSession(reviewer);
+      if (!lookedUp.ok) {
         reason = '审核节点不可用，请重新指定';
+      } else if (state.reviewerSession !== lookedUp.session) {
+        reason = '审核会话已变化，请重新送审';
       }
     }
     return {

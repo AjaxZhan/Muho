@@ -1,8 +1,8 @@
-import type { KanbanCard, MissionSchedulerConfig, NodeRole } from '@muho/shared';
+import type { KanbanCard, MissionFile, MissionSchedulerConfig, NodeRole } from '@muho/shared';
 import type { DeliveryEngine } from '../comm/delivery.ts';
 import type { SubscriptionAndInboxService } from '../comm/subscriptions.ts';
 import type { KanbanService } from '../shared/kanban.ts';
-import { GateError, managedAgent, sessionKey } from '../shared/requirements.ts';
+import { GateError, managedAgent, type Requirement, sessionKey } from '../shared/requirements.ts';
 import type { MissionStore } from '../storage/mission-store.ts';
 import type { ModelCatalogService } from '../storage/model-catalog.ts';
 import { type DispatchInput, DispatchService } from './dispatch.ts';
@@ -31,6 +31,17 @@ export interface MissionSchedulerStatus {
   availableSlots: number;
   readyTodoCards: KanbanCard[];
   blockedByDepsCards: KanbanCard[];
+}
+
+export interface SchedulerStatusContext {
+  missionFile?: MissionFile | null;
+  config?: MissionSchedulerConfig;
+  isMissionActive?: boolean;
+  nodeRows?: Array<ReturnType<MissionStore['listNodeRows']>[number]>;
+  cards?: KanbanCard[];
+  requirementsByCardId?: Map<string, Requirement>;
+  messageStatusById?: Map<string, string | undefined>;
+  approvedByCardId?: Map<string, boolean>;
 }
 
 export type EphemeralArchiveHandler = (input: {
@@ -157,7 +168,15 @@ export class KanbanSchedulerService {
     this.onEphemeralArchive = handler;
   }
 
-  getSchedulerConfig(missionId: string): MissionSchedulerConfig {
+  getSchedulerConfig(missionId: string, missionFile?: MissionFile | null): MissionSchedulerConfig {
+    if (missionFile !== undefined) {
+      return {
+        enabled: missionFile?.scheduler?.enabled ?? false,
+        dispatcher_node: missionFile?.scheduler?.dispatcher_node ?? 'dispatcher',
+        max_concurrent_nodes: missionFile?.scheduler?.max_concurrent_nodes ?? 3,
+        max_rework_rounds: missionFile?.scheduler?.max_rework_rounds ?? 2,
+      };
+    }
     try {
       const mf = this.store.readMissionYaml(missionId);
       return {
@@ -180,10 +199,10 @@ export class KanbanSchedulerService {
    * Computes current Mission concurrency & readiness status.
    * Excludes `dispatcher_node`, Pure Terminal Nodes (`client === null`), and `review` nodes.
    */
-  getStatus(missionId: string): MissionSchedulerStatus {
-    const config = this.getSchedulerConfig(missionId);
-    const nodeRows = this.store.listNodeRows(missionId);
-    const allCards = this.kanban.listCards(missionId);
+  getStatus(missionId: string, context?: SchedulerStatusContext): MissionSchedulerStatus {
+    const config = context?.config ?? this.getSchedulerConfig(missionId, context?.missionFile);
+    const nodeRows = context?.nodeRows ?? this.store.listNodeRows(missionId);
+    const allCards = context?.cards ?? this.kanban.listCards(missionId);
 
     const runningAssignees = new Set(
       allCards
@@ -195,18 +214,22 @@ export class KanbanSchedulerService {
     const activeSet = new Set<string>();
     let dispatcherExists = false;
     let dispatcherStatus: string | null = null;
+    let missionActive: boolean | undefined = context?.isMissionActive;
 
     for (const n of nodeRows) {
       if (n.id === config.dispatcher_node || n.nodeRole === 'dispatcher') {
         if (n.id === config.dispatcher_node) {
-          dispatcherExists =
+          const basicDispatcherReady =
             !!n.client &&
             n.ownership === 'managed' &&
             !!n.hcAddress &&
             n.reconcileState === 'synced' &&
             n.hcStatus !== 'error' &&
-            n.hcStatus !== 'stopped' &&
-            this.store.isMissionActive(missionId);
+            n.hcStatus !== 'stopped';
+          if (basicDispatcherReady && missionActive === undefined) {
+            missionActive = this.store.isMissionActive(missionId);
+          }
+          dispatcherExists = basicDispatcherReady && Boolean(missionActive);
           dispatcherStatus = n.hcStatus ?? null;
         }
         continue;
@@ -241,19 +264,46 @@ export class KanbanSchedulerService {
 
     const done = new Set(allCards.filter((c) => c.status === 'done').map((c) => c.id));
     for (const card of allCards) {
-      const claim = this.kanban.requirements.get(missionId, card.id).claim;
+      const req =
+        context?.requirementsByCardId?.get(card.id) ??
+        this.kanban.requirements.get(missionId, card.id);
+      const claim = req.claim;
       if (!claim || activeSet.has(claim.targetNode) || done.has(card.id)) continue;
-      const status = this.kanban.requirements.messageStatus(claim);
+      const status =
+        claim.messageId && context?.messageStatusById?.has(claim.messageId)
+          ? context.messageStatusById.get(claim.messageId)
+          : this.kanban.requirements.messageStatus(claim);
       if (status === 'cancelled' || (card.status === 'review' && status === 'delivered')) continue;
       activeSet.add(claim.targetNode);
       activeExecutionNodes.push(claim.targetNode);
     }
     const activeCount = activeExecutionNodes.length;
     const availableSlots = Math.max(0, config.max_concurrent_nodes - activeCount);
-    const readyTodoCards =
-      config.enabled && dispatcherExists && availableSlots > 0
-        ? this.kanban.listReadyTodoCards(missionId)
-        : [];
+    let readyTodoCards: KanbanCard[] = [];
+    if (config.enabled && dispatcherExists && availableSlots > 0) {
+      if (context?.cards && context.requirementsByCardId && context.approvedByCardId) {
+        const priorityRank: Record<string, number> = { P0: 0, P1: 1, P2: 2 };
+        readyTodoCards = allCards
+          .filter((c) => {
+            if (c.status !== 'todo') return false;
+            if (!c.depends_on.every((depId) => done.has(depId))) return false;
+            const req = context.requirementsByCardId?.get(c.id);
+            const approved = context.approvedByCardId?.get(c.id);
+            if (req !== undefined && approved !== undefined) {
+              return !req.claim && approved;
+            }
+            return this.kanban.requirements.eligible(missionId, c);
+          })
+          .sort((a, b) => {
+            const pa = priorityRank[a.priority] ?? 1;
+            const pb = priorityRank[b.priority] ?? 1;
+            if (pa !== pb) return pa - pb;
+            return a.id.localeCompare(b.id);
+          });
+      } else {
+        readyTodoCards = this.kanban.listReadyTodoCards(missionId);
+      }
+    }
     const blockedByDepsCards = allCards.filter(
       (c) => c.status === 'todo' && c.depends_on.some((id) => !done.has(id)),
     );
@@ -337,6 +387,24 @@ export class KanbanSchedulerService {
   }
 
   /**
+   * Event-driven entrypoint for high-frequency node `idle`/`done` transitions.
+   * When automatic scheduling is disabled, cancels any pending wakeups and clears dedup state
+   * without scanning nodes, cards, or per-card requirements via `getStatus()`.
+   */
+  evaluateAndWakeDispatcherIfEnabled(
+    missionId: string,
+    reason: string,
+    options?: { force?: boolean; actorNode?: string },
+  ): { woke: boolean; skippedReason?: string; messageId?: string; status?: MissionSchedulerStatus } {
+    const config = this.getSchedulerConfig(missionId);
+    if (!config.enabled) {
+      this.cancelPendingWakeups(missionId);
+      return { woke: false, skippedReason: 'scheduler_disabled' };
+    }
+    return this.evaluateAndWakeDispatcher(missionId, reason, options, { config });
+  }
+
+  /**
    * Evaluates readiness and wakes `dispatcher_node` via State-Aware Delivery if and only if:
    * - `scheduler.enabled === true`
    * - `dispatcher_node` exists in the Mission
@@ -347,8 +415,9 @@ export class KanbanSchedulerService {
     missionId: string,
     reason: string,
     options?: { force?: boolean; actorNode?: string },
+    context?: SchedulerStatusContext,
   ): { woke: boolean; skippedReason?: string; messageId?: string; status: MissionSchedulerStatus } {
-    const status = this.getStatus(missionId);
+    const status = this.getStatus(missionId, context);
     if (!status.config.enabled) {
       this.cancelPendingWakeups(missionId);
       return { woke: false, skippedReason: 'scheduler_disabled', status };

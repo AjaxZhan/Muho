@@ -47,6 +47,8 @@ import {
   type HarnessClient,
   HarnessClientSchema,
   type KnowledgeRef,
+  type KanbanCard,
+  KanbanCardSchema,
   isMachineAllowedForNode,
   type MissionFile,
   MissionFileSchema,
@@ -65,6 +67,7 @@ import {
   SuperAgentMentionSchema,
 } from '@muho/shared';
 import type { ServerWebSocket } from 'bun';
+import { eq, inArray } from 'drizzle-orm';
 import { type Context, Hono } from 'hono';
 import {
   DeliveryEngine,
@@ -74,6 +77,7 @@ import {
 } from '../comm/delivery.ts';
 import { InboxDecisionConflict, SubscriptionAndInboxService } from '../comm/subscriptions.ts';
 import { type MuhoDatabaseHandle, openMuhoDatabase } from '../db/index.ts';
+import { kanbanCards as kanbanCardsTable, messages as messagesTable } from '../db/schema.ts';
 import {
   MAX_ATTACHMENT_BYTES,
   MissionFilesError,
@@ -147,8 +151,19 @@ import { KanbanSchedulerService, SchedulerQuotaError } from '../scheduler/kanban
 import { RecoveryMonitorService, type RecoveryTriggerKind } from '../scheduler/recovery-monitor.ts';
 import { recordTaskAnswer } from '../superagent/task-ledger.ts';
 import { TaskRoutingService } from '../superagent/task-routing.ts';
-import { GateError, operatorInput, reviewInput, type Claim } from '../shared/requirements.ts';
-import { KanbanConflictError, KanbanCycleError, KanbanService } from '../shared/kanban.ts';
+import {
+  GateError,
+  operatorInput,
+  type Requirement,
+  reviewInput,
+  type Claim,
+} from '../shared/requirements.ts';
+import {
+  type KanbanBoardSchema,
+  KanbanConflictError,
+  KanbanCycleError,
+  KanbanService,
+} from '../shared/kanban.ts';
 import { SharedSpaceError, SharedSpaceService } from '../shared/shared-space.ts';
 import { SkillRegistry } from '../skills/skill-registry.ts';
 import { SkillSyncService } from '../skills/skill-sync.ts';
@@ -1084,8 +1099,29 @@ export class MuhoDaemon {
   private readonly gitStatusCache = new Map<string, GitWorkspaceSyncStatus>();
   private readonly gitFetchStates = new Map<string, GitFetchState>();
   private readonly gitFetchInflight = new Map<string, Promise<void>>();
+  private readonly gitStatusInflight = new Map<
+    string,
+    { forceFetch: boolean; promise: Promise<GitWorkspaceSyncStatus> }
+  >();
   private static readonly GIT_STATUS_CACHE_TTL_MS = 25_000;
   private static readonly GIT_FETCH_COOLDOWN_MS = 5 * 60_000;
+  private static readonly GIT_PROBE_MAX_CONCURRENCY = 4;
+  private gitProbeActive = 0;
+  private readonly gitProbeHighQueue: Array<() => void> = [];
+  private readonly gitProbeNormalQueue: Array<() => void> = [];
+  /** Coalesces concurrent `refreshAndSyncNodeSession` calls per `(missionId, nodeId)`. */
+  private readonly sessionRefreshFlights = new Map<
+    string,
+    {
+      startSig: string;
+      promise: Promise<void>;
+      trailing: {
+        promise: Promise<void>;
+        resolve: () => void;
+        reject: (err: unknown) => void;
+      } | null;
+    }
+  >();
   /** Latest UI terminal display palette (defaults to Porcelain light so newly spawned TUIs match Muho's default canvas). */
   private activeDisplayFacts: HcDisplayFacts = {
     fg: '#1f2328',
@@ -1661,7 +1697,9 @@ export class MuhoDaemon {
       (missionFile?.nodes ?? []).map((n, idx) => [n.id, idx]),
     );
     const missionNodeById = new Map((missionFile?.nodes ?? []).map((n) => [n.id, n]));
-    const nodeRows = [...this.store.listNodeRows(missionId)].sort((a, b) => {
+    const rawNodeRows = this.store.listNodeRows(missionId);
+    const nodeById = new Map(rawNodeRows.map((n) => [n.id, n]));
+    const nodeRows = [...rawNodeRows].sort((a, b) => {
       const ia = missionNodeOrder.get(a.id) ?? Number.MAX_SAFE_INTEGER;
       const ib = missionNodeOrder.get(b.id) ?? Number.MAX_SAFE_INTEGER;
       return ia - ib;
@@ -1806,14 +1844,57 @@ export class MuhoDaemon {
     });
 
     const boardSchema = this.kanban.getSchema(missionId);
-    const cards = this.kanban
-      .listCards(missionId)
-      .map((card) => ({ ...card, requirement: this.scheduler.review.describe(missionId, card) }));
+    const { allCards, requirementsByCardId } = this.loadSnapshotKanbanCards(missionId, boardSchema);
+    const messageStatusById = new Map<string, string | undefined>();
+    for (const m of allMsgs) {
+      messageStatusById.set(m.id, m.status);
+    }
+    const missingClaimMessageIds: string[] = [];
+    for (const req of requirementsByCardId.values()) {
+      const msgId = req.claim?.messageId;
+      if (msgId && !messageStatusById.has(msgId)) {
+        missingClaimMessageIds.push(msgId);
+        messageStatusById.set(msgId, undefined);
+      }
+    }
+    if (missingClaimMessageIds.length > 0) {
+      const extraRows = this.store.db
+        .select({ id: messagesTable.id, status: messagesTable.status })
+        .from(messagesTable)
+        .where(inArray(messagesTable.id, missingClaimMessageIds))
+        .all();
+      for (const mr of extraRows) {
+        messageStatusById.set(mr.id, mr.status);
+      }
+    }
+
+    const describeContext = {
+      requirementsByCardId,
+      nodeById,
+      dispatcherNodeId: missionFile
+        ? (missionFile.scheduler?.dispatcher_node ?? 'dispatcher')
+        : undefined,
+      messageStatusById,
+    };
+    const approvedByCardId = new Map<string, boolean>();
+    const cards = allCards.map((card) => {
+      const requirement = this.scheduler.review.describe(missionId, card, describeContext);
+      approvedByCardId.set(card.id, requirement.approved);
+      return { ...card, requirement };
+    });
     const inbox = this.subs.listInbox(missionId, { includeResolved: true });
     const events = this.store.listEvents(missionId, 100);
     const sharedFiles = this.sharedSpace.list(missionId);
-    const schedulerStatus = this.scheduler.getStatus(missionId);
-    const recoveryConfig = this.recovery.getRecoveryConfig(missionId);
+    const schedulerStatus = this.scheduler.getStatus(missionId, {
+      missionFile,
+      isMissionActive: row.status === 'active' && row.archivedAt === null,
+      nodeRows: rawNodeRows,
+      cards: allCards,
+      requirementsByCardId,
+      messageStatusById,
+      approvedByCardId,
+    });
+    const recoveryConfig = this.recovery.getRecoveryConfig(missionId, missionFile);
 
     return {
       daemon_instance_id: this.daemonInstanceId,
@@ -1838,6 +1919,57 @@ export class MuhoDaemon {
       shared: sharedFiles,
       agentsMd: this.store.readAgentsMd(missionId),
     };
+  }
+
+  private loadSnapshotKanbanCards(
+    missionId: string,
+    boardSchema: KanbanBoardSchema,
+  ): {
+    allCards: KanbanCard[];
+    requirementsByCardId: Map<string, Requirement>;
+  } {
+    const rows = this.store.db
+      .select()
+      .from(kanbanCardsTable)
+      .where(eq(kanbanCardsTable.missionId, missionId))
+      .all();
+    const requirementsByCardId = new Map<string, Requirement>();
+    const allCards = rows
+      .map((row) => {
+        const parsed = KanbanCardSchema.parse({
+          id: row.id,
+          title: row.title,
+          status: row.status,
+          priority: row.priority,
+          assignee_node: row.assigneeNode,
+          complexity: row.complexity ?? null,
+          t_machine: row.tMachine ?? null,
+          t_workspace: row.tWorkspace ?? null,
+          depends_on: JSON.parse(row.dependsOnJson || '[]'),
+          acceptance_type: row.acceptanceType || 'dispatcher_quick',
+          acceptance_criteria: row.acceptanceCriteria ?? null,
+          lifecycle: row.lifecycle || 'ephemeral',
+          rework_count: row.reworkCount ?? 0,
+          fields: JSON.parse(row.fieldsJson || '{}'),
+          artifacts: JSON.parse(row.artifactsJson || '[]'),
+          version: row.version,
+          updated_at: new Date(row.updatedAt).toISOString(),
+        });
+        const fields = { ...parsed.fields };
+        for (const f of boardSchema.fields) {
+          if (fields[f.name] === undefined && f.default !== undefined) fields[f.name] = f.default;
+        }
+        const card = { ...parsed, fields };
+        if (row.requirementJson) {
+          requirementsByCardId.set(card.id, JSON.parse(row.requirementJson) as Requirement);
+        } else {
+          // Preserve pre-upgrade card first-observation revision creation & persistence.
+          requirementsByCardId.set(card.id, this.kanban.requirements.get(missionId, card.id));
+        }
+        return card;
+      })
+      .sort((a, b) => a.id.localeCompare(b.id));
+    return { allCards, requirementsByCardId };
   }
 
   private resolveLocalWorkspacePath(rawPath: string): string {
@@ -1979,6 +2111,30 @@ export class MuhoDaemon {
     return promise;
   }
 
+  private async withGitProbeSlot<T>(highPriority: boolean, fn: () => Promise<T>): Promise<T> {
+    if (this.gitProbeActive < MuhoDaemon.GIT_PROBE_MAX_CONCURRENCY) {
+      this.gitProbeActive++;
+    } else {
+      await new Promise<void>((resolve) => {
+        if (highPriority) {
+          this.gitProbeHighQueue.push(resolve);
+        } else {
+          this.gitProbeNormalQueue.push(resolve);
+        }
+      });
+    }
+    try {
+      return await fn();
+    } finally {
+      const next = this.gitProbeHighQueue.shift() ?? this.gitProbeNormalQueue.shift();
+      if (next) {
+        next();
+      } else {
+        this.gitProbeActive--;
+      }
+    }
+  }
+
   private async probeWorkspaceGitSyncStatus(
     machine: string,
     cwd: string,
@@ -1991,51 +2147,74 @@ export class MuhoDaemon {
       return parseGitStatusScriptOutput('', undefined, now);
     }
 
-    if (options.forceFetch) {
-      await this.triggerWorkspaceGitFetch(machine, cwd);
-    } else {
+    if (!options.forceFetch) {
       const cached = this.gitStatusCache.get(key);
       if (cached && now - cached.checkedAt < MuhoDaemon.GIT_STATUS_CACHE_TTL_MS) {
         return cached;
       }
     }
 
-    const fetchState = this.gitFetchStates.get(key);
-    let output = '';
-    try {
-      if (machine === 'local') {
-        const res = await this.runLocalShellWithTimeout(GIT_STATUS_CHECK_SCRIPT, cwd, 8_000);
-        output = res.stdout;
+    const inflight = this.gitStatusInflight.get(key);
+    if (inflight && (!options.forceFetch || inflight.forceFetch)) {
+      return inflight.promise;
+    }
+
+    const promise = this.withGitProbeSlot(options.forceFetch, async () => {
+      if (options.forceFetch) {
+        await this.triggerWorkspaceGitFetch(machine, cwd);
       } else {
-        const res = await this.hc.machineExec({
-          on: machine,
-          cwd,
-          argv: ['/bin/sh', '-c', GIT_STATUS_CHECK_SCRIPT],
-          timeout: 8,
-        });
-        output = res.stdout ? Buffer.from(res.stdout, 'base64').toString('utf8') : '';
+        const cached = this.gitStatusCache.get(key);
+        if (cached && Date.now() - cached.checkedAt < MuhoDaemon.GIT_STATUS_CACHE_TTL_MS) {
+          return cached;
+        }
       }
-    } catch {
-      output = '';
-    }
 
-    const status = parseGitStatusScriptOutput(output, fetchState, Date.now());
-    if (this.gitFetchStates.get(key) === fetchState) {
-      this.gitStatusCache.set(key, status);
-    }
+      const fetchState = this.gitFetchStates.get(key);
+      let output = '';
+      try {
+        if (machine === 'local') {
+          const res = await this.runLocalShellWithTimeout(GIT_STATUS_CHECK_SCRIPT, cwd, 8_000);
+          output = res.stdout;
+        } else {
+          const res = await this.hc.machineExec({
+            on: machine,
+            cwd,
+            argv: ['/bin/sh', '-c', GIT_STATUS_CHECK_SCRIPT],
+            timeout: 8,
+          });
+          output = res.stdout ? Buffer.from(res.stdout, 'base64').toString('utf8') : '';
+        }
+      } catch {
+        output = '';
+      }
 
-    // Opportunistically refresh remote tracking refs in the background (non-blocking, 5-min cooldown)
-    if (
-      !options.forceFetch &&
-      this.enableBackgroundLoops &&
-      status.isGit &&
-      status.upstream &&
-      now - (this.gitFetchStates.get(key)?.attemptedAt ?? 0) > MuhoDaemon.GIT_FETCH_COOLDOWN_MS
-    ) {
-      void this.triggerWorkspaceGitFetch(machine, cwd);
-    }
+      const checkedNow = Date.now();
+      const status = parseGitStatusScriptOutput(output, fetchState, checkedNow);
+      if (this.gitFetchStates.get(key) === fetchState) {
+        this.gitStatusCache.set(key, status);
+      }
 
-    return status;
+      // Opportunistically refresh remote tracking refs in the background (non-blocking, 5-min cooldown)
+      if (
+        !options.forceFetch &&
+        this.enableBackgroundLoops &&
+        status.isGit &&
+        status.upstream &&
+        checkedNow - (this.gitFetchStates.get(key)?.attemptedAt ?? 0) >
+          MuhoDaemon.GIT_FETCH_COOLDOWN_MS
+      ) {
+        void this.triggerWorkspaceGitFetch(machine, cwd);
+      }
+
+      return status;
+    }).finally(() => {
+      if (this.gitStatusInflight.get(key)?.promise === promise) {
+        this.gitStatusInflight.delete(key);
+      }
+    });
+
+    this.gitStatusInflight.set(key, { forceFetch: options.forceFetch, promise });
+    return promise;
   }
 
   private async collectGitSyncStatus(options: {
@@ -3251,35 +3430,164 @@ export class MuhoDaemon {
     }
   }
 
+  private sessionRefreshSignature(missionId: string, nodeId: string): string {
+    const row = this.store.getNodeRow(missionId, nodeId);
+    const bindGen = this.mirror.getBindGeneration(missionId, nodeId);
+    if (!row) return `missing:${bindGen}`;
+    return [
+      bindGen,
+      row.hcAddress ?? '',
+      row.sessionId ?? '',
+      row.rolloutPath ?? '',
+      row.lastTurn,
+      row.hcStatus ?? '',
+      row.effectiveWorkspacePath ?? row.workspacePath ?? '',
+    ].join('\0');
+  }
+
   /**
    * Refreshes an Agent Node's `session_id` & `rollout_path` via adapter fallback discovery
    * (catching resumed Codex rollouts `<id>_<resume_id>.jsonl` and pre-hook live sessions),
    * then runs incremental `SessionMirrorService.syncNodeSession`.
+   *
+   * Concurrent calls for the same `(missionId, nodeId)` and binding/runtime generation coalesce
+   * onto a single inflight run; if binding or turn/status state changes while inflight, one
+   * trailing pass is scheduled and shared by all subsequent waiters.
    */
   private async refreshAndSyncNodeSession(missionId: string, nodeId: string): Promise<void> {
+    const key = `${missionId}:${nodeId}`;
+    const currentSig = this.sessionRefreshSignature(missionId, nodeId);
+    const existing = this.sessionRefreshFlights.get(key);
+    if (existing) {
+      if (existing.trailing) {
+        return existing.trailing.promise;
+      }
+      if (existing.startSig === currentSig) {
+        return existing.promise;
+      }
+      let resolveTrailing!: () => void;
+      let rejectTrailing!: (err: unknown) => void;
+      const trailingPromise = new Promise<void>((resolve, reject) => {
+        resolveTrailing = resolve;
+        rejectTrailing = reject;
+      });
+      existing.trailing = {
+        promise: trailingPromise,
+        resolve: resolveTrailing,
+        reject: rejectTrailing,
+      };
+      return trailingPromise;
+    }
+
+    let resolveActive!: () => void;
+    let rejectActive!: (err: unknown) => void;
+    const activePromise = new Promise<void>((resolve, reject) => {
+      resolveActive = resolve;
+      rejectActive = reject;
+    });
+    const flight = {
+      startSig: currentSig,
+      promise: activePromise,
+      trailing: null as {
+        promise: Promise<void>;
+        resolve: () => void;
+        reject: (err: unknown) => void;
+      } | null,
+    };
+    this.sessionRefreshFlights.set(key, flight);
+
+    void (async () => {
+      let currentResolve = resolveActive;
+      let currentReject = rejectActive;
+      let autoReruns = 0;
+      const MAX_AUTO_RERUNS = 3;
+      try {
+        while (true) {
+          let changedDuringSync = false;
+          try {
+            const postDiscoverySig = await this.executeRefreshAndSyncNodeSession(
+              missionId,
+              nodeId,
+              (updatedSig) => {
+                flight.startSig = updatedSig;
+              },
+            );
+            if (postDiscoverySig !== null) {
+              changedDuringSync = this.sessionRefreshSignature(missionId, nodeId) !== postDiscoverySig;
+            }
+          } catch (err) {
+            currentReject(err);
+            if (flight.trailing) {
+              const next = flight.trailing;
+              flight.trailing = null;
+              flight.startSig = this.sessionRefreshSignature(missionId, nodeId);
+              flight.promise = next.promise;
+              currentResolve = next.resolve;
+              currentReject = next.reject;
+              autoReruns = 0;
+              continue;
+            }
+            break;
+          }
+
+          if (!flight.trailing && changedDuringSync && autoReruns < MAX_AUTO_RERUNS) {
+            autoReruns++;
+            flight.startSig = this.sessionRefreshSignature(missionId, nodeId);
+            continue;
+          }
+
+          currentResolve();
+
+          if (flight.trailing) {
+            const next = flight.trailing;
+            flight.trailing = null;
+            flight.startSig = this.sessionRefreshSignature(missionId, nodeId);
+            flight.promise = next.promise;
+            currentResolve = next.resolve;
+            currentReject = next.reject;
+            autoReruns = 0;
+            continue;
+          }
+          break;
+        }
+      } finally {
+        if (this.sessionRefreshFlights.get(key) === flight) {
+          this.sessionRefreshFlights.delete(key);
+        }
+      }
+    })();
+
+    return activePromise;
+  }
+
+  private async executeRefreshAndSyncNodeSession(
+    missionId: string,
+    nodeId: string,
+    onSelfBind?: (updatedSig: string) => void,
+  ): Promise<string | null> {
+    const startSig = this.sessionRefreshSignature(missionId, nodeId);
     const nodeRow = this.store.getNodeRow(missionId, nodeId);
-    if (!nodeRow || !nodeRow.client) return;
+    if (!nodeRow || !nodeRow.client) return null;
 
     const client = nodeRow.client as HarnessClient;
     const adapter = getHarnessAdapter(client);
     const rawCwdForPeers = nodeRow.effectiveWorkspacePath ?? nodeRow.workspacePath;
-    const hasSameWorkspacePeers = this.store
-      .listAllNodeRows()
-      .some(
-        (n) =>
-          !(n.missionId === missionId && n.id === nodeId) &&
-          n.client === client &&
-          n.hcMachine === nodeRow.hcMachine &&
-          (n.effectiveWorkspacePath ?? n.workspacePath) === rawCwdForPeers &&
-          n.reconcileState !== 'stopped',
-      );
     // Allow session-shift discovery (e.g. after `/new`) for sole-workspace resume-capable nodes
     // across all harnesses, including Pi/OpenCode or CLIs that skip SessionStart on `/new`.
-    const needsDiscovery =
-      !nodeRow.sessionId ||
-      !nodeRow.rolloutPath ||
-      client === 'codex' ||
-      (adapter.capabilities.supportsResume && !hasSameWorkspacePeers);
+    let needsDiscovery = !nodeRow.sessionId || !nodeRow.rolloutPath || client === 'codex';
+    if (!needsDiscovery && adapter.capabilities.supportsResume) {
+      const hasSameWorkspacePeers = this.store
+        .listAllNodeRows()
+        .some(
+          (n) =>
+            !(n.missionId === missionId && n.id === nodeId) &&
+            n.client === client &&
+            n.hcMachine === nodeRow.hcMachine &&
+            (n.effectiveWorkspacePath ?? n.workspacePath) === rawCwdForPeers &&
+            n.reconcileState !== 'stopped',
+        );
+      needsDiscovery = !hasSameWorkspacePeers;
+    }
 
     if (needsDiscovery) {
       try {
@@ -3295,7 +3603,7 @@ export class MuhoDaemon {
             nodeRow.lastTurn === 0 &&
             nodeRow.hcStatus !== 'working';
           if (neverStartedHookedNode) {
-            return;
+            return null;
           }
           const rawCwd = nodeRow.effectiveWorkspacePath ?? nodeRow.workspacePath;
           const resolvedCwd =
@@ -3324,7 +3632,7 @@ export class MuhoDaemon {
                 latestRow.sessionId !== nodeRow.sessionId &&
                 latestRow.sessionId !== discovered.sessionId)
             ) {
-              return;
+              return startSig;
             }
             const existingOwner = this.store.findSessionOwner(discovered.sessionId, {
               machine: nodeRow.hcMachine,
@@ -3369,6 +3677,7 @@ export class MuhoDaemon {
                   sessionId: discovered.sessionId,
                   remotePath: discovered.logPath,
                 });
+                onSelfBind?.(this.sessionRefreshSignature(missionId, nodeId));
                 if (discovered.sessionId !== latestRow.sessionId) {
                   this.broadcastMissionEvent(missionId, {
                     type: 'session.bound',
@@ -3385,6 +3694,7 @@ export class MuhoDaemon {
       }
     }
 
+    const postDiscoverySig = this.sessionRefreshSignature(missionId, nodeId);
     await this.mirror.syncNodeSession(missionId, nodeId).catch(() => null);
     const confirmed = this.superagent.reconcileNodeHistory(missionId, nodeId,
       () => this.mirror.readSessionTurns(missionId, nodeId, 100));
@@ -3396,6 +3706,7 @@ export class MuhoDaemon {
         });
       }
     }
+    return postDiscoverySig;
   }
 
   /**
@@ -13042,9 +13353,13 @@ export class MuhoDaemon {
               });
             }
             void this.delivery.flushTarget(cached.missionId, cached.nodeId);
-            this.scheduler.evaluateAndWakeDispatcher(cached.missionId, `node_${nextHcStatus}`, {
-              actorNode: cached.nodeId,
-            });
+            this.scheduler.evaluateAndWakeDispatcherIfEnabled(
+              cached.missionId,
+              `node_${nextHcStatus}`,
+              {
+                actorNode: cached.nodeId,
+              },
+            );
           }
           let errorScreenTail: string | null = null;
           if (
@@ -13289,7 +13604,7 @@ export class MuhoDaemon {
       (nextHcStatus === 'idle' || nextHcStatus === 'done')
     ) {
       void this.delivery.flushTarget(missionId, nodeId);
-      this.scheduler.evaluateAndWakeDispatcher(missionId, `node_${nextHcStatus}`, {
+      this.scheduler.evaluateAndWakeDispatcherIfEnabled(missionId, `node_${nextHcStatus}`, {
         actorNode: nodeId,
       });
     }

@@ -1,5 +1,5 @@
 import type { HcTerminalStatus } from '@muho/hc-client';
-import type { MissionRecoveryConfig } from '@muho/shared';
+import type { MissionFile, MissionRecoveryConfig } from '@muho/shared';
 import type { DeliveryCheck, DeliveryEngine } from '../comm/delivery.ts';
 import type { SubscriptionAndInboxService } from '../comm/subscriptions.ts';
 import type { KanbanService } from '../shared/kanban.ts';
@@ -74,7 +74,13 @@ export class RecoveryMonitorService {
     return TRANSIENT_NETWORK_PATTERNS.some((re) => re.test(haystack));
   }
 
-  getRecoveryConfig(missionId: string): MissionRecoveryConfig {
+  getRecoveryConfig(missionId: string, missionFile?: MissionFile | null): MissionRecoveryConfig {
+    if (missionFile !== undefined) {
+      return {
+        auto_resume: missionFile?.recovery?.auto_resume ?? false,
+        max_attempts: missionFile?.recovery?.max_attempts ?? 3,
+      };
+    }
     try {
       const mf = this.store.readMissionYaml(missionId);
       return {
