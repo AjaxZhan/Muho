@@ -20,9 +20,9 @@ muho superagent history --search "ablation"
 
 Long orchestrator chats get slow and lose prompt cache hits. Muho Bot keeps each session prefix append-only and automatically rotates into a fresh native session once idle after `auto_rotate_turns` (default `40`).
 
-Before new user input arrives, Muho Server automatically recalls relevant recent and keyword-matched turns (`<muho_history>`). Curated cross-Mission notes live in `$MUHO_HOME/superagent/MEMORY.md` (append explicitly via `muho superagent rotate --summary "..."`), and an optional external OpenViking memory service can be enabled in **Settings → Memory → Muho Bot memory**.
+Before new user input arrives, Muho Server automatically recalls relevant recent and keyword-matched turns (`<muho_history>`). Curated cross-Mission notes live in `$MUHO_HOME/superagent/MEMORY.md` (append explicitly via `muho superagent rotate --summary "..."`), and an optional external OpenViking memory service can be enabled in **Settings → Memory → More settings → Muho Bot memory**.
 
-In **Settings → Memory**, select an execution machine to install and connect the OpenViking CLI and the official Agent plugins. Use **Personal preferences + current Mission** for project-specific recall. Save and restart the Agent. The memory button next to a Mission opens its folder list. Choose **Open Studio** to inspect the saved entries.
+In **Settings → Memory**, select the machine and Agent. For Codex, choose **Install ov and the Codex plugin**. The official installer installs missing components. Keep a working connection or choose Volcengine Cloud, an existing endpoint, or self-hosting. Choose **Enable Mission memory** to filter internal messages and share preferences within each Mission. Restart the Agent and try the example across two conversations. The memory button next to a Mission opens its folder list. Choose **Open Studio** to inspect the saved entries.
 
 ## Quiet Event Gate & Live Attention
 

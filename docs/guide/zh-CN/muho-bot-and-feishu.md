@@ -28,9 +28,11 @@ muho superagent history --search "消融"
 
 总控对话一聊就是几天，上下文越滚越大既烧钱又丢 Prompt Cache。Muho Bot 的解法很克制：
 - **空闲自动轮转**：每累计 `40` 轮对话（可调），在空闲时切一个干净新会话，保证单周期内前缀只追加不篡改，吃满 Prefix Cache。
-- **自动召回 + 长期笔记**：每次发新消息前，Server 会从 SQLite 自动带出同来源、同 Mission 的近期记录和关键词片段；跨 Mission 的长期人工笔记放在 `$MUHO_HOME/superagent/MEMORY.md`（也可在「设置 → 记忆 → Muho Bot 记忆」按需接入 OpenViking）。
+- **自动召回 + 长期笔记**：每次发新消息前，Server 会从 SQLite 自动带出同来源、同 Mission 的近期记录和关键词片段；跨 Mission 的长期人工笔记放在 `$MUHO_HOME/superagent/MEMORY.md`（也可在「设置 → 记忆 → 更多设置 → Muho Bot 记忆」按需接入 OpenViking）。
 
-在「设置 → 记忆」选择执行机，安装 OpenViking CLI、配置连接并安装对应 Agent 的官方插件。要按项目回忆，可选「个人偏好 + 当前 Mission」，勾选「过滤 Muho 内部通信」，保存并重启 Agent。点击 Mission 旁的记忆图标，再选「打开 Studio」即可查看对应目录。
+进入「设置 → 记忆」，选择运行 Agent 的机器和 Agent。以 Codex 为例，点击「安装 ov 和 Codex 插件」，官方安装器会补齐缺少的组件。已有在线连接时可直接试用。首次连接可选择火山引擎云服务并填写用户密钥、填写已有服务地址，或在执行机部署服务端并按界面提示初始化模型。
+
+点击「启用 Mission 记忆」按项目共享偏好并过滤内部通信。重启 Codex，在终端告诉它“以后调研时只发两条结论”。退出并等待同步后，在同一 Mission 的新会话中问“我希望怎么收到调研结果？”点击 Mission 旁的记忆图标，再选「打开 Studio」即可查看对应目录。
 
 ## 安静通知与零幽灵 Live Attention
 

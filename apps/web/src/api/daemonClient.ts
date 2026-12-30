@@ -1586,7 +1586,8 @@ export interface MemoryMachine {
 
 export type MemoryToolRequest =
   | { action: 'inspect'; machine: string }
-  | { action: 'install'; machine: string; target: MemoryHost | 'cli' | 'server' }
+  | { action: 'install'; machine: string; target: MemoryHost | 'cli' | 'server'; includeCli?: boolean; withDependencies?: boolean }
+  | { action: 'cloud'; machine: string; apiKey: string }
   | { action: 'connect'; machine: string; endpoint: string; apiKey: string };
 
 export interface MemoryLocations {

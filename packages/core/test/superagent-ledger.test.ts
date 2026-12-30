@@ -202,6 +202,7 @@ test('OpenViking tools restrict commands, keep keys on stdin, and verify install
   const { memoryTools, hc } = await setup();
   let connected = false;
   let installed = false;
+  let includeCli = false;
   const key = 'private-test-key';
   const commands: string[] = [];
   hc.execHandler = async params => {
@@ -217,7 +218,10 @@ test('OpenViking tools restrict commands, keep keys on stdin, and verify install
     }
     if (cmd.includes('ov config show')) output = JSON.stringify({result: {url: 'https://ov.example', api_key: key}});
     if (cmd.includes('ov --version')) output = 'openviking 0.6.0';
-    if (cmd.includes('openviking.ai/install')) installed = params.argv?.at(-1) === 'codex';
+    if (cmd.includes('openviking.ai/install')) {
+      includeCli = params.argv?.at(-1) === 'codex,cli';
+      installed = includeCli || params.argv?.at(-1) === 'codex';
+    }
     if (cmd.includes('claude plugin list')) output = '[{"id":"openviking-memory@openviking","enabled":false}]';
     return { code: 0, signal: null, stdout: Buffer.from(output).toString('base64'),
       stderr: Buffer.from(key).toString('base64'), truncated: false, timed_out: false, ms: 1 };
@@ -235,6 +239,18 @@ test('OpenViking tools restrict commands, keep keys on stdin, and verify install
   expect(state.plugins.claude).toBe('disabled');
   const next = await (await memoryTools({action: 'install', machine, target: 'codex'})).json();
   expect(next.plugins.codex).toBe('enabled');
+  expect(includeCli).toBe(false);
+  const bundle = await memoryTools({
+    action: 'install', machine, target: 'codex', includeCli: true, withDependencies: true,
+  });
+  expect(bundle.status).toBe(200);
+  expect(includeCli).toBe(true);
+  expect(commands.some(cmd => cmd.endsWith('--with-dependencies --harness codex,cli'))).toBe(true);
+  expect((await memoryTools({ action: 'cloud', machine, apiKey: '' })).status).toBe(400);
+  expect((await memoryTools({ action: 'cloud', machine, apiKey: key })).status).toBe(200);
+  expect(commands.some(cmd => cmd.endsWith('ov-service --api-key-stdin'))).toBe(true);
+  expect(commands.join(' ')).not.toContain(key);
+  expect((await memoryTools({ action: 'install', machine, target: 'server', includeCli: true })).status).toBe(400);
 });
 
 test('OpenViking managed plugins scope new processes, exclude envelopes and locate the same folder', async () => {

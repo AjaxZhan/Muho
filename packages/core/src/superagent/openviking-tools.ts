@@ -24,6 +24,8 @@ const operation = z.discriminatedUnion('action', [
     .object({
       action: z.literal('install'),
       machine,
+      includeCli: z.boolean().optional(),
+      withDependencies: z.boolean().optional(),
       target: z.enum([
         'cli',
         'server',
@@ -38,6 +40,13 @@ const operation = z.discriminatedUnion('action', [
     })
     .strict(),
   connection.extend({ action: z.literal('connect'), machine }).strict(),
+  z
+    .object({
+      action: z.literal('cloud'),
+      machine,
+      apiKey: connection.shape.apiKey.refine((key) => key.length > 0),
+    })
+    .strict(),
 ]);
 
 type State = 'enabled' | 'disabled' | 'installed' | 'missing' | 'unknown' | 'unavailable';
@@ -198,25 +207,53 @@ export class OpenVikingTools {
     if (request.action === 'inspect') return this.inspect(on);
     this.busy.add(on);
     try {
-      if (request.action === 'install' && request.target === 'server') {
-        const result = await this.execute(on, 'uv tool install --python 3.13 openviking', [], 240);
-        if (result.code !== 0) throw new MemoryError('服务端安装失败，请检查 uv 和 Python 3.13');
-      } else if (request.action === 'install') {
-        const script = `
-          set -eu
-          installer=$(mktemp)
-          trap 'rm -f "$installer"' EXIT
-          curl --proto '=https' --proto-redir '=https' --max-time 45 -fsSL https://openviking.ai/install -o "$installer"
-          bash "$installer" --yes --harness "$1"
-        `;
-        const result = await this.execute(on, script, [targets[request.target]], 180);
-        if (result.code !== 0)
-          throw new MemoryError('安装失败，请检查 Node.js、npm、curl 与网络连接');
+      if (request.action === 'install') {
+        const { target, includeCli, withDependencies } = request;
+        if (includeCli && (target === 'server' || target === 'cli'))
+          throw new MemoryError('无效的 OpenViking 操作');
+        if (target === 'server') {
+          const installServer = `
+            set -eu
+            if ! command -v uv >/dev/null 2>&1 && [ "$1" = dependencies ]; then
+              installer=$(mktemp)
+              trap 'rm -f "$installer"' EXIT
+              curl --proto '=https' --proto-redir '=https' --max-time 45 -fsSL https://astral.sh/uv/install.sh -o "$installer"
+              UV_NO_MODIFY_PATH=1 sh "$installer"
+            fi
+            uv tool install --python 3.13 openviking
+          `;
+          const result = await this.execute(
+            on,
+            installServer,
+            [withDependencies ? 'dependencies' : ''],
+            300,
+          );
+          if (result.code !== 0) throw new MemoryError('服务端安装失败，请检查 uv 和 Python 3.13');
+        } else {
+          const installer = `
+            set -eu
+            installer=$(mktemp)
+            trap 'rm -f "$installer"' EXIT
+            curl --proto '=https' --proto-redir '=https' --max-time 45 -fsSL https://openviking.ai/install -o "$installer"
+            bash "$installer" --yes "$@"
+          `;
+          const args = withDependencies ? ['--with-dependencies'] : [];
+          const harness = includeCli ? targets[target] + ',cli' : targets[target];
+          args.push('--harness', harness);
+          const result = await this.execute(on, installer, args, 300);
+          if (result.code !== 0) throw new MemoryError('安装失败，请检查网络与执行机安装权限');
+        }
       } else {
-        const args = ['--url', request.endpoint];
+        const args =
+          request.action === 'cloud' ? ['ov-service'] : ['custom', '--url', request.endpoint];
         if (request.apiKey) args.push('--api-key-stdin');
-        const command = 'ov config add custom --activate "$@"';
-        const result = await this.execute(on, command, args, 30, request.apiKey);
+        const result = await this.execute(
+          on,
+          'ov config add "$@" --activate',
+          args,
+          30,
+          request.apiKey,
+        );
         if (result.code !== 0) throw new MemoryError('连接失败，请检查 ov 版本、地址与用户密钥');
       }
       return await this.inspect(on);

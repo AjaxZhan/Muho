@@ -1,5 +1,5 @@
 import { tr, getLocale } from '../../i18n';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Brain, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import type { Mission } from '../../types/muho';
 import { ToggleSwitch } from '../ToggleSwitch';
@@ -11,20 +11,29 @@ const field = 'mt-1 w-full rounded-lg border border-hairline bg-surface px-3 py-
 const button = 'rounded-lg border border-hairline px-3 py-1.5 hover:bg-subtle disabled:opacity-50';
 
 export function OpenVikingPanel({ missions, initialMission, connected = true }: {
-  missions: Pick<Mission, 'id' | 'name'>[];
+  missions: Pick<Mission, 'id' | 'name' | 'nodes'>[];
   initialMission?: string;
   connected?: boolean;
 }) {
+  const advanced = useRef<HTMLDetailsElement>(null);
   const [machine, setMachine] = useState('local');
   const [machines, setMachines] = useState(['local']);
   const [machineState, setMachineState] = useState<MemoryMachine>();
   const [chosen, setChosen] = useState(initialMission);
   useEffect(() => { setChosen(initialMission); }, [initialMission]);
-  const mission = missions.find(item => item.id === chosen)?.id ?? missions[0]?.id ?? '';
+  const current = missions.find(item => item.id === chosen) ?? missions[0];
+  const mission = current?.id ?? '';
+  const preferred = current?.nodes?.find(node => node.hc?.machine === machine && node.agent)?.agent?.client;
+  function showSettings() {
+    if (!advanced.current) return;
+    advanced.current.open = true;
+    advanced.current.scrollIntoView({ block: 'nearest' });
+  }
   const [status, setStatus] = useState<OpenVikingStatus>();
   const [draft, setDraft] = useState<OpenVikingSettings>();
   const [busy, setBusy] = useState(false);
   const [feedback, setFeedback] = useState('');
+  const [quickSetup, setQuickSetup] = useState(false);
   const [error, setError] = useState('');
 
   function load(value: OpenVikingStatus) {
@@ -59,7 +68,8 @@ export function OpenVikingPanel({ missions, initialMission, connected = true }: 
     setError('');
   }
 
-  async function run(action: 'save' | 'test' | 'refresh') {
+  async function run(action: 'save' | 'test' | 'refresh' | 'enableMission') {
+    setQuickSetup(action === 'enableMission');
     setBusy(true);
     setError('');
     setFeedback('');
@@ -73,9 +83,12 @@ export function OpenVikingPanel({ missions, initialMission, connected = true }: 
         } else {
           load(await daemonApi.saveOpenViking({
             ...draft,
+            ...(action === 'enableMission' && {
+              plugin: { scope: 'mission' as const, filter: true, userOnly: true },
+            }),
             missions: draft.missions?.length === 0 ? status?.missions ?? null : draft.missions,
           }));
-          setFeedback(tr('配置已保存'));
+          setFeedback(action === 'enableMission' ? tr('已启用 Mission 记忆，重启 Agent 后生效。') : tr('配置已保存'));
         }
       }
     } catch (cause) {
@@ -99,20 +112,32 @@ export function OpenVikingPanel({ missions, initialMission, connected = true }: 
     <div className="space-y-5">
       <header className="flex items-center justify-between gap-3">
         <h1 className="text-xl font-semibold text-primary">{tr('记忆')} <span className="font-normal text-muted">· OpenViking</span></h1>
-        {connected && <button type="button" className={button + ' flex items-center gap-2 text-xs text-secondary'}
-          disabled={busy || dirty} title={tr('重新读取配置和同步状态')} onClick={() => void run('refresh')}>
+        {connected && (!status || error) && <button type="button" className={button + ' flex items-center gap-2 text-xs text-secondary'}
+          disabled={busy || dirty} onClick={() => void run('refresh')}>
           <RefreshCw size={13} className={busy ? 'animate-spin' : ''} />{tr('刷新')}
         </button>}
       </header>
       {!connected && <p className="text-sm text-muted">{tr('连接 Muho Server 后可配置记忆。')}</p>}
       {connected && <>
-        {status && <MemoryLocations key={mission} missions={missions} mission={mission} status={status} machine={machine}
-          onChange={setChosen} pluginUrl={currentUrl} />}
         <MemoryMachinePanel key={machine} machine={machine} machines={machines} state={machineState}
+          preferred={preferred === 'omp' ? undefined : preferred}
+          paused={status?.plugin?.scope === 'off' || (!!status?.missions && !!mission &&
+            status.plugin?.scope !== 'inherit' && !status.missions.includes(mission))}
+          onConfigure={showSettings} saving={busy}
+          onUseMission={!dirty && !status?.invalid && status?.plugin?.scope === 'inherit' && (!status.missions || status.missions.includes(mission))
+            ? () => void run('enableMission') : undefined}
           onChange={name => { setMachine(name); setMachineState(undefined); }} onStatus={setMachineState} />
+        {quickSetup && feedback && <p role="status" className="text-[13px] text-secondary">{feedback}</p>}
+        {status && (machineState?.online || status.enabled || managed) &&
+          <MemoryLocations key={mission} missions={missions} mission={mission} status={status} machine={machine}
+            onChange={setChosen} pluginUrl={currentUrl} />}
         {status?.invalid && <p role="alert">{tr('请修复 Server 上的 openviking.json 并重启。')}</p>}
         {draft && status && !status.invalid && (
-          <fieldset className="space-y-4 text-[13px] text-secondary" disabled={busy}>
+          <details ref={advanced}>
+            <summary className="cursor-pointer py-2 text-[13px] font-medium text-secondary hover:text-primary">
+              {tr('更多设置：记忆范围、消息过滤和 Muho Bot')}
+            </summary>
+          <fieldset className="mt-2 space-y-4 text-[13px] text-secondary" disabled={busy}>
             {policy && <section className="space-y-4 rounded-xl border border-hairline bg-canvas/50 p-5">
               <h2 className="flex items-center gap-2 font-semibold text-primary">
                 <SlidersHorizontal size={16} />{tr('节点记忆')}
@@ -147,7 +172,11 @@ export function OpenVikingPanel({ missions, initialMission, connected = true }: 
             </section>}
             <section className="space-y-3 rounded-xl border border-hairline bg-canvas/50 p-5">
               <div className="flex items-center justify-between gap-3">
-                <h2 className="flex items-center gap-2 font-semibold text-primary"><Brain size={16} />{tr('Muho Bot 记忆')}</h2>
+                <h2 className="flex items-center gap-2 font-semibold text-primary"><Brain size={16} />{tr('Muho Bot 记忆')}
+                  <button type="button" title={tr('重新读取配置和同步状态')} disabled={busy || dirty} onClick={() => void run('refresh')}>
+                    <RefreshCw size={13} className={busy ? 'animate-spin' : ''} />
+                  </button>
+                </h2>
                 <ToggleSwitch label={tr('Muho Bot 记忆')} checked={draft.enabled}
                   onChange={enabled => edit({ enabled })} />
               </div>
@@ -203,7 +232,7 @@ export function OpenVikingPanel({ missions, initialMission, connected = true }: 
               </section>
             )}
             <div className="sticky bottom-0 flex flex-wrap items-center justify-end gap-3 bg-surface py-3">
-              {feedback && <span role="status">{feedback}</span>}
+              {!quickSetup && feedback && <span role="status">{feedback}</span>}
               {dirty && <button type="button" className={button} onClick={() => {
                 load(status); setError(''); setFeedback('');
               }}>{tr('取消')}</button>}
@@ -212,6 +241,7 @@ export function OpenVikingPanel({ missions, initialMission, connected = true }: 
                 onClick={() => void run('save')}>{busy ? tr('保存中…') : tr('保存')}</button>
             </div>
           </fieldset>
+          </details>
         )}
         {error && <p role="alert" className="text-sm text-red-500">{error}</p>}
       </>}

@@ -91,6 +91,26 @@ test('OpenViking renders before settings arrive with an empty Mission list', () 
   expect(studioLocation('javascript:alert(1)', uri)).toBeUndefined();
 });
 
+test('OpenViking setup offers the missing components and a usable next step', () => {
+  const noop = () => {};
+  const render = (hasCli: boolean, online: boolean, codex: 'missing' | 'enabled') =>
+    renderToStaticMarkup(<MemoryMachinePanel machine="local" machines={['local']} onChange={noop}
+      onStatus={noop} state={{machine: 'local', version: null, hasNode: false, hasServer: false,
+        hasUv: false, hasCli, online, endpoint: null, plugins: {codex, claude: 'missing'} }} />);
+  const cleanMachine = render(false, false, 'missing');
+  expect(cleanMachine).toContain('安装 ov 和 Codex 插件');
+  expect(cleanMachine).toContain('官方安装器');
+  expect(cleanMachine).not.toContain('type="password"');
+  expect(render(false, false, 'enabled')).toContain('安装 OpenViking CLI');
+  const needsPlugin = render(true, true, 'missing');
+  expect(needsPlugin).toContain('安装 Codex 插件');
+  expect(needsPlugin).not.toContain('安装 ov 和');
+  expect(render(true, false, 'enabled')).toContain('获取 API Key');
+  const ready = render(true, true, 'enabled');
+  expect(ready).toContain('以后做调研时');
+  expect(ready).not.toContain('type="password"');
+});
+
 function makeEmptyMission(id = 'empty-mission', nodes: MuhoNode[] = []): Mission {
   return {
     id,
