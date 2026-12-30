@@ -27,6 +27,7 @@ import {
   HerdrSpaceInfo,
 } from '../api/daemonClient';
 import { nowTimeStr } from '../utils/missionYaml';
+import { ParentNodeSelect } from './ParentNodeSelect';
 import { Select, SelectOption } from './Select';
 import { DirectoryPicker } from './DirectoryPicker';
 import { ModelEffortFields } from './ModelEffortPicker';
@@ -289,18 +290,6 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
   const cleanId = nodeId.trim().replace(/[^a-zA-Z0-9_-]/g, '_');
   const isDuplicateId = !submitting && existingNodes.some((n) => n.id === cleanId);
   const isRoleMissing = !isTerminal && !role.trim();
-
-  const parentOptions = useMemo<SelectOption[]>(
-    () => [
-      { value: '', label: tr('无（独立根节点）') },
-      ...existingNodes.map((n) => ({
-        value: n.id,
-        label: n.id,
-        meta: n.hc.machine,
-      })),
-    ],
-    [getLocale(), existingNodes]
-  );
 
   const machineOptions = useMemo<SelectOption[]>(() => {
     const map = new Map<string, SelectOption>();
@@ -595,13 +584,11 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                   <div className="flex items-center gap-2">
                     <span className="text-[11px] text-muted">{tr('挂载父节点')}</span>
                     <div className="w-40">
-                      <Select
+                      <ParentNodeSelect
+                        nodes={existingNodes}
                         size="sm"
-                        mono
                         value={parent}
-                        options={parentOptions}
                         onChange={setParent}
-                        className="w-full"
                       />
                     </div>
                   </div>
@@ -1017,13 +1004,11 @@ export const SpawnNodeModal: React.FC<SpawnNodeModalProps> = ({
                 <div className="grid grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[10.5px] text-muted mb-1">{tr('父节点')}</label>
-                    <Select
+                    <ParentNodeSelect
+                      nodes={existingNodes}
                       size="sm"
-                      mono
                       value={parent}
-                      options={parentOptions}
                       onChange={setParent}
-                      className="w-full"
                     />
                   </div>
                   {!isTerminal ? (

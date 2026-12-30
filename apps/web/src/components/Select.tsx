@@ -8,6 +8,8 @@ export interface SelectOption {
   label: string;
   dotClass?: string;
   meta?: string;
+  depth?: number;
+  title?: string;
 }
 
 interface SelectProps {
@@ -212,6 +214,7 @@ export const Select: React.FC<SelectProps> = ({
                   <button
                     key={opt.value}
                     type="button"
+                    title={opt.title}
                     onClick={() => {
                       onChange(opt.value);
                       setOpen(false);
@@ -223,6 +226,15 @@ export const Select: React.FC<SelectProps> = ({
                     } ${mono ? 'font-mono-code text-[11.5px]' : ''}`}
                   >
                     <span className="inline-flex items-center gap-2 min-w-0 truncate">
+                      {!!opt.depth && (
+                        <span
+                          aria-hidden="true"
+                          className="shrink-0 text-muted"
+                          style={{ marginLeft: Math.min(opt.depth - 1, 6) * 12 }}
+                        >
+                          └
+                        </span>
+                      )}
                       {opt.dotClass && (
                         <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${opt.dotClass}`} />
                       )}

@@ -2,12 +2,12 @@ import { tr, getLocale } from '../i18n';
 import React, { useMemo, useState } from 'react';
 import { X, Save, Bot, Terminal, Check } from 'lucide-react';
 import { getHarnessDotOptions } from '../config/harnesses';
-import { HarnessClient, MuhoNode, nodeDisplayName } from '../types/muho';
+import { HarnessClient, MuhoNode } from '../types/muho';
 import { DaemonMachineInfo, HerdrSpaceInfo } from '../api/daemonClient';
+import { ParentNodeSelect } from './ParentNodeSelect';
 import { Select, SelectOption } from './Select';
 import { DirectoryPicker } from './DirectoryPicker';
 import { ModelEffortFields } from './ModelEffortPicker';
-import { collectDescendants } from '../utils/nodeTree';
 
 export interface NodeUpdatePayload {
   name?: string | null;
@@ -75,28 +75,6 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
   );
   const [restartOnSave, setRestartOnSave] = useState(true);
   const [saving, setSaving] = useState(false);
-
-  const blockedParents = useMemo(
-    () => collectDescendants(node.id, existingNodes),
-    [node.id, existingNodes]
-  );
-
-  const parentOptions = useMemo<SelectOption[]>(
-    () => [
-      { value: '', label: tr('无（独立根节点）') },
-      ...existingNodes
-        .filter((n) => !blockedParents.has(n.id))
-        .map((n) => {
-          const displayName = nodeDisplayName(n);
-          return {
-            value: n.id,
-            label: displayName !== n.id ? `${displayName} (${n.id})` : n.id,
-            meta: n.hc.machine,
-          };
-        }),
-    ],
-    [getLocale(), existingNodes, blockedParents]
-  );
 
   const machineOptions = useMemo<SelectOption[]>(() => {
     const map = new Map<string, SelectOption>();
@@ -278,13 +256,12 @@ export const EditNodeModal: React.FC<EditNodeModalProps> = ({
             </div>
             <div>
               <label className="block text-[11px] text-muted mb-1">{tr('父节点')}</label>
-              <Select
+              <ParentNodeSelect
+                nodes={existingNodes}
+                editingId={node.id}
                 size="md"
-                mono
                 value={parent}
-                options={parentOptions}
                 onChange={setParent}
-                className="w-full"
               />
             </div>
           </div>

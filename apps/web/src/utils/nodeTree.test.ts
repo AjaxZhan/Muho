@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { nodeDropResolver } from './nodeTree';
+import { nodeDropResolver, parentChoices } from './nodeTree';
 
 const nodes = [
   { id: 'a', parent: null },
@@ -7,6 +7,24 @@ const nodes = [
   { id: 'child', parent: 'a' },
   { id: 'leaf', parent: 'child' },
 ];
+
+test('parent choices follow the hierarchy and exclude the entire edited subtree', () => {
+  const unordered = [{ id: 'leaf', parent: 'child' }, ...nodes.slice(0, 3), { id: 'sibling', parent: 'a' }];
+  expect(parentChoices(unordered).map(({ depth, path }) => [depth, path])).toEqual([
+    [0, 'a'], [1, 'a / child'], [2, 'a / child / leaf'], [1, 'a / sibling'], [0, 'b'],
+  ]);
+  expect(parentChoices(unordered, 'child').map(choice => choice.node.id)).toEqual(['a', 'sibling', 'b']);
+  expect(parentChoices([])).toEqual([]);
+});
+
+test('parent choices recover missing and cyclic parents without repeating nodes', () => {
+  const broken = [
+    { id: 'a', parent: 'b' }, { id: 'b', parent: 'a' },
+    { id: 'orphan', parent: 'gone' }, { id: 'self', parent: 'self' },
+  ];
+  expect(parentChoices(broken).map(choice => choice.path)).toEqual(['orphan', 'self', 'a', 'a / b']);
+  expect(parentChoices(broken, 'a').map(choice => choice.path)).toEqual(['orphan', 'self']);
+});
 
 test('the center changes parent while sibling edges still reorder', () => {
   const drop = nodeDropResolver(nodes, 'a', true);
