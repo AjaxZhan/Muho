@@ -1588,14 +1588,18 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       }),
     );
 
-    // GPU-accelerated WebGL renderer for Herdr / Orca-level 60-120fps smoothness (graceful fallback on context loss)
     let webgl: WebglAddon | null = null;
+    const disposeWebgl = () => {
+      webgl?.dispose();
+      webgl = null;
+    };
     try {
       webgl = new WebglAddon();
-      webgl.onContextLoss(() => {
-        webgl?.dispose();
-        webgl = null;
-      });
+      webgl.onContextLoss(disposeWebgl);
+      // addon-webgl 0.19 can sample stale glyphs after a shared atlas merge
+      // (xterm.js #5883, #6042). The event fires inside rendering, so let the
+      // frame finish before disposal restores xterm's DOM renderer and redraws.
+      webgl.onRemoveTextureAtlasCanvas(() => queueMicrotask(disposeWebgl));
       term.loadAddon(webgl);
     } catch {
       webgl = null;
@@ -2687,7 +2691,7 @@ export const XtermCanvas = forwardRef<XtermCanvasHandle, XtermCanvasProps>(({
       dataDisposable.dispose();
       kittyGfx.dispose();
       kittyGfxRef.current = null;
-      webgl?.dispose();
+      disposeWebgl();
       term.dispose();
       termRef.current = null;
       fitRef.current = null;
