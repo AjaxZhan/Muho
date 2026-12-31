@@ -628,11 +628,27 @@ jobs:
           fi
           cat SHA256SUMS.txt
 
+      - name: Include the tagged changelog entry when available
+        id: notes
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f CHANGELOG.md ]]; then
+            awk -v version="[${RELEASE_TAG#v}]" '
+              /^## / { if (found) exit; found = ($2 == version); next }
+              found { print }
+            ' CHANGELOG.md > release-notes.md
+            if grep -q '[^[:space:]]' release-notes.md; then
+              echo "path=release-notes.md" >> "$GITHUB_OUTPUT"
+            fi
+          fi
+
       - name: Create or update GitHub Release
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           fail_on_unmatched_files: true
+          body_path: ${{ steps.notes.outputs.path }}
           generate_release_notes: true
           prerelease: ${{ contains(inputs.tag || github.ref_name, '-') }}
           files: |

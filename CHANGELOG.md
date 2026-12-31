@@ -6,6 +6,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-31
+
+**Research Missions** bring the paper, the experiments behind it, and the Agents working on both into one workspace. You can ask a Node to revise a results section, inspect the diff, and check the corresponding PDF page before you sync. [Try the research workflow](https://ajaxzhan.github.io/muho/docs/research-workflow)
+
+### Research workspace
+
+- Choose General or Research when creating a Mission, or change the template of an existing one. Select the execution machine and project folder, then check access and preview differences before connecting a paper.
+- Edit LaTeX alongside a PDF. Compile a local draft or preview the last synced cloud revision. Jump between source and output with SyncTeX and keep the last successful preview visible when a build fails.
+- Review changes from a Node, compare local and remote revisions, resolve conflicts, and inspect sync history. Scheduled sync checks the approved revision again before writing. If a connection drops during a write, Muho reads the result back before offering a retry.
+- Connect an existing Overleaf project, including a self-hosted instance. Remote paper jobs support macOS and Linux on Arm64 and x64. Packaged Servers need a matching worker in `MUHO_PAPER_WORKER_DIR` for those jobs.
+
+### Personal memory and settings
+
+- Opt in to OpenViking under **Settings → Memory**. Muho Bot and managed Agents on one Server can recall personal preferences across Missions. Capture and recall have separate controls, and the internal message filter is on by default.
+- Muho Server handles capture for managed sessions and suppresses duplicate plugin writes. Project notes stay in each Mission’s `shared/MEMORY.md`, accessible through **Files**. Standalone CLI and plugin installation is available in the same settings page.
+- Use direct choices in Settings, search long machine lists, and browse folders on the selected machine. Memory switches save immediately after initial setup.
+
+### Missions, Nodes and sessions
+
+- Archive and restore a whole Mission from the Workbench or CLI. Archiving pauses scheduling and automatic recovery while preserving files, sessions, the board, and running terminals.
+- Drag a subtree to a new parent or back to the Mission root. Removing a Node or archiving its session promotes its direct children one level and tells affected Agents who their new parent is.
+- Muho tracks the foreground session through CLI switches and forks. You can repair a binding with a verified main session ID. Internal subagent activity no longer redirects recovery to the wrong conversation.
+- The Workbench keeps up to three Node terminal tabs open. Eligible detached Agents can sleep after two hours of observed inactivity and resume on demand.
+
+### Remote work and reliability
+
+- See round-trip latency and transfer rates in Desktop. Pin selected port forwards to restore them at startup. A manually disconnected SSH machine stays disconnected until you enable it again.
+- The Workbench streams Node changes and fetches only changed Mission sections. The Server skips unchanged transcripts, coalesces Git refreshes, and limits background fetches.
+- Fixed stalled stream recovery after reconnects, terminal rendering failures under heavy glyph use, and focus loss in searchable pickers. Muho scopes workspace trust to managed launches and waits for the CLI to be ready before delivering the first message.
+
+### Upgrading
+
+If you used the earlier project-scoped memory configuration, review the saved connection and click **Save & enable** once to start personal memory. Previous project memories and pending batches stay in their original scope. Restart existing managed Agents when idle to pick up the updated integration.
+
 ## [1.1.11] - 2026-12-27
 
 ### Added
@@ -175,7 +209,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Kanban, Archiving & Device Management**: 1-Card-1-File Kanban with auto-dispatch & scheduler (ADR-0007), session-centric archiving & native harness resume (ADR-0008), and top-level Machines management with live hardware telemetry and two-stage global Skill sync (ADR-0009).
 - **Web Workbench & Tauri v2 Desktop App**: Interactive React + xterm.js workbench with Kitty Graphics Protocol inline images, Diff review comments, Terminal Glossary capture & batch explainer, native macOS notifications (`UNUserNotificationCenter`), and GitHub Releases self-updater.
 
-[Unreleased]: https://github.com/AjaxZhan/muho/compare/v1.1.11...HEAD
+[Unreleased]: https://github.com/AjaxZhan/muho/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/AjaxZhan/muho/compare/v1.1.19...v1.2.0
 [1.1.11]: https://github.com/AjaxZhan/muho/compare/v1.1.10...v1.1.11
 [1.1.10]: https://github.com/AjaxZhan/muho/compare/v1.1.9...v1.1.10
 [1.1.9]: https://github.com/AjaxZhan/muho/compare/v1.1.8...v1.1.9
