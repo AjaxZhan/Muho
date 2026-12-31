@@ -48,6 +48,29 @@ test('Mission sync keeps omitted sections, removes archived positions and accept
   }
 });
 
+test('reopening memory waits for a pending save and reads fresh server state', async () => {
+  const request = spyOn(globalThis, 'fetch');
+  try {
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { finish = resolve; });
+    const saved = { configured: true, enabled: true, revision: 'new' };
+    request.mockReturnValueOnce(pending).mockResolvedValueOnce(Response.json(saved));
+    const save = daemonApi.saveOpenViking({
+      mode: 'personal', revision: 'old', endpoint: 'http://127.0.0.1:1933',
+      enabled: true, capture: true, recall: true, filter: true,
+    });
+    const reopened = daemonApi.getOpenViking();
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request.mock.calls[0]?.[1]?.method).toBe('PUT');
+    finish(Response.json(saved));
+    await save;
+    expect(await reopened).toMatchObject(saved);
+    expect(request.mock.calls[1]?.[1]?.cache).toBe('no-store');
+  } finally {
+    request.mockRestore();
+  }
+});
+
 test('file previews bypass the browser cache and revalidate only with the supplied ETag', async () => {
   const request = spyOn(globalThis, 'fetch');
   try {

@@ -32,9 +32,9 @@ muho superagent history --search "消融"
 
 ### 个人偏好与 Mission 笔记
 
-1. 在「设置 → 记忆」打开「个人记忆」，选择云服务、已有服务或本机部署。Muho Server 直接使用 OpenViking 的用户密钥。点击「测试连接」，再「保存并启用」。
+1. 在「设置 → 记忆」的「个人记忆」中选择云服务、已有服务或本机部署。Muho Server 直接使用 OpenViking 的用户密钥。点击「测试连接」，再点「保存并启用」。此后切换开关会立即保存。
 2. 重启已有的受管 Agent。试着说“我喜欢调研时先给结论”。同步后，在另一 Mission 的新会话中询问你的调研偏好。可在「管理我的记忆」核对结果。
-3. 只在某个项目使用的经验写入「Mission 笔记」。它保存在该 Mission 的 `shared/MEMORY.md`。节点运行 `muho context` 时可以看到摘要。
+3. 在对应 Mission 的「文件 → shared/ → MEMORY.md」中查看项目笔记。节点运行 `muho context` 时可以看到摘要。
 
 一个 Server 的受管节点和 Bot 共用一个 OpenViking 用户。可分别关闭自动采集和召回。自动采集会筛选用户新输入中的中英文偏好表达，经脱敏后交给 OpenViking 提取。旧项目记忆保持原位。独立使用的 CLI 和插件可在「安装工具与独立插件」中配置。
 

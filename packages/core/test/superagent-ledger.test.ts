@@ -174,26 +174,38 @@ test('OpenViking is opt-in, protects credentials and preserves damaged config', 
   const { memoryApi, restart } = await setup();
   const file = join(home, 'openviking.json');
   const initial = await (await memoryApi('GET')).json();
-  expect(initial.enabled).toBe(false);
+  expect(initial).toMatchObject({ configured: false, enabled: false });
   const config = {
     enabled: true, mode: 'personal', capture: true, recall: true, filter: true, endpoint: 'http://127.0.0.1:1933',
     apiKey: 'test-value', revision: initial.revision,
   };
   expect((await memoryApi('PUT', { ...config, endpoint: 'http://remote.test' })).status).toBe(400);
   const saved = await (await memoryApi('PUT', config)).json();
-  expect(saved.hasKey).toBe(true);
+  expect(saved).toMatchObject({ configured: true, enabled: true, hasKey: true });
+  expect(await (await memoryApi('GET')).json()).toEqual(saved);
   expect(JSON.stringify(saved)).not.toContain(config.apiKey);
   expect(statSync(file).mode & 0o777).toBe(0o600);
   expect((await memoryApi('PUT', config)).status).toBe(400);
   await restart();
+  expect(await (await memoryApi('GET')).json()).toEqual(saved);
+  const disabled = await (await memoryApi('PUT', {
+    ...config, enabled: false, revision: saved.revision, apiKey: undefined,
+  })).json();
+  expect(disabled).toMatchObject({ configured: true, enabled: false, hasKey: true });
+  await restart();
+  expect(await (await memoryApi('GET')).json()).toEqual(disabled);
+  const restored = await (await memoryApi('PUT', {
+    ...config, revision: disabled.revision, apiKey: undefined,
+  })).json();
+  expect(restored).toMatchObject({ configured: true, enabled: true, hasKey: true });
   const changed = await memoryApi('PUT', {
-    ...config, endpoint: 'https://other.test', revision: saved.revision, apiKey: undefined,
+    ...config, endpoint: 'https://other.test', revision: restored.revision, apiKey: undefined,
   });
   expect((await changed.json()).hasKey).toBe(false);
   writeFileSync(file, '{broken');
   await restart();
   expect(daemon.memory.enabled).toBe(false);
-  expect(daemon.memory.status().invalid).toBe(true);
+  expect(daemon.memory.status()).toMatchObject({ configured: false, invalid: true });
   expect((await memoryApi('PUT', config)).status).toBe(400);
   expect(readFileSync(file, 'utf8')).toBe('{broken');
 });
@@ -267,7 +279,7 @@ test('OpenViking legacy settings pause for consent and old pending batches never
   sql.run("INSERT INTO openviking_queue(entry_id,connection_id,mission_id,peer,due) VALUES ('legacy',?,'demo','old',0)", [previous.id]);
   await restart();
   const state = await (await memoryApi('GET')).json();
-  expect(state).toMatchObject({ mode: 'personal', enabled: false, needsReview: true, hasKey: true, pending: 0 });
+  expect(state).toMatchObject({ mode: 'personal', configured: false, enabled: false, needsReview: true, hasKey: true, pending: 0 });
   expect(JSON.stringify(state)).not.toContain('prior-key');
   expect(JSON.parse(readFileSync(file,'utf8'))).toEqual(previous);
   expect((await memoryApi('PUT', { ...previous, id: undefined })).status).toBe(400);
@@ -277,7 +289,7 @@ test('OpenViking legacy settings pause for consent and old pending batches never
   });
   expect(response.status).toBe(200);
   await restart();
-  expect(daemon.memory.status()).toMatchObject({ enabled: true, hasKey: true, needsReview: false, pending: 0 });
+  expect(daemon.memory.status()).toMatchObject({ configured: true, enabled: true, hasKey: true, needsReview: false, pending: 0 });
   expect(daemon.dbHandle.sqlite.query('SELECT count(*) AS n FROM openviking_queue').get()).toEqual({n:1});
   expect(daemon.memory.locations().paths).toEqual([{ kind: 'personal', uri: 'viking://~/memories/' }]);
   expect(daemon.memory.pluginEnv('terminal')).toEqual({});

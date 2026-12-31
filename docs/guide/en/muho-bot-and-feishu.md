@@ -24,9 +24,9 @@ Before new user input arrives, Muho Server automatically recalls relevant recent
 
 ### Personal preferences and Mission notes
 
-1. Open **Settings → Memory**, enable **Personal memory**, and choose a cloud, existing or self-hosted service. Test the connection and save.
+1. In **Settings → Memory → Personal memory**, choose a cloud, existing or self-hosted service. Test the connection and click **Save & enable**. Subsequent switch changes save immediately.
 2. Restart existing managed Agents. Try telling one “I prefer research reports to start with the conclusion.” After sync, ask about your preferences in a different Mission. Inspect the result in **Manage my memory**.
-3. Use **Mission notes** for project decisions. Notes live in that Mission’s `shared/MEMORY.md`. Nodes get an excerpt with `muho context`.
+3. View project notes under **Files → shared/ → MEMORY.md** in that Mission. Nodes get an excerpt with `muho context`.
 
 The Bot and managed nodes on a Server share one OpenViking user. Capture and recall have separate switches. English and Chinese preference cues select candidate user messages for redaction and extraction. Previous project data stays in its original location. Standalone CLI and plugin setup is available under installation tools.
 

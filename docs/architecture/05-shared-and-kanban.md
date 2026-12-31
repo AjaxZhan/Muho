@@ -12,7 +12,7 @@ related_adrs: [0002]
 - Muho **不预设/不强加** `reviews/`、`tables/`、`artifacts/` 等业务子目录，完全由用户和 Agent 按具体项目自由设计；系统仅保证至少内置 `shared/kanban/`。
 - **跨机访问**：本机节点可直接读写（或走 `muho shared` CLI）；远端节点统一通过自动下发的 `muho shared ls / read / write / stage` 命令访问中心 Hub 的 `shared/`，全部经 `realpath` 沙箱防越狱校验并记入 Event Ledger。
 
-可选 `shared/MEMORY.md` 由「设置 → 记忆 → Mission 笔记」或已有共享文件命令维护。首次创建使用 create_only，修改携带读取时的 sha256，冲突时保留草稿。普通 `muho context` 返回当前 Mission 笔记的脱敏摘录，完整笔记用 `muho shared read MEMORY.md` 查看。笔记文件不参与 OpenViking 自动上传。
+在当前 Mission 的「文件 → shared/」查看已有的 `MEMORY.md`，也可通过共享文件命令维护。普通 `muho context` 返回当前 Mission 笔记的脱敏摘录，完整笔记用 `muho shared read MEMORY.md` 查看。笔记文件不参与 OpenViking 自动上传。
 
 ## 2. `shared/kanban/`：1-Card-1-File + SQLite 索引架构
 为彻底消除多 Agent 并行认领/更新同一 `tasks.yaml` 造成的覆盖写冲突，同时保持人类直接用编辑器/Git 浏览的清爽体验，采用 **单卡单文件**：

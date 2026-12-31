@@ -118,13 +118,13 @@ Windows Desktop 在 `GET /api/ui/system/update/status` 的 `ready_to_restart` �
 
 ### OpenViking 连接
 
-- `GET /api/ui/superagent/openviking` 返回 `mode, enabled, endpoint, capture, recall, filter, revision, hasKey, needsReview, invalid, pending, lastSync, syncError, recallError`，时间为毫秒。密钥留在 Server。
+- `GET /api/ui/superagent/openviking` 返回 `mode, configured, enabled, endpoint, capture, recall, filter, revision, hasKey, needsReview, invalid, pending, lastSync, syncError, recallError`，时间为毫秒。`configured` 表示已保存有效的个人配置，关闭后仍为 true。首次接入和旧配置确认使用「保存并启用」，后续开关即时保存，界面以 Server 回执为准。密钥留在 Server。
 - `PUT /api/ui/superagent/openviking` 保存 `mode, enabled, endpoint, capture, recall, filter, revision, apiKey?` 并热应用。mode 固定为 personal，采集、召回和内部消息过滤为独立开关。旧版写请求需升级客户端以明确确认个人记忆。省略密钥仅在地址相同时沿用，空字符串清除。revision 取自最近读取结果。陈旧配置、无效参数或无法安全写入返回 400。
 - `POST /api/ui/superagent/openviking/test` 接收同一结构，只请求健康、就绪和固定文本检索，成功返回 version。测试与保存限用户，使用既有 UI 鉴权。回环地址允许 HTTP，远端需 HTTPS，拒绝跳转和内嵌凭据。
 
 - `POST /api/ui/superagent/openviking/tools` 仅人工 Operator。请求含 `machine` 和 `action`。inspect 探测 CLI 版本、服务健康、插件与安装依赖。install 额外指定 target（cli、server、codex、claude、agy、opencode、kimi、pi、mcode），通过固定命令调用官方安装器或 uv。Agent 目标可附加 `includeCli: true` 同批安装 ov。可选 `withDependencies: true` 允许官方安装器补齐依赖，自建服务路径缺少 uv 时使用 Astral 的安装器。connect 提交 endpoint 与 apiKey，cloud 只提交非空 apiKey 并使用 `ov config add ov-service`，均通过 ov CLI 标准输入传入用户密钥并激活新连接。每台机器串行修改，安装或连接后重新检测。返回 `{machine,hasCli,hasNode,hasUv,hasServer,version,endpoint,online,plugins}`，插件状态为 installed、enabled、disabled、missing、unknown 或 unavailable。命令输出与密钥仅用于执行，响应只包含状态字段。
 - `GET /api/ui/superagent/openviking/locations` 限人工 Operator，保留兼容接口，只返回个人目录 `viking://~/memories/`。界面由 Server 地址构造 Studio 链接，远端回环地址要求已建立对应端口转发。用户在 Studio 独立认证。
-- `POST /api/agent/context` 普通请求可附带 `personal_memory` 和 `mission_notes`。前者仅发给当前 Server 启动的受管 Agent，后者来自当前 Mission 的共享文件。带 delivery 的请求只读已授权消息。Mission 笔记使用现有 `GET/PUT /api/ui/missions/:id/shared/file`，路径固定为 `MEMORY.md`，首次保存 create_only，后续携带 sha256。
+- `POST /api/agent/context` 普通请求可附带 `personal_memory` 和 `mission_notes`。前者仅发给当前 Server 启动的受管 Agent，后者来自当前 Mission 的共享文件。带 delivery 的请求只读已授权消息。在 Mission 的「文件 → shared/」查看 `MEMORY.md`。
 
 ### 2.1 Bot 引用与人工决定（ADR-0015）
 

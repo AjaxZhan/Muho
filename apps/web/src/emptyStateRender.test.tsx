@@ -2,7 +2,7 @@ import { DeviceDetailView } from './components/DeviceDetailView';
 import { RequirementReview, requirementLabel } from './components/RequirementReview';
 import { OpenVikingPanel } from './components/superagent/OpenVikingPanel';
 import { MemoryMachinePanel } from './components/superagent/MemoryMachinePanel';
-import { MissionNotes, studioLocation } from './components/superagent/MemoryLocations';
+import { studioLocation } from './components/superagent/MemoryLocations';
 import { SettingsView, type SettingsSectionId } from './components/SettingsView';
 import { LanguagePicker } from './components/LanguagePicker';
 import { ModelEffortFields } from './components/ModelEffortPicker';
@@ -98,14 +98,15 @@ test('SSH machine controls distinguish a deliberate shutdown from ordinary offli
 });
 
 test('OpenViking renders before settings arrive with an empty Mission list', () => {
-  const html = renderToStaticMarkup(<OpenVikingPanel missions={[]} />);
+  const html = renderToStaticMarkup(<OpenVikingPanel />);
   expect(html).toContain('OpenViking');
   expect(html).not.toContain('undefined');
   const noop = () => {};
   const settings = renderToStaticMarkup(<SettingsView missions={[]} initialSection="memory"
     onClose={noop} onChangeTheme={noop} theme="frost-light" daemonConnected />);
   expect(settings).toContain('个人记忆');
-  expect(settings).toContain('Mission 笔记');
+  expect(settings).not.toContain('Mission 笔记');
+  expect(settings).not.toContain('shared/MEMORY.md');
   expect(settings).not.toContain('插件作用域');
   expect(settings).not.toContain('启用 Mission 记忆');
   const panel = renderToStaticMarkup(<MemoryMachinePanel machine="local" machines={['local']}
@@ -200,7 +201,7 @@ test('SettingsView uses direct selection controls across all sections in zh-CN a
     }
 
     setLanguage('zh-CN');
-    // Multi-machine MemoryMachinePanel & multi-mission MissionNotes render searchable chip pickers without <select>
+    // Multi-machine MemoryMachinePanel renders searchable chip pickers without <select>
     const multiMachineHtml = renderToStaticMarkup(
       <MemoryMachinePanel
         machine="local"
@@ -223,13 +224,6 @@ test('SettingsView uses direct selection controls across all sections in zh-CN a
     expect(multiMachineHtml).not.toContain('<select');
     expect(multiMachineHtml).toContain('搜索执行机…');
     expect(multiMachineHtml).toContain('下一步');
-
-    const locationsHtml = renderToStaticMarkup(
-      <MissionNotes missions={manyMissions} initialMission="mission-1" />,
-    );
-    expect(locationsHtml).toContain('shared/MEMORY.md');
-    expect(locationsHtml).not.toContain('<select');
-    expect(locationsHtml).toContain('搜索 Mission…');
 
     // External callers: compact LanguagePicker keeps native <select>, inline Settings uses radiogroup
     const compactLang = renderToStaticMarkup(<LanguagePicker compact />);

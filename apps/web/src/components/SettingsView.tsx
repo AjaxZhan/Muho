@@ -132,7 +132,7 @@ const NAV_ITEMS: SettingsNavItem[] = [
     get label() {
       return tr('记忆');
     },
-    keywords: 'openviking ov memory plugin recall 个人记忆 偏好 笔记 插件 消息过滤',
+    keywords: 'openviking ov memory plugin recall 个人记忆 偏好 插件 消息过滤',
     icon: <Brain className="h-4 w-4" />,
   },
   {
@@ -229,7 +229,6 @@ interface SettingsViewProps {
   theme: ThemeId;
   missions: Mission[];
   initialSection?: SettingsSectionId;
-  memoryMissionId?: string;
   onChangeTheme: (theme: ThemeId) => void;
   onClose: () => void;
   onEditMission?: (missionId: string) => void;
@@ -251,7 +250,6 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
   theme,
   missions,
   initialSection = 'operator',
-  memoryMissionId,
   onChangeTheme,
   onClose,
   onEditMission,
@@ -927,11 +925,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
           <div className="mx-auto max-w-[820px] space-y-6">
             {/* AGENT -> MEMORY (OPENVIKING) */}
             {section === 'memory' && (
-              <OpenVikingPanel
-                missions={missions}
-                initialMission={memoryMissionId}
-                connected={daemonConnected}
-              />
+              <OpenVikingPanel connected={daemonConnected} />
             )}
 
             {/* OPERATOR -> SUPERAGENT ROUTER CONFIG */}

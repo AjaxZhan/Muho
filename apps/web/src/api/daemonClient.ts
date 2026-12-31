@@ -1593,6 +1593,7 @@ export type MemoryToolRequest =
   | { action: 'connect'; machine: string; endpoint: string; apiKey: string };
 
 export interface OpenVikingStatus extends Omit<OpenVikingSettings, 'apiKey'> {
+  configured?: boolean;
   invalid: boolean;
   needsReview: boolean;
   hasKey: boolean;
@@ -1603,6 +1604,8 @@ export interface OpenVikingStatus extends Omit<OpenVikingSettings, 'apiKey'> {
 }
 
 const memoryPath = '/api/ui/superagent/openviking';
+// A settings tab can remount while the previous instance is still saving.
+let pendingMemorySave: Promise<OpenVikingStatus> | undefined;
 
 export interface MissionSync {
   cursor: string;
@@ -1615,25 +1618,20 @@ export const daemonApi = {
       method: 'POST', body: JSON.stringify(request),
     });
   },
-  readMissionNotes(id: string) {
-    return daemonFetch<{text: string; sha256: string}>(
-      `/api/ui/missions/${encodeURIComponent(id)}/shared/file?path=MEMORY.md`,
-    );
+  async getOpenViking() {
+    if (pendingMemorySave) await pendingMemorySave.catch(() => undefined);
+    return daemonFetch<OpenVikingStatus>(memoryPath, { cache: 'no-store' });
   },
-  saveMissionNotes(id: string, content: string, sha256: string | null) {
-    return daemonFetch<{sha256: string}>(`/api/ui/missions/${encodeURIComponent(id)}/shared/file`, {
-      method: 'PUT',
-      body: JSON.stringify({
-        path: 'MEMORY.md', content, mode: sha256 ? 'overwrite' : 'create_only',
-        ...(sha256 ? {sha256} : {}),
-      }),
+  async saveOpenViking(settings: OpenVikingSettings) {
+    const save = daemonFetch<OpenVikingStatus>(memoryPath, {
+      method: 'PUT', body: JSON.stringify(settings),
     });
-  },
-  getOpenViking() {
-    return daemonFetch<OpenVikingStatus>(memoryPath);
-  },
-  saveOpenViking(settings: OpenVikingSettings) {
-    return daemonFetch<OpenVikingStatus>(memoryPath, { method: 'PUT', body: JSON.stringify(settings) });
+    pendingMemorySave = save;
+    try {
+      return await save;
+    } finally {
+      if (pendingMemorySave === save) pendingMemorySave = undefined;
+    }
   },
   testOpenViking(settings: OpenVikingSettings) {
     return daemonFetch<{ version: string }>(memoryPath + '/test', {

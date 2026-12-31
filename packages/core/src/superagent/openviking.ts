@@ -166,6 +166,7 @@ export class OpenVikingMemory {
       filter,
       endpoint,
       revision,
+      configured: this.diskContents !== null && !this.invalid && !this.needsReview,
       needsReview: this.needsReview,
       hasKey: !!apiKey,
       invalid: this.invalid,
