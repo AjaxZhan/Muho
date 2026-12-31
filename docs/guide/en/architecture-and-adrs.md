@@ -28,10 +28,11 @@ Internal design source of truth (maintained primarily in Chinese alongside the c
 | [`01-domain-and-data.md`](../../architecture/01-domain-and-data.md) | Domain model, `.muho/` control tree, SQLite schema |
 | [`02-hc-bridge-and-reconcile.md`](../../architecture/02-hc-bridge-and-reconcile.md) | `hc-core` bridge, 6-state Reconcile, adoption, Turn Diffs |
 | [`03-comm-mcp-and-tunnel.md`](../../architecture/03-comm-mcp-and-tunnel.md) | State-Aware Delivery, `<muho_inbox>`, 3-mode tunnel, Live Attention, Feishu |
-| [`04-harness-and-muho-skill.md`](../../architecture/04-harness-and-muho-skill.md) | 6-CLI `HarnessAdapter` matrix, anti-bypass hooks, Skill sync, Router recall |
+| [`04-harness-and-muho-skill.md`](../../architecture/04-harness-and-muho-skill.md) | 8-CLI `HarnessAdapter` matrix, workspace trust, anti-bypass hooks, Skill sync, Router recall |
 | [`05-shared-and-kanban.md`](../../architecture/05-shared-and-kanban.md) | `shared/` sandbox, 1-Card-1-File DAG Kanban, review-gated auto-dispatch |
 | [`06-web-api-and-security.md`](../../architecture/06-web-api-and-security.md) | REST/WS contracts, CSWSH defense, LoopbackProxy, Files Viewer, Port Forwarding |
 | [`07-cli-spec.md`](../../architecture/07-cli-spec.md) | Full `muho` CLI grammar, dual-mode auth, exit codes, Thin Client |
+| [`08-overleaf-olcli-adapter.md`](../../architecture/08-overleaf-olcli-adapter.md) | Research paper runtime adapter, revision-guarded sync, sandboxed LaTeX builds, and remote paper workers |
 
 ## Architecture Decision Records (`docs/adr/`)
 

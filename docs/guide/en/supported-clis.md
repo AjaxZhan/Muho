@@ -24,14 +24,15 @@ Full launch flags and hook contracts: [`04-harness-and-muho-skill.md`](../../arc
 ## Non-Destructive Integration
 
 - **Never overrides `CODEX_HOME`**: Uses your normal `~/.codex` profile and merges gated hooks without touching your own hooks.
+- **Scoped workspace trust & gated first delivery**: Managed launches pre-trust only the node's actual workspace (via `-c projects=...` on Codex and merged `--settings` on AGY—never overwriting your disk config or overriding explicit denials), confirm known first-run workspace trust menus for Claude, Kimi, and Pi (session-only on Pi; strict repo/worktree validation on Claude and Kimi), and wait until the input prompt is ready before delivering the first message. Unknown dialogs or permission warnings are always left to you.
 - **Env-gated hooks & anti-bypass**: Managed hooks check `MUHO_NODE_TOKEN` (instant no-op outside Muho), while `PreToolUse` hooks block raw `hc` writes (`send`, `run`, `keys`, `interrupt`, `kill`) and Server credential reads (`daemon.json`, `auth.json`, `feishu.json`).
 - **Login shell & safe Skill symlinks**: Nodes source `~/.zshrc` / `~/.bashrc` for proxies, API keys, and `PATH`, prepend `~/.muho/bin`, and symlink `~/.muho/skills/<id>/` without overwriting unmanaged local folders.
 
 ## Native Resume, Models & Upgrades
 
-Every Agent Node binds 1:1 to a native session ID. Restoring on the same machine and CLI uses native resume; moving across machines or switching CLIs falls back to **Context-Bootstrap** from the mirrored `sessions/<session_id>.jsonl` transcript.
+Every Agent Node binds 1:1 to a native session ID. Restoring on the same machine and CLI uses native resume; moving across machines or switching CLIs falls back to **Context-Bootstrap** from the mirrored `sessions/<session_id>.jsonl` transcript. Detached idle `codex`, `agy`, and `claude` nodes are also released after 2 hours of inactivity (**Sleeping**) and natively resumed on demand when opened or messaged.
 
-Register reusable model presets in `$MUHO_HOME/models.yaml` (inheriting your provider logins) and check or upgrade local CLI binaries from **Settings → System**:
+Register reusable model presets in `$MUHO_HOME/models.yaml` (inheriting your provider logins) and check or upgrade local CLI binaries anytime from **Settings → System** (corner update banners notify you only about Muho releases):
 
 ```sh
 muho models ls

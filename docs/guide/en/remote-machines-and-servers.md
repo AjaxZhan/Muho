@@ -18,7 +18,7 @@ Each regular file can be up to 16 MiB. Wait for the paths to appear before switc
 
 ## Execution Machines & Global Skills
 
-Execution Machines live in the top-level **Machines** domain and are shared across all Missions on a Server:
+Execution Machines live in the top-level **Machines** domain and are shared across all Missions on a Server. Wherever you pick a machine or remote path (creating nodes, forwarding ports, installing memory plugins, or binding a Research paper folder), Muho provides a searchable machine selector and remote directory browser:
 
 ```sh
 muho machine add gpu-box --name gpu1 --install   # Add SSH host & install hc-core
@@ -26,6 +26,15 @@ muho machine ls --refresh                        # Online state, harnesses, skil
 muho machine info gpu1 --refresh                 # CPU, GPU, memory, disk, top processes
 muho machine connect gpu1                        # Reconnect / rename / update-hc
 ```
+
+### Pause & Resume SSH Connections Manually
+
+Need to cut SSH traffic to a flaky host or shut down a GPU box without deleting its nodes?
+
+1. Open **Machines**, locate the SSH Execution Machine (card or detail view), and click **Disable connection**.
+2. Muho stops the SSH session, reverse callback tunnels, retry timers, and active port forwards for that machine—while keeping the machine entry and all its Mission nodes intact.
+3. Automatic reconnection stays paused **across Muho restarts** until you explicitly click **Enable connection** to restore it (existing nodes keep their original terminal addresses).
+4. If Muho could not confirm that SSH disconnected cleanly, the machine shows **Disconnect unconfirmed**—click **Retry disconnect** to finish cleanup before re-enabling.
 
 Manage reusable agent Skills once on the Server and sync them incrementally to every online machine (without overwriting your own unmanaged local folders):
 

@@ -30,13 +30,21 @@ muho superagent history --search "消融"
 - **空闲自动轮转**：每累计 `40` 轮对话（可调），在空闲时切一个干净新会话，保证单周期内前缀只追加不篡改，吃满 Prefix Cache。
 - **自动召回 + 长期笔记**：每次发新消息前，Server 会从 SQLite 自动带出同来源、同 Mission 的近期记录和关键词片段；跨 Mission 的长期人工笔记放在 `$MUHO_HOME/superagent/MEMORY.md`。
 
-### 个人偏好与 Mission 笔记
+### 个人记忆与 Mission 笔记
 
-1. 在「设置 → 记忆」的「个人记忆」中选择云服务、已有服务或本机部署。Muho Server 直接使用 OpenViking 的用户密钥。点击「测试连接」，再点「保存并启用」。此后切换开关会立即保存。
-2. 重启已有的受管 Agent。试着说“我喜欢调研时先给结论”。同步后，在另一 Mission 的新会话中询问你的调研偏好。可在「管理我的记忆」核对结果。
-3. 在对应 Mission 的「文件 → shared/ → MEMORY.md」中查看项目笔记。节点运行 `muho context` 时可以看到摘要。
+Muho 将**跨 Mission 的个人偏好**（可选的 OpenViking 单一个人库，由同一 Server 上的 Muho Bot 和所有受管节点共用）与**单个 Mission 的项目笔记**（留在本地 `shared/MEMORY.md`）分开管理：
 
-一个 Server 的受管节点和 Bot 共用一个 OpenViking 用户。可分别关闭自动采集和召回。自动采集会筛选用户新输入中的中英文偏好表达，经脱敏后交给 OpenViking 提取。旧项目记忆保持原位。独立使用的 CLI 和插件可在「安装工具与独立插件」中配置。
+1. **连接记忆服务**：打开 **设置 → 记忆 → 个人记忆**，三选一接入：
+   - **火山引擎云服务**：直接粘贴 OpenViking User API Key（Muho Server 直接使用该用户密钥）。
+   - **已有服务地址**：填写从 Muho Server 可访问的 HTTPS 地址（或 Server 本机回环 HTTP）与可选密钥。
+   - **在本机部署（`http://127.0.0.1:1933`）**：展开安装说明，点击 **安装 OpenViking 服务端** 一键在 Muho Server 主机安装服务端、`uv` 和 Python，再在该机终端依次运行 `openviking-server init`、`openviking-server doctor`、`openviking-server` 完成模型配置并启动。
+2. **测试并启用**：点击 **测试连接**，按需勾选三个独立开关（**自动记忆用户偏好**、**自动召回个人记忆**、**过滤 Muho 内部通信**），再点 **保存并启用**。启用后，切换总开关或上述三个开关都会**立即保存**；只有修改服务地址或密钥时才需要点 **更换连接**。
+3. **跨 Mission 实测**：重启已有的受管 Agent 节点。试着对某个 Agent 说“以后调研先给结论”；等面板显示同步完成后，在另一个 Mission 的新会话里问“我喜欢怎样的调研报告？”。
+4. **管理已存记忆**：点击 **管理我的记忆** 直接打开 OpenViking Studio（`viking://~/memories/`）。如果你当前连接的是**远端 Muho Server** 且 OpenViking 跑在其回环地址（`127.0.0.1:1933`），请先在 **端口** 面板转发 `local` 的 `1933` 端口，桌面端会自动经本地转发地址打开 Studio。
+5. **独立 CLI 与插件（可选）**：展开 **安装工具与独立插件**，可按执行机检测并一键同时安装 `ov` CLI 与各编程 CLI 的原生记忆插件（`codex`、`claude`、`agy`、`opencode`、`kimi`、`pi`、`mcode`），并配置该机独立运行（非 Muho 受管）时的 `ov` 连接。
+6. **Mission 项目笔记留在本地文件**：让节点把项目决定写入 `shared/MEMORY.md`。在该 Mission 的 **文件 → `shared/` → `MEMORY.md`** 查看。受管节点运行 `muho context` 时会自动获得摘要（`mission_notes`），需要完整内容时运行 `muho shared read MEMORY.md`。
+
+同一 Server 下的 Muho Bot 与受管节点共用一个 OpenViking 用户。自动采集会从用户新输入中筛选中英文偏好表达，脱敏后交给 OpenViking 提取；旧项目记忆保持原位不受影响。
 
 ## 安静通知与零幽灵 Live Attention
 

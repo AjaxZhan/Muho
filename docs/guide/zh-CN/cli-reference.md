@@ -19,17 +19,20 @@ muho server token ls | create --name <name> | revoke <token_id>
 muho port listening [--machine <m>] | forward <remote_port> [--local <p>] [--machine <m>]
 muho daemon status | restart
 muho update [--check] [--force] [--restart]
+muho version
 ```
 
 ### Mission、模型、执行机与 Skill
 ```sh
-muho mission create <id> [--name <n>] [--bg <text|->] [--from-file <mission.yaml>]
+muho mission create <id> [--name <n>] [--template general|research] [--bg <text|->]
+muho mission create --from-file <mission.yaml>    # 从 YAML 读取 mission.template（与 --template 互斥）
 muho mission ls [--archived] | show [-m <id>] | rm <id> [--keep-terminals] [--no-archive-sessions] [--purge-files]
-muho mission archive <id> | restore <id>  # 仅人工 Operator
-muho mission edit [-m <id>] [--name <n>] [--bg <text|->] [--scheduler-enabled true|false] [--max-concurrent <n>] [--recovery-auto-resume true|false] [--notify-nodes]
+muho mission archive <id> | restore <id>          # 仅人工 Operator
+muho mission edit [-m <id>] [--name <n>] [--template general|research] [--bg <text|->] [--scheduler-enabled true|false] \
+  [--max-concurrent <n>] [--recovery-auto-resume true|false] [--max-resume-attempts <n>] [--notify-nodes]
 
 muho models ls | rm <id>
-muho models add <id> --client codex|claude|agy|pi --model <name> --effort low|medium|high --desc <text>
+muho models add <id> --client codex|claude|agy|pi|opencode|kimi|omp|mcode --model <name> [--effort low|medium|high|xhigh] --desc <text>
 
 muho machine ls [--refresh] | info <m> [--refresh] | connect <m> | rename <m> <new> | update-hc <m> | rm <m> [--force]
 muho machine add [target] [--via <cmd>] [--name <n>] [--install] [--no-sync]
@@ -40,12 +43,13 @@ muho skill add <git-url|local-path> [--subpath <dir>] [--ref <branch>] [--name <
 
 ### 节点、归档、Herdr、Reconcile 与总控
 ```sh
-muho node add <nid> [-m <id>] --machine <m> --workspace <p> [--parent <pid>] [--client codex|claude|pi|agy|opencode|kimi|none] [--model <m>] [--effort low|medium|high] [--worktree] [--inherit-workspace] [--role <r>]
+# 注：node rm、terminal rm 与 node archive 会将直接子节点提升一级（或变为根节点），并通知直接子 Agent。
+muho node add <nid> [-m <id>] --machine <m> --workspace <p> [--parent <pid>] [--client codex|claude|agy|pi|opencode|kimi|omp|mcode|none] [--model <m>] [--effort low|medium|high|xhigh] [--worktree] [--inherit-workspace] [--role <r>]
 muho node ls [-m <id>] | edit <nid> [--name|--parent|--role|--workspace|--restart] | rm <nid> [--kill-terminal] | resume <nid> | attach <nid> [--observe]
 muho node adopt (<hc_addr> [nid] | --plan <file|-> | --space <s> [--machine <m>]) [-m <id>] [--parent <pid>] [--bootstrap]
 muho node archive <nid> [-m <id>] [--title <t>] [--summary <s>] [--tag <tag>]... [--drop-worktree]
 
-muho archive ls [-m <id> | --all] [--q <kw>] | show <aid> [--tail 20]
+muho archive ls [-m <id> | --all] [--q <kw>] | show <aid> [--tail 20] | rm <aid>
 muho archive restore <aid> [--mission <id>] [--node-id <nid>] [--parent <pid>] [--machine <m>] [--workspace <p>] [--client <c>] [--fallback-bootstrap]
 
 muho hc ls [--machine <m>] [--space <s>] [--unmanaged] | check-update | update [--sync-remotes] | restart
@@ -55,7 +59,7 @@ muho status [-m <id>]
 muho inbox ls [-m <id> | --all-missions] [--all] | resolve <item_id> <reply|-> [-m <id>]
 muho message cancel <message_id> [-m <id>]
 muho superagent status [--json] | rotate [--summary <text|->] | history [--search <q>] [--recent <n>]
-muho superagent send <message|-> [--focus-mission <id>] [--focus-node <nid>] [--reply-to <entry_id>]
+muho superagent send <message|-> [--focus-mission <id>] [--focus-node <nid>] [--reply-to <entry_id>] [--idempotency-key <key>]
 muho superagent task list | route|context|progress|verify|cancel <JSON|->
 ```
 
@@ -63,7 +67,8 @@ muho superagent task list | route|context|progress|verify|cancel <JSON|->
 
 ### 通信、委托与纯终端
 ```sh
-muho context [-m <id>]
+muho context [-m <id>]                            # 同时返回可选的 personal_memory 与 mission_notes（shared/MEMORY.md 摘要）
+muho context --delivery <message_id> [--json]     # 受管节点：按信封引用读取本条消息正文
 muho send <to_node> <message|-> [-m <id>] [--urgent] [--expects-reply] [--kind report|request|task|review|steer]
 muho ask-human --title <t> --question <q> [--summary <s>] [--option <opt>]...
 

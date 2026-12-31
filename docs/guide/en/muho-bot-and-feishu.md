@@ -22,13 +22,21 @@ Long orchestrator chats get slow and lose prompt cache hits. Muho Bot keeps each
 
 Before new user input arrives, Muho Server automatically recalls relevant recent and keyword-matched turns (`<muho_history>`). Curated cross-Mission notes live in `$MUHO_HOME/superagent/MEMORY.md` (append explicitly via `muho superagent rotate --summary "..."`).
 
-### Personal preferences and Mission notes
+### Personal Memory & Mission Notes
 
-1. In **Settings → Memory → Personal memory**, choose a cloud, existing or self-hosted service. Test the connection and click **Save & enable**. Subsequent switch changes save immediately.
-2. Restart existing managed Agents. Try telling one “I prefer research reports to start with the conclusion.” After sync, ask about your preferences in a different Mission. Inspect the result in **Manage my memory**.
-3. View project notes under **Files → shared/ → MEMORY.md** in that Mission. Nodes get an excerpt with `muho context`.
+Muho separates **cross-Mission personal preferences** (optional OpenViking store shared by Muho Bot and every managed node on the Server) from **per-Mission project notes** (kept locally in each Mission's `shared/MEMORY.md`):
 
-The Bot and managed nodes on a Server share one OpenViking user. Capture and recall have separate switches. English and Chinese preference cues select candidate user messages for redaction and extraction. Previous project data stays in its original location. Standalone CLI and plugin setup is available under installation tools.
+1. **Connect a service**: Open **Settings → Memory → Personal memory** and pick one of three modes:
+   - **Volcengine Cloud**: Paste your OpenViking User API Key.
+   - **Existing service URL**: Enter an HTTPS URL (or loopback HTTP on the Muho Server host) reachable from Muho Server, plus an optional API key.
+   - **Self-host locally (`http://127.0.0.1:1933`)**: Expand the setup instructions, click **Install OpenViking Server** to install OpenViking Server, `uv`, and Python on the Server host, then run `openviking-server init`, `openviking-server doctor`, and `openviking-server` in a terminal on that host.
+2. **Test & enable**: Click **Test connection**, choose your three switches (**Remember my preferences**, **Recall personal memory**, **Filter Muho internal traffic**), and click **Save & enable**. Once enabled, toggling the master switch or any of these three switches saves immediately—use **Change connection** only when updating the endpoint or key.
+3. **Verify across Missions**: Restart existing managed Agent Nodes. Tell one *"Start every research report with the conclusion."* Once pending sync completes, open a fresh session in another Mission and ask *"How do I like my research reports?"*
+4. **Inspect in Studio**: Click **Manage my memory** to open OpenViking Studio (`viking://~/memories/`). When connected to a **remote Muho Server** running OpenViking on loopback (`127.0.0.1:1933`), first forward port `1933` on `local` in **Ports** so Desktop opens Studio through your local forward.
+5. **Optional standalone CLI & plugins**: Expand **Installation tools and standalone plugins** to inspect any Execution Machine, install the `ov` CLI and native coding-CLI memory plugins together (`codex`, `claude`, `agy`, `opencode`, `kimi`, `pi`, `mcode`), and configure that machine's `ov` connection for standalone runs outside Muho.
+6. **Project notes stay in Files**: Ask a Node to record project decisions in `shared/MEMORY.md`. Read the file under **Files → `shared/` → `MEMORY.md`**. Managed nodes automatically receive an excerpt (`mission_notes`) in `muho context` and read the full file via `muho shared read MEMORY.md`.
+
+Muho Bot and managed nodes on the same Server share one OpenViking user. Automatic capture selects candidate English and Chinese preference cues from new user input and redacts them before extraction; earlier project-scoped data remains untouched in its original location.
 
 ## Quiet Event Gate & Live Attention
 

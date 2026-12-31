@@ -25,10 +25,11 @@ Muho 的结构刻意保持简单、无环：客户端不做状态存储，单进
 | [`01-domain-and-data.md`](../../architecture/01-domain-and-data.md) | 领域模型、`.muho/` 目录与 SQLite 表结构 |
 | [`02-hc-bridge-and-reconcile.md`](../../architecture/02-hc-bridge-and-reconcile.md) | `hc-core` 桥接、六态 Reconcile、收编与 Turn Diff |
 | [`03-comm-mcp-and-tunnel.md`](../../architecture/03-comm-mcp-and-tunnel.md) | 状态感知投递、`<muho_inbox>`、三模式隧道、Live Attention 与飞书 |
-| [`04-harness-and-muho-skill.md`](../../architecture/04-harness-and-muho-skill.md) | 六大 CLI + 纯终端适配矩阵、防绕过 Hook、Skill 同步与 Router 召回 |
+| [`04-harness-and-muho-skill.md`](../../architecture/04-harness-and-muho-skill.md) | 八大 CLI + 纯终端适配矩阵、工作区信任、防绕过 Hook、Skill 同步与 Router 召回 |
 | [`05-shared-and-kanban.md`](../../architecture/05-shared-and-kanban.md) | `shared/` 沙箱、单卡单文件看板、开工前审核与自动调度 |
 | [`06-web-api-and-security.md`](../../architecture/06-web-api-and-security.md) | REST / WS 契约、鉴权隔离、只读文件浏览器与端口转发 |
 | [`07-cli-spec.md`](../../architecture/07-cli-spec.md) | 统一 `muho` CLI 完整语法、权限边界与薄客户端契约 |
+| [`08-overleaf-olcli-adapter.md`](../../architecture/08-overleaf-olcli-adapter.md) | 科研论文运行时适配、版本受控同步、沙箱 LaTeX 编译与远端执行机 Worker |
 
 ## 架构决策记录（`docs/adr/`）
 

@@ -4,12 +4,12 @@
 
 ## 1. 建一个 Mission，起本机主节点
 
-在桌面版里点 **新建 Mission**（比如叫 `first-run`），再点 **添加节点**（`lead`、`local`、选一个可信 Git 仓库和已装的 CLI），打开终端就能直接聊。
+在桌面版里点 **新建 Mission**，选择 **通用** 模板（做实验与论文协同可选 **科研**），输入名称（Muho 会自动建议唯一 ID；展开 **Mission ID 与更多设置** 可自定义 ID、任务背景和参考资料），点击 **创建 Mission**。接着点 **添加节点**（`lead`、`local`、选一个可信 Git 仓库和已装的 CLI），打开终端就能直接聊。
 
 习惯命令行的，在项目目录里执行：
 
 ```sh
-muho mission create first-run --name "First run"
+muho mission create first-run --name "First run" --template general
 muho node add lead -m first-run --machine local --workspace "$PWD" --client codex
 muho reconcile -m first-run --dry-run   # 先看计划起哪些终端
 muho reconcile -m first-run --apply     # 真正对齐
@@ -55,7 +55,24 @@ muho shared read bench.md -m first-run
 - **文件与 Git 变更**：切到 **文件** 页签直接浏览 `local` 和 `gpu` 的目录、看按仓库去重的 Diff，还能在代码行上写批注直接回发给对应 Agent。
 - **Live Attention**：Agent 发来 `muho ask-human` 请示或卡住时，顶部栏会亮起，点进去拍板（或命令行跑 `muho inbox ls -m first-run`）。
 
-## 5. 懒得敲命令？直接找 Muho Bot
+## 5. 用科研模式启动实验与论文协同
+
+如果你的项目同时包含远端跑实验和写论文，可以直接用 **科研** 模板建 Mission：
+
+1. 点击 **新建 Mission**，选择 **科研** 模板，填入名称（例如 `ICSE 论文修订`）。
+2. 按需在创建向导里绑定论文项目（也可以稍后在 **编辑 Mission** 里补绑），点击 **创建 Mission**。
+3. 在同一个 Mission 里同时挂上远端 GPU 实验节点与论文写作/审阅节点，让实验数据、图表和笔记经 `shared/` 顺畅流转。
+
+命令行创建方式：
+
+```sh
+muho mission create icse27-paper --name "ICSE 论文修订" --template research
+muho mission show -m icse27-paper
+```
+
+已有 Mission 也能随时在 **编辑 Mission** 或用 `muho mission edit -m <id> --template research` 切换模式。完整的科研协作、论文同步与编译流程请看 [科研工作流](./research-workflow.md)。
+
+## 6. 懒得敲命令？直接找 Muho Bot
 
 打开 **Muho Bot**（或右侧伴随侧栏），直接用自然语言安排——它会先静默查状态、把重活异步派下去，有结果或需要拍板时再找你：
 
@@ -63,4 +80,4 @@ muho shared read bench.md -m first-run
 @bench 看看基线评测跑完没，跑完让 @lead 把核心结论汇总到 shared/summary.md
 ```
 
-继续阅读：[Mission 与共享上下文](./missions-and-context.md) · [节点树与 Reconcile](./node-tree-and-reconcile.md) · [节点通信与看板](./messaging-and-kanban.md)。
+继续阅读：[科研工作流](./research-workflow.md) · [Mission 与共享上下文](./missions-and-context.md) · [节点树与 Reconcile](./node-tree-and-reconcile.md) · [节点通信与看板](./messaging-and-kanban.md)。

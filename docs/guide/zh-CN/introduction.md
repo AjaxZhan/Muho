@@ -19,10 +19,11 @@ Muho 不重写 Agent Loop，也不绑死某家模型或客户端，而是直接�
 
 所有协作都围绕 **Mission（任务域）** 展开：
 
-- **同一份共享上下文**：项目背景（`mission.yaml`）、协作规范（`AGENTS.md`）、跨机共享目录（`shared/`）、单卡单文件看板（`shared/kanban/`）和可读会话镜像，全收在轻量的 `.muho/` 控制树里，**不搞 FUSE 挂载**。
-- **跨机器节点树**：在 `local` 和任意 SSH 执行机上混编 Claude Code、Codex、OpenCode、Kimi Code、Antigravity（`agy`）、Pi 和纯终端，按需开 Git Worktree 隔离，由 **Reconcile** 负责对齐拓扑。
+- **同一份共享上下文**：项目背景（`mission.yaml`）、协作规范（`AGENTS.md`）、跨机共享目录（`shared/`，含可选项目笔记 `shared/MEMORY.md`）、单卡单文件看板（`shared/kanban/`）和可读会话镜像，全收在轻量的 `.muho/` 控制树里，**不搞 FUSE 挂载**。
+- **通用与科研模式**：创建 Mission 时按需选择**通用**或**科研**模板，把跨机实验、论文写作与审阅整合在同一个任务域中（详见 [科研工作流](./research-workflow.md)）。
+- **跨机器节点树**：在 `local` 和任意 SSH 执行机上混编 **Claude Code、Codex、OpenCode、Kimi Code、Antigravity（`agy`）、Pi、OMP、MiniMax Code（`mcode`）** 和纯终端，按需开 Git Worktree 隔离，由 **Reconcile** 负责对齐拓扑。
 - **不打断的消息投递**：节点通过 `muho send` 传话；对方正忙时消息先排队，等当前回合结束合并成一条 `<muho_inbox>` 送达。
-- **总控与直控并存**：既可以在 **Muho Bot** 或**飞书私聊**里用自然语言跨 Mission 派活，也可以随时点开左侧任意节点的原生 PTY 终端亲手接管。
+- **总控与直控并存**：既可以在 **Muho Bot** 或**飞书私聊**里用自然语言跨 Mission 派活，通过可选的 OpenViking 个人记忆跨项目共享偏好，也可以随时点开左侧任意节点的原生 PTY 终端亲手接管。
 - **终端术语速学（Glossary）**：看日志时按住修饰键划选陌生缩写，连同上下文静默收进待学篮，回头结合项目背景批量解释并沉淀到 `shared/glossary.md`。
 
 ## 三层架构

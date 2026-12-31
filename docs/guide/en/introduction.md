@@ -19,10 +19,11 @@ Terminal multiplexers keep those panes alive, yet four things still break down:
 
 A **Mission** adds the missing coordination layer on top of your existing terminals:
 
-- **Shared Context**: `mission.yaml`, `AGENTS.md`, a cross-machine `shared/` directory, a 1-file-per-card **Kanban** (`shared/kanban/`), and readable session mirrors (`muho session read`)—all in a lightweight `.muho/` tree with **zero FUSE mounts**.
-- **Cross-Machine Node Tree**: Mix **Claude Code, Codex, OpenCode, Kimi Code, Antigravity (`agy`), Pi**, and **Pure Terminal Nodes** across local and SSH hosts, with isolated **Git Worktrees** and non-destructive **Reconcile**.
+- **Shared Context**: `mission.yaml`, `AGENTS.md`, a cross-machine `shared/` directory (including optional Mission notes in `shared/MEMORY.md`), a 1-file-per-card **Kanban** (`shared/kanban/`), and readable session mirrors (`muho session read`)—all in a lightweight `.muho/` tree with **zero FUSE mounts**.
+- **General & Research Modes**: Start any Mission in **General** mode for engineering work, or switch to **Research** mode to keep multi-machine experiments, LaTeX paper drafts, and reviews together in one Mission ([Research Workflow](./research-workflow.md)).
+- **Cross-Machine Node Tree**: Mix **Claude Code, Codex, OpenCode, Kimi Code, Antigravity (`agy`), Pi, OMP, MiniMax Code (`mcode`)**, and **Pure Terminal Nodes** across local and SSH hosts, with isolated **Git Worktrees** and non-destructive **Reconcile**.
 - **State-Aware Delivery**: `muho send` queues messages while a target is `working` or `blocked` and batches them into one `<muho_inbox>` once it settles—never interrupting an active turn.
-- **Muho Bot + Direct PTY**: Delegate across Missions in plain language from the sidebar or **Feishu private chat**, while every raw terminal stays one click away.
+- **Muho Bot + Direct PTY**: Delegate across Missions in plain language from the sidebar or **Feishu private chat**, share optional personal preferences across Missions via OpenViking, and keep every raw terminal one click away.
 - **Glossary Learning**: Capture unfamiliar terms directly from terminal output, batch-explain them in Mission context, and grow `shared/glossary.md`.
 
 ## Three-Layer Architecture

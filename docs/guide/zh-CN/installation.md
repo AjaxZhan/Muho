@@ -5,7 +5,7 @@ Muho 跑在 **Herdr Core（`hc`）** 和你现有的编程 CLI 之上。最省�
 ## 先准备好两样东西
 
 1. **Herdr Core（`hc`）**：在运行 **Muho Server** 的机器上装好 [Herdr Core](https://herdr.dev/core/)（用桌面版的话，装在本机就行）。远端 SSH 机器不用提前手装，后面 `muho machine add --install` 会自动装。
-2. **编程 CLI**：准备在哪台机器跑哪种 Agent，就在那台机器上装好并登录好：`codex`、`claude`、`opencode`、`kimi`、`agy`、`pi` 任选。
+2. **编程 CLI**：准备在哪台机器跑哪种 Agent，就在那台机器上装好并登录好：`codex`、`claude`、`opencode`、`kimi`、`agy`、`pi`、`omp`、`mcode` 任选。
 
 > [!IMPORTANT]
 > 请只在可信的项目目录里用 Muho。默认情况下，受管 CLI 会以免审批模式启动（比如 Codex 的 `--yolo`、Claude Code 的 `--dangerously-skip-permissions`），免得 Agent 动不动卡在弹窗上。要收紧权限，见 [支持的编程 CLI](./supported-clis.md)。
@@ -56,7 +56,7 @@ muho serve            # 终端输出一次性登录链接 http://127.0.0.1:3721/
 muho serve --headless # 在常开 Mac Mini / Linux 服务器上无头运行
 ```
 
-后续升级 Muho 或底层 `hc-core`（不会中断正在跑的终端）：
+后续升级 Muho 或底层 `hc-core` 不会中断正在跑的终端。工作台角落的更新横幅仅提示 **Muho** 新版本；`hc-core` 与本机各编程 CLI 的检测和升级可随时在 **设置 → 系统** 或命令行完成：
 
 ```sh
 muho update --check && muho update --restart

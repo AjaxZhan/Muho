@@ -18,7 +18,7 @@ Muho 把**执行机（跑终端）**、**Muho Server（管状态）**和**客户
 
 ## 管理执行机与全局 Skill
 
-执行机在同一个 Muho Server 下跨 Mission 共享；精选全局 Skill 也在这里统一纳管并增量同步到所有在线机器（绝不覆盖用户自有本地 Skill）：
+执行机在同一个 Muho Server 下跨 Mission 共享；在新建节点、端口转发、记忆插件安装或绑定科研论文目录等流程中，均提供可搜索的执行机下拉框与远端目录选择器。精选全局 Skill 也在顶层统一纳管并增量同步到所有在线机器（绝不覆盖用户自有本地 Skill）：
 
 ```sh
 muho machine ls --refresh                  # 在线态、已装 CLI 与 Skill 同步情况
@@ -27,6 +27,15 @@ muho machine info gpu1 --refresh           # 硬件、GPU 显存/温度/功耗�
 muho machine connect gpu1 && muho machine rename gpu1 gpu-a100 && muho machine update-hc gpu-a100
 muho skill add https://github.com/org/my-skills --subpath skills/review --name review && muho skill sync
 ```
+
+### 手动关闭与开启 SSH 连接
+
+想临时断开一台休眠或维护中的 SSH 执行机，又不想删除它在各 Mission 里的节点？
+
+1. 在 **设备** 列表或设备详情页，点击该 SSH 执行机的 **关闭连接**。
+2. Muho 会停止该机器的 SSH 连接、反向回连隧道、重试计时器以及关联的端口转发，同时**完整保留设备和所有节点**。
+3. 自动连接会一直保持暂停，**即使重启 Muho 也不会自动重连**，直到你手动点击 **开启连接** 才按原配置恢复（节点保留原终端地址）。
+4. 若未能确认 SSH 已彻底断开，界面会提示 **关闭未确认**；点击 **重试关闭** 确认清理完成后再按需重新开启。
 
 ## 远端机器零额外依赖
 

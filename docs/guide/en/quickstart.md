@@ -4,10 +4,10 @@ Create a Mission, start a local lead agent, attach a remote SSH box, spawn an is
 
 ## 1. Create a Mission & Local Node
 
-In **Muho Desktop / Web**: click **New Mission** (`first-run`), add node `lead` (`local`, a trusted Git repo, `codex` or `claude`), and give it a starter prompt. Or run from the CLI inside a trusted repo:
+In **Muho Desktop / Web**: click **New Mission**, choose the **General** template (or **Research** for experiment + paper projects), enter a Mission name (Muho suggests a unique ID automatically; expand **Mission ID & more settings** to customize the ID, background, or knowledge links), and click **Create Mission**. Then add node `lead` (`local`, a trusted Git repo, `codex` or `claude`) and give it a starter prompt. Or run from the CLI inside a trusted repo:
 
 ```sh
-muho mission create first-run --name "First run"
+muho mission create first-run --name "First run" --template general
 muho node add lead -m first-run --machine local --workspace "$PWD" --client codex
 muho reconcile -m first-run --dry-run && muho reconcile -m first-run --apply
 muho send lead -m first-run "Find the test command, run one focused test, and summarize the result."
@@ -52,7 +52,24 @@ muho send bench -m first-run "Run the baseline benchmark and write results to sh
 - **Shared Space**: Read cross-machine outputs with `muho shared ls -m first-run` and `muho shared read bench.md -m first-run`.
 - **Live Attention**: Resolve `muho ask-human` escalations or blocked dialogs from the **Live Attention** strip or `muho inbox ls -m first-run`.
 
-## 5. Try Muho Bot (Optional)
+## 5. Start a Research Mission (Experiments + Paper)
+
+For research projects that combine remote experiments with manuscript writing, start directly in **Research** mode:
+
+1. Click **New Mission** and select the **Research** template. Enter a name (for example, `ICSE Paper Revision`).
+2. Optionally link your paper project right in the wizard (or bind it later in **Edit Mission**), then click **Create Mission**.
+3. Add your experiment nodes on a remote GPU machine alongside your paper-writing or review nodes inside the same Mission so tables, plots, and notes flow through `shared/`.
+
+From the CLI:
+
+```sh
+muho mission create icse27-paper --name "ICSE 27 Paper" --template research
+muho mission show -m icse27-paper
+```
+
+To switch an existing Mission later, open **Edit Mission** or run `muho mission edit -m <id> --template research`. See [Research Workflow](./research-workflow.md) for the complete end-to-end research setup.
+
+## 6. Try Muho Bot (Optional)
 
 Open the **Muho Bot** sidebar and delegate in plain language:
 
@@ -64,4 +81,4 @@ Muho Bot checks status quietly first, delegates asynchronously, and reports back
 
 ## Next
 
-- [Missions & Shared Context](./missions-and-context.md) · [Node Tree & Reconcile](./node-tree-and-reconcile.md) · [Messaging & Kanban](./messaging-and-kanban.md)
+- [Research Workflow](./research-workflow.md) · [Missions & Shared Context](./missions-and-context.md) · [Node Tree & Reconcile](./node-tree-and-reconcile.md) · [Messaging & Kanban](./messaging-and-kanban.md)

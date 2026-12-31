@@ -27,26 +27,28 @@ muho update [--check] [--force] [--restart]
 muho version
 
 # Missions, models, machines & skills
-muho mission create <id> [--name <n>] [--bg <text|->] [--from-file <mission.yaml>]
+muho mission create <id> [--name <n>] [--template general|research] [--bg <text|->]
+muho mission create --from-file <mission.yaml>    # Reads mission.template from YAML (mutually exclusive with --template)
 muho mission ls [--archived] | show [-m <id>] | rm <id> [--keep-terminals] [--no-archive-sessions] [--purge-files]
-muho mission archive <id> | restore <id>  # Human Operator only
-muho mission edit [-m <id>] [--name <n>] [--bg <text|->] [--scheduler-enabled true|false] \
+muho mission archive <id> | restore <id>          # Human Operator only
+muho mission edit [-m <id>] [--name <n>] [--template general|research] [--bg <text|->] [--scheduler-enabled true|false] \
   [--max-concurrent <n>] [--recovery-auto-resume true|false] [--max-resume-attempts <n>] [--notify-nodes]
-muho models ls | add <id> --client <c> --model <m> --effort low|medium|high --desc <text> | rm <id>
+muho models ls | add <id> --client codex|claude|agy|pi|opencode|kimi|omp|mcode --model <m> [--effort low|medium|high|xhigh] --desc <text> | rm <id>
 muho machine ls [--refresh] | info <m> [--refresh] [--limit <n>] | add [target] [--via <cmd>] [--name <n>] [--install] [--no-sync]
 muho machine connect <m> | rename <m> <new> [--no-update-refs] | update-hc <m> | rm <m> [--force]
 muho skill ls [--refresh] | add <git-url|path> [--subpath <d>] [--ref <b>] [--name <id>] [--overwrite] [--no-sync]
 muho skill update [id] [--no-sync] | sync [--machine <m>] [--skill <id>] [--force] | rm <id> [--no-sync]
 
 # Nodes, adoption, archives, Herdr & reconcile
-muho node add <id> [-m <m>] --machine <h> --workspace <p> [--parent <pid>] [--client codex|claude|pi|agy|opencode|kimi|none] \
-  [--model <mod>] [--effort low|medium|high] [--worktree] [--inherit-workspace] [--role <r>] [--desc <d>] [--space <s>] [--tag <t>]
+# Note: node rm, terminal rm, and node archive promote direct children up one level (or to root) and notify direct Agent children.
+muho node add <id> [-m <m>] --machine <h> --workspace <p> [--parent <pid>] [--client codex|claude|agy|pi|opencode|kimi|omp|mcode|none] \
+  [--model <mod>] [--effort low|medium|high|xhigh] [--worktree] [--inherit-workspace] [--role <r>] [--desc <d>] [--space <s>] [--tag <t>]
 muho node ls [-m <m>] | resume <id> [-m <m>] | attach <id> [-m <m>] [--observe] | rm <id> [-m <m>] [--kill-terminal]
 muho node edit <id> [-m <m>] [--name <d|none>] [--parent <pid|none>] [--role <r>] [--desc <d>] [--space <s>] [--tag <t>] [--workspace <p>] [--restart]
 muho node adopt <hc_addr> [id] [-m <m>] [--parent <pid>] [--client auto|...] [--bootstrap]
 muho node adopt (--plan <file|-> | --space <s> [--machine <h>] [--tag <q>]...) [-m <m>] [--bootstrap]
 muho node archive <id> [-m <m>] [--title <t>] [--summary <s>] [--tag <t>]... [--drop-worktree]
-muho archive ls [-m <m> | --all] [--q <kw>] [--client <c>] [--tag <t>] | show <id> [--tail 20]
+muho archive ls [-m <m> | --all] [--q <kw>] [--client <c>] [--tag <t>] | show <id> [--tail 20] | rm <id>
 muho archive restore <id> [--mission <m>] [--node-id <nid>] [--parent <pid>] [--machine <h>] [--workspace <p>] [--client <c>] [--fallback-bootstrap]
 muho hc ls [--machine <h>] [--space <s>] [--tag <q>] [--unmanaged] | check-update [--force] | update [--version <v>] [--sync-remotes] | restart
 muho reconcile [-m <m>] [--dry-run | --apply] [--respawn-stopped]
@@ -67,7 +69,8 @@ Available to Operators and Managed Nodes (nodes omit `-m`):
 
 ```sh
 # Context, messaging & human escalation
-muho context [-m <m>]
+muho context [-m <m>]                              # Also returns optional personal_memory & mission_notes (shared/MEMORY.md excerpt)
+muho context --delivery <message_id> [--json]      # Managed Node: read full message referenced by an envelope
 muho send <to_node> <message|-> [-m <m>] [--urgent] [--expects-reply] [--kind report|request|task|review|steer]
 muho ask-human --title <t> --question <q> [--summary <s>] [--option <opt>]...
 

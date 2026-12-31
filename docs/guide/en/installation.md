@@ -5,7 +5,7 @@ Muho runs on [Herdr Core](https://herdr.dev/core/) (`hc`) and the coding CLIs yo
 ## Prerequisites
 
 1. **Herdr Core (`hc`)**: Install [Herdr Core](https://herdr.dev/core/) on the machine running **Muho Server**. Remote SSH machines do not need it pre-installed—`muho machine add ... --install` installs `hc` remotely.
-2. **Coding CLIs**: Install and sign in to whichever CLIs you plan to run (`codex`, `claude`, `opencode`, `kimi`, `agy`, or `pi`) on the machines that will execute them.
+2. **Coding CLIs**: Install and sign in to whichever CLIs you plan to run (`codex`, `claude`, `opencode`, `kimi`, `agy`, `pi`, `omp`, or `mcode`) on the machines that will execute them.
 
 > [!IMPORTANT]
 > Start with a trusted repository. By default, Muho launches coding CLIs in no-approval mode (such as `--yolo` on Codex and `--dangerously-skip-permissions` on Claude Code) so agents don't stall on routine prompts. See [Supported CLIs](./supported-clis.md) to tighten launch policies.
@@ -59,7 +59,7 @@ Open the one-time bootstrap URL printed by `muho serve` (`http://127.0.0.1:3721/
 
 ### Updates
 
-Update Muho or `hc-core` without disturbing running terminals (or via **Settings → System**):
+Update Muho or `hc-core` without disturbing running terminals. In the Workbench, corner update banners notify you only about **Muho** releases; check and upgrade `hc-core` or local coding CLIs anytime in **Settings → System**, or from the CLI:
 
 ```sh
 muho update --check && muho update --restart

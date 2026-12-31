@@ -7,8 +7,8 @@ Muho coordinates work across machines with two primitives: **State-Aware Deliver
 Muho reads each node's live state directly from `hc-core` (`idle`, `done`, `working`, `blocked`, `error`). When an Operator, Muho Bot, or agent runs `muho send`:
 
 - **Non-blocking**: Returns `{ message_id, status: "queued" | "delivering" }` immediately.
-- **Safe around active turns**: Delivers right away if the target is `idle` or `done`; otherwise queues FIFO while `working` or `blocked`.
-- **Coalesced `<muho_inbox>`**: Multiple queued messages merge into one envelope once the node settles. Payloads over `2 KB` spill to `shared/.messages/<id>.md` with an inline preview to avoid PTY paste stalls.
+- **Safe around active turns**: Delivers right away if the target is `idle` or `done`; otherwise queues FIFO while `working` or `blocked`. If the target is **Sleeping** (released after 2 hours idle), Muho automatically wakes it via native `--resume` before delivering.
+- **Coalesced `<muho_inbox>`**: Multiple queued messages merge into one envelope once the node settles. Payloads over `2 KB` spill to `shared/.messages/<id>.md` with an inline preview—or reference `muho context --delivery <message_id>` so the receiving node reads the full message cleanly without PTY paste stalls.
 
 ```xml
 <muho_msg id="M-019" mission="icse27" from="exp_manager" relation="peer" kind="report" reply="none">
