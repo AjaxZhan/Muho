@@ -98,6 +98,18 @@
       },
       "pages": [
         {
+          "slug": "research-workflow",
+          "file": "research-workflow.md",
+          "title": {
+            "en": "Research Workflow",
+            "zh-CN": "科研工作流"
+          },
+          "description": {
+            "en": "Run experiments and revise LaTeX papers in one Research Mission—from setup and PDF preview to reviewed sync and recovery.",
+            "zh-CN": "在同一个科研 Mission 里串联实验节点与论文修订，走通创建、LaTeX 审校预览、核对同步与历史恢复。"
+          }
+        },
+        {
           "slug": "muho-bot-and-feishu",
           "file": "muho-bot-and-feishu.md",
           "title": {

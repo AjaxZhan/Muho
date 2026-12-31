@@ -4,11 +4,10 @@
 
 # Muho
 
-**Turn scattered coding agents across machines into one team.**
+**Bring your coding agents together across machines.**
 
-Stop being the human clipboard between **Claude Code** on your laptop, **Codex & OpenCode** on GPU servers, and a dozen SSH tabs.<br />
-Muho unites your coding CLIs, remote machines, and messy context into one **Mission** —<br />
-with a visual node tree, non-interrupting messaging, a central **Muho Bot**, and instant terminal glossary learning.
+Write code on your laptop, run experiments on a GPU server, and review the results alongside your paper.<br />
+Muho puts your existing CLIs and remote terminals in one Mission. Ask Muho Bot to coordinate or jump into any terminal yourself.
 
 <p align="center">
   <a href="https://github.com/anthropics/claude-code" title="Works with Claude Code"><img src="./docs/assets/cli/claude-code.svg" height="32" alt="Claude Code" /></a>
@@ -21,7 +20,7 @@ with a visual node tree, non-interrupting messaging, a central **Muho Bot**, and
   <a href="https://github.com/MiniMax-AI/minimax-code" title="Works with MiniMax Code"><img src="./docs/assets/cli/minimax-code.svg" height="32" alt="MiniMax Code" /></a>
 </p>
 
-[**Download Desktop**](https://github.com/AjaxZhan/muho/releases/latest) · [**Website & Docs**](https://ajaxzhan.github.io/muho/) · [The Story](#why-muho) · [Features](#what-makes-muho-different) · [Architecture](#architecture) · [Quick start](#quick-start) · [简体中文](./README.zh-CN.md)
+[**Download Desktop**](https://github.com/AjaxZhan/muho/releases/latest) · [**Website & Docs**](https://ajaxzhan.github.io/muho/) · [Research Mode](#research-mode-in-action) · [Capabilities](#core-capabilities) · [Architecture](#architecture) · [Quick start](#quick-start) · [简体中文](./README.zh-CN.md)
 
 https://github.com/user-attachments/assets/4e738afc-86a0-4fbc-8e5e-9cb10c5ab5d5
 
@@ -38,36 +37,19 @@ https://github.com/user-attachments/assets/4e738afc-86a0-4fbc-8e5e-9cb10c5ab5d5
 
 </div>
 
-## Why Muho
+## Research Mode in Action
 
-You have a good research idea — or an ambitious systems project — but the work never lives in one place.
+A reviewer asks for one more ablation. Create a Mission with the **Research** template, add an experiment Node, and link your paper. Give Muho Bot the revision request.
 
-Your notes and draft live on your laptop (**Claude Code**). Your experiments run on a remote GPU server (**Codex**, **OpenCode**, and a shell tailing CUDA logs). Verification runs on a dev box (**Kimi Code**). Terminal multiplexers keep those panes alive, and single-machine orchestrators handle *one repo → one PR*, yet **your agent context stays shattered across machines**:
+> Rerun the ablation on gpu1. Put the mean and variance for each group in the shared results file. Verify the numbers, update Table 2 and the discussion, and leave the draft for my review.
 
-- Every new session wakes up blind, forcing you to repeat the same background, paths, and rules.
-- Remote results stay stranded until you copy-paste them back, and pinging a busy terminal interrupts active tool calls.
+Check the training log while the run is in progress. When the results arrive, review **LaTeX and PDF side by side**, jump from the table back to its source, and sync the changes you approve. [Walk through a paper revision](https://ajaxzhan.github.io/muho/docs/research-workflow)
 
-**Muho is the missing context layer.** Built natively on [Herdr](https://herdr.dev/core/) (`hc-core`) and the coding CLIs you already use — zero lock-in, zero rewritten agent loops — it unites all of them into **one Mission that shares one brain**.
+## Core Capabilities
 
-## What Makes Muho Different
-
-### 1. One Mission, One Shared Context
-Organize work around a **Mission** with shared background, reference pointers, team rules (`AGENTS.md`), a `shared/` folder, a DAG task board (`shared/kanban/`), and readable session mirrors (`muho session read`). Every new or resumed agent wakes up aligned — **no FUSE mounts, no repeated briefings**.
-
-### 2. Mix the Best CLI Across Any Machine
-Run **Claude Code, Codex, OpenCode, Kimi Code, Antigravity (`agy`), Pi, Oh My Pi (`omp`), MiniMax Code (`mcode`)**, and **Pure Terminals** together across your laptop, Mac Mini, and SSH GPU/dev servers. Each machine keeps its own checkout and isolated **Git Worktrees**; Muho auto-pushes a zero-dep POSIX `muho` client and syncs your skills.
-
-### 3. Live Visual Node Tree & Safe Reconcile
-Track parent-child delegations, cross-node message flows, worktrees, and inline diffs in a live **Node Tree** (`Hierarchy`, `Constellation`, `Flight Deck`). Declarative **Reconcile** keeps `mission.yaml` aligned with live terminals — `--dry-run` preview, zero silent kills, auto-resume, and one-click adoption of running Herdr panes.
-
-### 4. Messaging That Never Interrupts Work
-Agents delegate, report, and hand off work across machines via `muho send` and `shared/`. Routine messages **queue and coalesce into one `<muho_inbox>` delivery** while a node is busy — never hijacking tool calls — with full audit logs, withdrawal before delivery, urgent Steer, and `ask-human` escalations.
-
-### 5. Central Muho Bot + Direct Terminal Control
-Delegate across Missions in plain language via **Muho Bot** (sidebar or **Feishu private chat**). It picks or reuses the right node, filters noise with `[SILENT_ACK]`, and surfaces only real blockers in **Live Attention** (auto-resolving on recovery) — while every live PTY terminal stays one click away.
-
-### 6. Learn Unfamiliar Terms Right From the Terminal
-Spot an unfamiliar paper term, CUDA flag, or acronym in live agent output? Capture it with terminal context into your **Glossary Basket**, batch-explain terms in read-only mode tailored to your Mission, and grow a shared `shared/glossary.md` for both you and your agents.
+- **Across machines** · Drag Nodes to change who reports to whom. Give parallel edits separate Git worktrees. Busy Agents pick up queued messages when their current turn ends.
+- **Project context** · Nodes share a brief, a Kanban board, and results in `shared/`. Archive an entire Mission and restore it when work resumes.
+- **Personal memory** · Opt in under **Settings → Memory** to carry your research, writing, and coding preferences into new sessions.
 
 ## Architecture
 
@@ -78,12 +60,7 @@ Spot an unfamiliar paper term, CUDA flag, or acronym in live agent output? Captu
   </picture>
 </p>
 
-### The Craft Under the Hood
-
-- **Strict 3-Layer Acyclic Stack (`Pure Clients → Muho Server → Execution Machines`)** — Clients (Desktop, Web, Mobile, CLI, Feishu) hold zero business state. Desktop isolates each Server behind a per-window `LoopbackProxy`, connects over zero-exposure `ssh -L` tunnels or revocable `muho-pair://` HTTPS tokens, and forwards remote dev servers to localhost via raw TCP-over-WS (`WS /ws/ports/tunnel`).
-- **Zero-Invasion Runtime (`Zero ACP · Zero FUSE · Zero CODEX_HOME Override`)** — Downstream PTYs run natively on **Herdr (`hc-core`)** over a single Framed JSON-RPC + CREDIT stream using your existing CLI logins. Upstream callbacks use an auto-pushed zero-dependency POSIX `muho` Thin Client that auto-negotiates **Direct / SSH `-R` (TCP or Unix Socket) / `hc-relay`** with scoped `MUHO_NODE_TOKEN` auth.
-- **Prefix-Cache-Safe SuperAgent & Zero-Zombie Live Attention** — Muho Bot rotates long threads cleanly into `MEMORY.md` without mutating active prefixes (preserving prompt cache hits), recalls worker or router history on demand by ID, and debounces (`2.5s`) + auto-resolves transient `blocked`/`error` alerts on recovery.
-- **1-Card-1-File DAG Kanban & Pre-Dispatch Review** — Cards live as standalone `cards/*.yaml` files with optimistic version locks (zero multi-agent write conflicts), `depends_on` cycle checks, and an independent pre-dispatch review gate so agent drafts never jump the gun when auto-dispatch is enabled.
+Muho Server manages tasks and messages. Herdr Core hosts native CLI sessions on each machine. Connect to the same Server from Desktop, the web, or the CLI. [Architecture and ADRs](https://ajaxzhan.github.io/muho/docs/architecture-and-adrs)
 
 ## Quick start
 
@@ -93,14 +70,9 @@ Install [Herdr Core](https://herdr.dev/core/) (`hc`) on the machine running Muho
 
 ### Desktop (Recommended)
 
-[Download Muho Desktop](https://github.com/AjaxZhan/muho/releases/latest) for **macOS** (Apple Silicon or Intel, DMG), **Linux** (x64, AppImage or DEB), or **Windows** (x64, setup.exe). Desktop bundles a local Muho Server and can also connect to always-on remote Servers.
+[Download Muho Desktop](https://github.com/AjaxZhan/muho/releases/latest) for **macOS** (Apple Silicon / Intel DMG), **Linux** (x64 AppImage / DEB), or **Windows** (x64 setup.exe). Desktop bundles a local Muho Server, connects to remote Servers, and adds `muho` to your `PATH` (verify with `muho version`).
 
-The first Desktop launch and the standalone installer both set up `muho` on your user `PATH`. Open a new terminal and run `muho version` to check it.
-
-> [!NOTE]
-> **Muho Desktop** (or CLI + Web) is recommended for daily use. The mobile companion app (`apps/mobile`) is currently an early **beta** and not yet mature.
-
-**Install and launch Muho Desktop with one command.** Both commands download the latest stable release and verify its SHA-256 checksum.
+**One-command install** (downloads the latest stable release and verifies SHA-256):
 
 **macOS · Terminal**
 
@@ -108,9 +80,7 @@ The first Desktop launch and the standalone installer both set up `muho` on your
 curl -fsSL https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.sh | sh -s -- --desktop --open
 ```
 
-**Windows x64 · PowerShell**
-
-Install Git for Windows with Git Bash, then reopen PowerShell and run the command below.
+**Windows x64 · PowerShell** (requires Git for Windows with Git Bash)
 
 ```powershell
 & ([scriptblock]::Create((Invoke-RestMethod https://raw.githubusercontent.com/AjaxZhan/muho/main/scripts/install.ps1))) -Desktop -Open
@@ -119,7 +89,7 @@ Install Git for Windows with Git Bash, then reopen PowerShell and run the comman
 > [!IMPORTANT]
 > Start with a trusted checkout. By default Muho launches Codex with `--yolo` and Claude Code with `--dangerously-skip-permissions`. These agents can edit files and run commands without prompting. [Launch settings for each CLI](./docs/architecture/04-harness-and-muho-skill.md)
 
-1. Choose **New Mission** and give it an ID such as `first-run`.
+1. Choose **New Mission**, pick the **General** or **Research** template, and give it an ID such as `first-run`.
 2. Choose **Add Node**, enter `lead` as the node ID, select the local machine, pick your repository and choose a CLI.
 3. In the terminal that opens, ask the agent to **find the test command, run one focused test and summarize the result**. Add a terminal node to watch logs alongside it.
 
@@ -157,11 +127,10 @@ Open `first-run → lead` in your browser to follow the session. To preview whic
 
 </details>
 
-### Add a remote machine & cross-harness node
+<details>
+<summary>Add a remote machine and Node</summary>
 
-In **Machines**, add an SSH host. In `first-run`, add a child node under `lead`, choose the remote machine, pick a directory there, and select any installed CLI (or **Pure Terminal**).
-
-To do the same with the CLI, replace `gpu-box` with an SSH host reachable from Muho Server and `/srv/project` with a directory on that host (`--install` installs Herdr Core remotely):
+Add an SSH host in **Machines**, then add a child node under `lead` picking that machine, directory, and any installed CLI (or **Pure Terminal**) — or run:
 
 ```sh
 muho machine add gpu-box --name gpu --install --no-sync
@@ -169,9 +138,11 @@ muho node add bench -m first-run --parent lead --machine gpu --workspace /srv/pr
 muho reconcile -m first-run --apply
 ```
 
-Muho automatically pushes the zero-dependency `muho` Thin Client to `gpu` and establishes the reverse callback tunnel — `bench` can immediately report back to `lead` via `muho send` and exchange files through `shared/`.
+Muho automatically installs Herdr Core (`--install`), pushes the zero-dep `muho` thin client, and opens the reverse callback tunnel so `bench` can immediately report back via `muho send` and `shared/`.
 
-**Language** · Muho follows your system language by default. Use the language icon in the sidebar or **Settings → Appearance** to switch between English and Simplified Chinese.
+</details>
+
+**Language** · Follows your system language by default; switch between English and Simplified Chinese from the sidebar or **Settings → Appearance**.
 
 ## From source
 
@@ -194,4 +165,4 @@ Read [CONTRIBUTING.md](./CONTRIBUTING.md), the [repository guide](./AGENTS.md), 
 
 Muho is open-source software licensed under the [MIT License](./LICENSE).
 
-[Website & Docs](https://ajaxzhan.github.io/muho/) · [User Guide](./docs/guide/en/introduction.md) · [Changelog](./CHANGELOG.md) · [Security](./SECURITY.md) · [Code of Conduct](./CODE_OF_CONDUCT.md) · [Report an issue](https://github.com/AjaxZhan/muho/issues)
+[Website & Docs](https://ajaxzhan.github.io/muho/) · [Research Workflow](https://ajaxzhan.github.io/muho/docs/research-workflow) · [User Guide](./docs/guide/en/introduction.md) · [Changelog](./CHANGELOG.md) · [Security](./SECURITY.md) · [Code of Conduct](./CODE_OF_CONDUCT.md) · [Report an issue](https://github.com/AjaxZhan/muho/issues)
