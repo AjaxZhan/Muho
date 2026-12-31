@@ -20,7 +20,7 @@ Muho puts your existing CLIs and remote terminals in one Mission. Ask Muho Bot t
   <a href="https://github.com/MiniMax-AI/minimax-code" title="Works with MiniMax Code"><img src="./docs/assets/cli/minimax-code.svg" height="32" alt="MiniMax Code" /></a>
 </p>
 
-[**Download Desktop**](https://github.com/AjaxZhan/muho/releases/latest) · [**Website & Docs**](https://ajaxzhan.github.io/muho/) · [Research Mode](#research-mode-in-action) · [Capabilities](#core-capabilities) · [Architecture](#architecture) · [Quick start](#quick-start) · [简体中文](./README.zh-CN.md)
+[**Download Desktop**](https://github.com/AjaxZhan/muho/releases/latest) · [**Website & Docs**](https://ajaxzhan.github.io/Muho/) · [Research Mode](#research-mode-in-action) · [Capabilities](#core-capabilities) · [Architecture](#architecture) · [Quick start](#quick-start) · [简体中文](./README.zh-CN.md)
 
 https://github.com/user-attachments/assets/4e738afc-86a0-4fbc-8e5e-9cb10c5ab5d5
 
@@ -43,7 +43,7 @@ A reviewer asks for one more ablation. Create a Mission with the **Research** te
 
 > Rerun the ablation on gpu1. Put the mean and variance for each group in the shared results file. Verify the numbers, update Table 2 and the discussion, and leave the draft for my review.
 
-Check the training log while the run is in progress. When the results arrive, review **LaTeX and PDF side by side**, jump from the table back to its source, and sync the changes you approve. [Walk through a paper revision](https://ajaxzhan.github.io/muho/docs/research-workflow)
+Check the training log while the run is in progress. When the results arrive, review **LaTeX and PDF side by side**, jump from the table back to its source, and sync the changes you approve. [Walk through a paper revision](https://ajaxzhan.github.io/Muho/docs/research-workflow)
 
 ## Core Capabilities
 
@@ -60,7 +60,7 @@ Check the training log while the run is in progress. When the results arrive, re
   </picture>
 </p>
 
-Muho Server manages tasks and messages. Herdr Core hosts native CLI sessions on each machine. Connect to the same Server from Desktop, the web, or the CLI. [Architecture and ADRs](https://ajaxzhan.github.io/muho/docs/architecture-and-adrs)
+Muho Server manages tasks and messages. Herdr Core hosts native CLI sessions on each machine. Connect to the same Server from Desktop, the web, or the CLI. [Architecture and ADRs](https://ajaxzhan.github.io/Muho/docs/architecture-and-adrs)
 
 ## Quick start
 
@@ -165,4 +165,4 @@ Read [CONTRIBUTING.md](./CONTRIBUTING.md), the [repository guide](./AGENTS.md), 
 
 Muho is open-source software licensed under the [MIT License](./LICENSE).
 
-[Website & Docs](https://ajaxzhan.github.io/muho/) · [Research Workflow](https://ajaxzhan.github.io/muho/docs/research-workflow) · [User Guide](./docs/guide/en/introduction.md) · [Changelog](./CHANGELOG.md) · [Security](./SECURITY.md) · [Code of Conduct](./CODE_OF_CONDUCT.md) · [Report an issue](https://github.com/AjaxZhan/muho/issues)
+[Website & Docs](https://ajaxzhan.github.io/Muho/) · [Research Workflow](https://ajaxzhan.github.io/Muho/docs/research-workflow) · [User Guide](./docs/guide/en/introduction.md) · [Changelog](./CHANGELOG.md) · [Security](./SECURITY.md) · [Code of Conduct](./CODE_OF_CONDUCT.md) · [Report an issue](https://github.com/AjaxZhan/muho/issues)

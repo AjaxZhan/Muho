@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [1.2.0] - 2026-12-31
 
-**Research Missions** bring the paper, the experiments behind it, and the Agents working on both into one workspace. You can ask a Node to revise a results section, inspect the diff, and check the corresponding PDF page before you sync. [Try the research workflow](https://ajaxzhan.github.io/muho/docs/research-workflow)
+**Research Missions** bring the paper, the experiments behind it, and the Agents working on both into one workspace. You can ask a Node to revise a results section, inspect the diff, and check the corresponding PDF page before you sync. [Try the research workflow](https://ajaxzhan.github.io/Muho/docs/research-workflow)
 
 ### Research workspace
 

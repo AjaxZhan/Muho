@@ -20,7 +20,7 @@ Muho 把你常用的 CLI 和远端终端放进一张节点树。你可以交给 
   <a href="https://github.com/MiniMax-AI/minimax-code" title="兼容 MiniMax Code"><img src="./docs/assets/cli/minimax-code.svg" height="32" alt="MiniMax Code" /></a>
 </p>
 
-[**下载桌面版**](https://github.com/AjaxZhan/muho/releases/latest) · [**官网与文档站**](https://ajaxzhan.github.io/muho/) · [科研场景](#科研协作场景) · [核心能力](#核心能力) · [架构设计](#架构设计) · [快速开始](#快速开始) · [English](./README.md)
+[**下载桌面版**](https://github.com/AjaxZhan/muho/releases/latest) · [**官网与文档站**](https://ajaxzhan.github.io/Muho/) · [科研场景](#科研协作场景) · [核心能力](#核心能力) · [架构设计](#架构设计) · [快速开始](#快速开始) · [English](./README.md)
 
 https://github.com/user-attachments/assets/4e738afc-86a0-4fbc-8e5e-9cb10c5ab5d5
 
@@ -43,7 +43,7 @@ https://github.com/user-attachments/assets/4e738afc-86a0-4fbc-8e5e-9cb10c5ab5d5
 
 > 在 gpu1 上复跑消融实验，把各组均值和方差写入共享区。核对数据后，更新论文表 2 和对应的讨论段落，等我审阅。
 
-实验还在跑时，你可以打开终端查看日志。数据回来后，在论文工作区对照 **LaTeX 源码和 PDF**，从表格跳回对应的源码行。确认差异，再同步选中的改动。[跟着示例完成一次论文修订](https://ajaxzhan.github.io/muho/docs/research-workflow)
+实验还在跑时，你可以打开终端查看日志。数据回来后，在论文工作区对照 **LaTeX 源码和 PDF**，从表格跳回对应的源码行。确认差异，再同步选中的改动。[跟着示例完成一次论文修订](https://ajaxzhan.github.io/Muho/docs/research-workflow)
 
 ## 核心能力
 
@@ -60,7 +60,7 @@ https://github.com/user-attachments/assets/4e738afc-86a0-4fbc-8e5e-9cb10c5ab5d5
   </picture>
 </p>
 
-Muho Server 管理任务和消息，Herdr Core 在各台机器上托管原生 CLI 会话。你可以从桌面、浏览器或命令行连接同一台 Server。[架构设计与 ADR](https://ajaxzhan.github.io/muho/docs/architecture-and-adrs)
+Muho Server 管理任务和消息，Herdr Core 在各台机器上托管原生 CLI 会话。你可以从桌面、浏览器或命令行连接同一台 Server。[架构设计与 ADR](https://ajaxzhan.github.io/Muho/docs/architecture-and-adrs)
 
 ## 快速开始
 
@@ -165,4 +165,4 @@ bun run dev:web
 
 Muho 基于 [MIT License](./LICENSE) 开源。
 
-[官网与文档站](https://ajaxzhan.github.io/muho/) · [科研工作流](https://ajaxzhan.github.io/muho/docs/research-workflow) · [用户指南](./docs/guide/zh-CN/introduction.md) · [更新日志](./CHANGELOG.md) · [安全策略](./SECURITY.md) · [行为准则](./CODE_OF_CONDUCT.md) · [反馈问题](https://github.com/AjaxZhan/muho/issues)
+[官网与文档站](https://ajaxzhan.github.io/Muho/) · [科研工作流](https://ajaxzhan.github.io/Muho/docs/research-workflow) · [用户指南](./docs/guide/zh-CN/introduction.md) · [更新日志](./CHANGELOG.md) · [安全策略](./SECURITY.md) · [行为准则](./CODE_OF_CONDUCT.md) · [反馈问题](https://github.com/AjaxZhan/muho/issues)

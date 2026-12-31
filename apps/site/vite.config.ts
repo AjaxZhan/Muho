@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig, type Plugin } from 'vite';
+import guide from '../../docs/guide/manifest.json';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '../..');
@@ -11,7 +12,7 @@ const docsAssetsDir = path.resolve(repoRoot, 'docs/assets');
 const desktopIconPath = path.resolve(repoRoot, 'apps/desktop/icon.svg');
 
 function normalizeBase(raw: string | undefined): string {
-  const value = raw && raw.trim().length > 0 ? raw.trim() : '/muho/';
+  const value = raw && raw.trim().length > 0 ? raw.trim() : '/Muho/';
   const withLeading = value.startsWith('/') ? value : `/${value}`;
   return withLeading.endsWith('/') ? withLeading : `${withLeading}/`;
 }
@@ -113,6 +114,19 @@ function muhoSiteAssetsPlugin(): Plugin {
       const fallbackHtml = path.join(outDir, '404.html');
       if (fs.existsSync(indexHtml)) {
         fs.copyFileSync(indexHtml, fallbackHtml);
+        // GitHub Pages serves deep links directly before the client router runs.
+        const routes = ['docs', 'changelog'];
+        for (const section of guide.sections) {
+          for (const { slug } of section.pages) {
+            if (!/^[a-z0-9-]+$/.test(slug)) throw new Error('Invalid guide slug: ' + slug);
+            routes.push('docs/' + slug);
+          }
+        }
+        for (const route of routes) {
+          const dir = path.join(outDir, route);
+          fs.mkdirSync(dir, { recursive: true });
+          fs.copyFileSync(indexHtml, path.join(dir, 'index.html'));
+        }
       }
     },
   };
