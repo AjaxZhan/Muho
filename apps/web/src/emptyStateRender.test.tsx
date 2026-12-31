@@ -1,3 +1,4 @@
+import { DeviceDetailView } from './components/DeviceDetailView';
 import { RequirementReview, requirementLabel } from './components/RequirementReview';
 import { OpenVikingPanel } from './components/superagent/OpenVikingPanel';
 import { MemoryMachinePanel } from './components/superagent/MemoryMachinePanel';
@@ -75,6 +76,26 @@ import {
   SuperAgentEntry,
   SuperAgentRuntimeState,
 } from './types/muho';
+
+test('SSH machine controls distinguish a deliberate shutdown from ordinary offline status', () => {
+  const noop = () => {};
+  const render = (connection_control?: 'enabled' | 'disabled' | 'unconfirmed') =>
+    renderToStaticMarkup(<DeviceDetailView
+      machine={{
+        name: 'gpu', target: 'lab.invalid', is_hub: false, state: 'unreachable', connection_control,
+        active_node_count: 0, total_node_count: 0, skill_states: [], last_probed_at: null,
+        installed_harnesses: [], skills_summary: { enabled: 0, synced: 0, pending: 0, conflict: 0, error: 0 },
+      }}
+      daemonConnected syncing={false} connecting={false} updatingHc={false} onBack={noop}
+      onSyncSkills={noop} onConnect={noop} onConnectionChange={noop} onRename={noop}
+      onUpdateHc={noop} onDelete={noop}
+    />);
+  expect(render('enabled')).toContain(tr('关闭连接'));
+  expect(render('disabled')).toContain(tr('开启连接'));
+  expect(render('disabled')).not.toContain(tr('重新连接'));
+  expect(render('unconfirmed')).toContain(tr('重试关闭'));
+  expect(render()).not.toContain(tr('关闭连接'));
+});
 
 test('OpenViking renders before settings arrive with an empty Mission list', () => {
   const html = renderToStaticMarkup(<OpenVikingPanel missions={[]} />);

@@ -71,6 +71,45 @@ describe('Tunnel & Thin Client Security Hardening', () => {
     tmOk.stopAll();
   });
 
+  test('disabling a machine stops its in-flight SSH allocation and blocks further launches', async () => {
+    const hc = new MockHcClient({
+      machines: [{ name: 'gpu', state: 'connected', target: 'gpu.invalid' }],
+    });
+    let disabled = false;
+    let launches = 0;
+    let killed = false;
+    const started = Promise.withResolvers<void>();
+    const exit = Promise.withResolvers<number>();
+    const tm = new TunnelManager({
+      hc, localPort: 3721, preferUnixSocket: false,
+      isDisabled: () => disabled,
+      spawnSsh: () => {
+        launches++;
+        started.resolve();
+        let pipe!: ReadableStreamDefaultController<Uint8Array>;
+        return {
+          exited: exit.promise,
+          stderr: new ReadableStream<Uint8Array>({ start(controller) { pipe = controller; } }),
+          kill() {
+            if (killed) return;
+            killed = true;
+            pipe.close();
+            exit.resolve(1);
+          },
+        };
+      },
+    });
+    const route = tm.ensureRoute('gpu');
+    await started.promise;
+    disabled = true;
+    await tm.stopMachine('gpu');
+    expect(killed).toBe(true);
+    expect((await route).active).toBe(false);
+    await expect(tm.ensureRoute('gpu')).rejects.toThrow('disabled');
+    expect(tm.listRoutes()).toHaveLength(0);
+    expect(launches).toBe(1);
+  });
+
   test('TunnelManager TCP mode allocates ephemeral port from SSH stderr and aborts on stopAll race', async () => {
     const hc = new MockHcClient({
       machines: [{ name: 'winbox', state: 'connected', target: 'bob@winbox', via: false }],

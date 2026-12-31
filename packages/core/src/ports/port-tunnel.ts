@@ -924,6 +924,29 @@ export function buildSshControlSocketPath(controlDir: string, sshTarget: string)
   return join(controlDir, `${hash12}.s`);
 }
 
+/** A detached ControlPersist master can outlive every forwarding WebSocket. */
+export async function closePortControlMaster(target: string): Promise<void> {
+  if (process.platform === 'win32') return;
+  const dir = ensurePrivateControlDir();
+  if (!dir) return;
+  const path = buildSshControlSocketPath(dir, target);
+  if (!lstatSync(path, { throwIfNoEntry: false })?.isSocket()) return;
+
+  // Address only our local multiplex socket. Never load host configuration or dial a host.
+  const proc = Bun.spawn([
+    'ssh', '-F', '/dev/null', '-S', path, '-O', 'exit', '-o', 'ProxyCommand=false', 'localhost',
+  ], { stdin: 'ignore', stdout: 'ignore', stderr: 'ignore' });
+  const timeout = setTimeout(() => proc.kill(), 3000);
+  try {
+    const code = await proc.exited;
+    if (code !== 0 && lstatSync(path, { throwIfNoEntry: false })?.isSocket()) {
+      throw new Error('无法确认 SSH 端口转发已退出，请重试关闭连接。');
+    }
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 export function buildSshStdioForwardArgs(
   sshTarget: string,
   host: '127.0.0.1' | '::1',
@@ -1359,6 +1382,12 @@ export class SshStdioPortTunnelSession implements PortTunnelController {
 
   forceClose(code: number, reason: string): void {
     this.closeWith(code, reason);
+  }
+
+  async shutdown(): Promise<void> {
+    const child = this.proc;
+    this.forceClose(1001, 'machine_disabled');
+    await child?.exited;
   }
 
   private async flushPendingWrites(): Promise<void> {

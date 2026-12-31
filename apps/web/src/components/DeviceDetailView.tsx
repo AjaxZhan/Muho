@@ -15,6 +15,7 @@ import {
   Monitor,
   Pencil,
   PlugZap,
+  Power,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -41,6 +42,7 @@ interface DeviceDetailViewProps {
   onBack: () => void;
   onSyncSkills: (options?: { force?: boolean; skill_id?: string }) => Promise<void> | void;
   onConnect: () => Promise<void> | void;
+  onConnectionChange: (enabled: boolean) => Promise<void> | void;
   onRename: () => void;
   onUpdateHc: () => Promise<void> | void;
   onDelete: () => void;
@@ -233,6 +235,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
   onBack,
   onSyncSkills,
   onConnect,
+  onConnectionChange,
   onRename,
   onUpdateHc,
   onDelete,
@@ -297,6 +300,9 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
   }, [autoRefresh, daemonConnected, machine.state, fetchTelemetry]);
 
   const isOnline = machine.state === 'connected';
+  const disabled = machine.connection_control === 'disabled';
+  const unconfirmed = machine.connection_control === 'unconfirmed';
+  const canReconnect = !disabled && !unconfirmed;
 
   const filteredProcesses = useMemo(() => {
     const list = telemetry?.processes ?? [];
@@ -388,7 +394,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
                     : 'bg-subtle text-muted'
               }`}
             >
-              {isOnline
+              {disabled ? tr('已关闭') : unconfirmed ? tr('关闭未确认') : isOnline
                 ? tr('在线')
                 : machine.state === 'needs_login'
                   ? tr('需登录')
@@ -449,7 +455,22 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
 
           {!machine.is_hub && (
             <>
-              {!isOnline && (
+              {machine.connection_control && (
+                <button
+                  type="button"
+                  disabled={!daemonConnected || connecting || updatingHc}
+                  onClick={() => void onConnectionChange(disabled)}
+                  title={disabled ? tr('开启连接') : tr('断开 SSH 和端口转发，保留设备和节点，直到手动开启')}
+                  className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-3 text-[12px] font-medium cursor-pointer disabled:opacity-40 ${
+                    disabled ? 'border-transparent bg-accent hover:opacity-90'
+                      : 'border-hairline bg-surface text-secondary hover:bg-elevated hover:text-primary'
+                  }`}
+                >
+                  <Power className={`h-3.5 w-3.5 ${connecting ? 'animate-pulse' : ''}`} />
+                  <span>{disabled ? tr('开启连接') : unconfirmed ? tr('重试关闭') : tr('关闭连接')}</span>
+                </button>
+              )}
+              {!isOnline && canReconnect && (
                 <button
                   type="button"
                   disabled={connecting}
@@ -462,6 +483,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
               )}
               <button
                 type="button"
+                disabled={!canReconnect || connecting}
                 onClick={onRename}
                 className="inline-flex h-8 items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 text-[12px] text-secondary hover:bg-elevated hover:text-primary transition-colors cursor-pointer"
                 title={tr('重命名设备')}
@@ -483,6 +505,7 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
               )}
               <button
                 type="button"
+                disabled={connecting}
                 onClick={onDelete}
                 className="inline-flex h-8 items-center gap-1 rounded-lg border border-hairline bg-surface px-2.5 text-[12px] text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 transition-colors cursor-pointer"
                 title={tr('移除设备（远端终端继续运行）')}
@@ -502,7 +525,9 @@ export const DeviceDetailView: React.FC<DeviceDetailViewProps> = ({
             <WifiOff className="h-4 w-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <div className="text-[12.5px] space-y-1">
               <div className="font-medium text-primary">
-                {machine.state === 'needs_login'
+                {disabled ? tr('已暂停自动连接。重启 Muho 后仍保持关闭，点击「开启连接」可恢复。')
+                  : unconfirmed ? tr('尚未确认 SSH 已断开，设备可能仍在连接。请重试关闭。')
+                  : machine.state === 'needs_login'
                   ? tr('该设备需要交互式 SSH 登录验证（密码或二次验证）')
                   : tr('当前无法连接到该设备，暂不能采集实时硬件与进程信息')}
               </div>

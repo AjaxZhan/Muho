@@ -19,6 +19,8 @@ Windows 上的 Server 默认使用 TCP 反向转发。Windows 客户端的 OpenS
    - **Mode B (`ssh-reverse`，SSH 机器默认)**：Daemon 为每台 SSH 机器监督一条独立反向隧道（强制附带 `ForwardAgent=no`、`ForwardX11=no`、`ClearAllForwardings=yes`、`PermitLocalCommand=no`、`RequestTTY=no`、`Tunnel=no`），支持 **Unix Domain Socket 转发**（默认优先使用 `$XDG_RUNTIME_DIR/muho-<tag>/h.sock` 或 `$HOME/.muho/r/<tag>/h.sock`，`umask 077` 校验目录属主与非软链且 fail-closed，严禁在公共 `/tmp` 建预测路径；配合 Codex `--add-dir` 可在不开 TCP 网络的情况下穿透严格禁网沙箱）或 **临时 TCP 端口转发**（`-R 127.0.0.1:0:127.0.0.1:3721` 由远端内核分配随机回环端口并解析 SSH stderr）。薄客户端通过私有 `0600` 临时配置文件与 `--data-binary @-` 向 `curl` 传递 `MUHO_NODE_TOKEN` 与载荷（不在进程参数中暴露令牌，禁用 URL globbing，白名单校验 `_hook` 种类并校验数字参数）。
    - **Mode C (`hc-relay`，兜底)**：面向 `--via` 非标准传输或禁转发机器，薄客户端借 `hc` `doc.set` + `events.subscribe(docs: ["muho.rpc.*"])` 中继请求。
 
+SSH 执行机可由 Operator 手动关闭连接。Server 先保存执行机配置并禁止新隧道，通过 `machine.rm` 停止 hc-core 的设备连接和重试，同时取消反向隧道、重试计时器、在途 SSH 子进程及该执行机端口转发，并关闭 Muho 端口转发的 ControlMaster。清理成功并核实 hc 清单后标为已关闭。重启时核对关闭记录并重试未完成的清理。仅显式开启才用原名称、SSH 目标、远端 session 和 temporary 重新登记，节点保留原终端地址。
+
 ## 2. 统一 Agent CLI 命令面（均映射中心 `/api/agent/*` REST API）
 受管节点由 `hc` 启动时注入 `MUHO_HUB_URL`（或 `MUHO_HUB_SOCK`）、`MUHO_MISSION`、`MUHO_NODE` 与节点级 Bearer Token `MUHO_NODE_TOKEN`。薄客户端自动附带 `Authorization: Bearer $MUHO_NODE_TOKEN`，Server 不可伪造地解析 `(mission_id, from_node)` 并写入审计账本；所有命令均返回紧凑 JSON（含结构化错误 `{error: {kind, message, hint}}` 与 1 行抗压缩 `[muho_state]` 提示）：
 

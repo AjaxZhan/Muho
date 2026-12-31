@@ -29,6 +29,14 @@ CREATE TABLE IF NOT EXISTS missions (
   updated_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS disabled_machines (
+  name TEXT PRIMARY KEY,
+  target TEXT NOT NULL,
+  session TEXT,
+  temporary INTEGER NOT NULL,
+  confirmed INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS nodes (
   id TEXT NOT NULL,
   mission_id TEXT NOT NULL REFERENCES missions(id) ON DELETE CASCADE,

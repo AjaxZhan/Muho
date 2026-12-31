@@ -88,6 +88,7 @@ $MUHO_HOME/
 
 | 表名 | 核心字段 | 职责与索引 |
 | :--- | :--- | :--- |
+| **`disabled_machines`** | `name (PK)`, `target`, `session`, `temporary`, `confirmed` | Server 级 SSH 执行机关闭记录。保留重新登记所需参数，关闭确认位默认 0，独立于 Mission 和节点数量。 |
 | **`missions`** | `id (PK)`, `name`, `template` (`general\|research`), `root_path`, `status`, `archived_at`, `created_at`, `updated_at` | Mission 顶层元数据。`template` 默认为 `general`（旧库与缺少 `mission.template` 的旧 `mission.yaml` 只读按 `general` 读取，不自动重写磁盘文件）。`archived_at` 为归档时间（毫秒），旧库迁移和未归档记录默认为 NULL。归档保留 ID、原有 active/paused 状态、所有关联行及控制目录。 |
 | **`nodes`** | `id`, `mission_id`, `name`, `parent_id`, `description`, `hc_machine`, `hc_space`, `hc_tag`, `hc_address`, `workspace_path`, `effective_workspace_path`, `isolation`, `inherit_from`, `client`, `config_json`, `session_id`, `rollout_path`, `reconcile_state`, `hc_status` (`idle\|working\|done\|blocked\|error`), `last_turn`, `base_tree_ref`, `last_turn_tree_ref`, `node_role` (`normal\|dispatcher\|review`), `lifecycle` (`normal\|ephemeral`), `ownership` (`managed\|adopted`), `interrupt_reason`, `interrupted_at`, `auto_resume_attempts`, `completion_id`, `seen_completion_id` | 唯一约束 `(mission_id, id)`；可选可读显示名 `name`（Web 工作台优先展示，未设置时回退 `id`）；缓存拓扑、`hc-core` 原生状态、所有权（自建或无损接入已有终端）、Diff 快照 ref、断网/休眠中断观测字段；`completion_id` / `seen_completion_id` 持久化每轮真实 live `done` 完成身份与人工已读水位（真实 live `working` 或新进程重置清空，业务 `hc_status` 保持原值） |
 | **`schema_meta`** | `key (PK)`, `value` | 幂等数据迁移标记（如历史 `done` 节点首次回填短随机 `completion_id` 的 `done_completion_migrated_v1`） |

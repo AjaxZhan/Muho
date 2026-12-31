@@ -3264,6 +3264,13 @@ export const daemonApi = {
     });
   },
 
+  setMachineConnection(machineName: string, enabled: boolean): Promise<{ ok: true }> {
+    const action = enabled ? 'enable' : 'disable';
+    return daemonFetch(`/api/ui/machines/${encodeURIComponent(machineName)}/${action}`, {
+      method: 'POST',
+    });
+  },
+
   connectMachine(
     machineName: string,
   ): Promise<{ ok: boolean; machine: DaemonMachineInfo; overview: MachineOverview | null }> {

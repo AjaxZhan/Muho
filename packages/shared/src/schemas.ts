@@ -482,6 +482,7 @@ export type MachineSkillsSummary = z.infer<typeof MachineSkillsSummarySchema>;
 
 export const MachineOverviewSchema = z.object({
   name: z.string().min(1),
+  connection_control: z.enum(['enabled', 'disabled', 'unconfirmed']).optional(),
   is_hub: z.boolean().default(false),
   state: z.enum(['connected', 'connecting', 'needs_login', 'unreachable']),
   target: z.string().nullable().optional(),

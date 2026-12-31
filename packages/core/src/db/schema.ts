@@ -37,6 +37,14 @@ export const glossaryItems = sqliteTable('glossary_items', {
   explainedAt: integer('explained_at'),
 });
 
+export const disabledMachines = sqliteTable('disabled_machines', {
+  name: text('name').primaryKey(),
+  target: text('target').notNull(),
+  session: text('session'),
+  temporary: integer('temporary', { mode: 'boolean' }).notNull(),
+  confirmed: integer('confirmed', { mode: 'boolean' }).notNull().default(false),
+});
+
 export const nodes = sqliteTable(
   'nodes',
   {

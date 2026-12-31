@@ -684,6 +684,7 @@ export interface MachineSkillsSummary {
 
 export interface MachineOverview {
   name: string;
+  connection_control?: 'enabled' | 'disabled' | 'unconfirmed';
   is_hub: boolean;
   state: 'connected' | 'connecting' | 'needs_login' | 'unreachable';
   target?: string | null;

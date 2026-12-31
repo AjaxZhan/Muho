@@ -10,6 +10,8 @@ import type {
   ManagedSkill,
   SshHostSuggestion,
 } from '@muho/shared';
+import { eq } from 'drizzle-orm';
+import { validateSshTarget } from '../ports/port-tunnel.ts';
 import * as dbSchema from '../db/schema.ts';
 import type { SkillRegistry } from '../skills/skill-registry.ts';
 import { skillAppliesToMachine } from '../skills/skill-registry.ts';
@@ -37,6 +39,11 @@ export class MachineOperationError extends Error {
 }
 
 const VALID_MACHINE_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
+
+function sshTarget(machine: HcMachine | undefined): string | null {
+  if (!machine?.target || machine.via || machine.target.startsWith('net:')) return null;
+  return validateSshTarget(machine.target);
+}
 
 export function parseSshConfigHosts(
   content: string,
@@ -148,6 +155,8 @@ export class MachineService {
   readonly skillSync: SkillSyncService;
   readonly telemetry: MachineTelemetryService;
   private readonly sshConfigPath?: string;
+  private readonly stopTransports?: (name: string, target: string) => Promise<void>;
+  private inventoryChange: Promise<void> = Promise.resolve();
 
   constructor(options: {
     hc: HcClient;
@@ -156,6 +165,7 @@ export class MachineService {
     skillSync: SkillSyncService;
     telemetry?: MachineTelemetryService;
     sshConfigPath?: string;
+    stopTransports?: (name: string, target: string) => Promise<void>;
   }) {
     this.hc = options.hc;
     this.store = options.store;
@@ -163,6 +173,117 @@ export class MachineService {
     this.skillSync = options.skillSync;
     this.telemetry = options.telemetry ?? new MachineTelemetryService({ hc: options.hc });
     this.sshConfigPath = options.sshConfigPath;
+    this.stopTransports = options.stopTransports;
+  }
+
+  // hc can infer names on add, and rename touches two names. Serialize inventory changes
+  // so that a delayed reply cannot re-register a machine after a successful shutdown.
+  private changeInventory<T>(operation: () => Promise<T>): Promise<T> {
+    const result = this.inventoryChange.then(operation);
+    this.inventoryChange = result.then(() => {}, () => {});
+    return result;
+  }
+
+  private savedMachine(name: string) {
+    return this.store.db.select().from(dbSchema.disabledMachines)
+      .where(eq(dbSchema.disabledMachines.name, name)).get();
+  }
+
+  isDisabled(name: string): boolean {
+    return name !== 'local' && Boolean(this.savedMachine(name));
+  }
+
+  requireEnabled(name: string): void {
+    if (this.isDisabled(name)) {
+      throw new MachineOperationError({
+        status: 409, kind: 'machine_disabled',
+        message: '设备连接已关闭，请在设备管理中手动开启连接。',
+      });
+    }
+  }
+
+  private forgetSavedMachine(name: string): void {
+    this.store.db.delete(dbSchema.disabledMachines).where(eq(dbSchema.disabledMachines.name, name)).run();
+  }
+
+  async restoreDisabledMachines(): Promise<void> {
+    for (const saved of this.store.db.select().from(dbSchema.disabledMachines).all()) {
+      try {
+        await this.disableMachine(saved.name);
+      } catch (err) {
+        console.warn('[muho] Could not confirm machine shutdown', saved.name, err);
+      }
+    }
+  }
+
+  disableMachine(name: string) {
+    return this.changeInventory(() => this.disableMachineUnlocked(name));
+  }
+
+  private async disableMachineUnlocked(name: string) {
+    if (name === 'local' || !this.hc.machineRm || !this.hc.machineAdd || !this.stopTransports) {
+      throw new MachineOperationError({ status: 400, kind: 'unsupported', message: '仅支持 SSH 执行机。' });
+    }
+    const saved = this.savedMachine(name);
+    const inventory = await this.hc.machineList();
+    const machine = inventory.find((m) => m.name === name);
+    const target = saved?.target ?? sshTarget(machine);
+    if (!target || (machine && sshTarget(machine) !== target)) {
+      throw new MachineOperationError({
+        status: 409, kind: 'machine_changed', message: '无法确认 SSH 执行机的地址，请刷新设备列表。',
+      });
+    }
+    if (inventory.some((m) => m.name !== name && sshTarget(m) === target)) {
+      throw new MachineOperationError({
+        status: 409, kind: 'duplicate_target', message: '其他设备也使用该 SSH 地址，请先移除重复的设备。',
+      });
+    }
+    // Persist before forgetting the hc entry. Crashes leave a retryable shutdown,
+    // never a lost profile or an automatic machine.add on the next startup.
+    this.store.db.insert(dbSchema.disabledMachines).values({
+      name, target, session: machine?.session ?? null, temporary: Boolean(machine?.temporary),
+    }).onConflictDoUpdate({ target: dbSchema.disabledMachines.name, set: { confirmed: false } }).run();
+    this.skillSync.clearCachedProbe(name);
+    this.telemetry.clearCache(name);
+    const stopped = await Promise.allSettled([
+      this.stopTransports(name, target),
+      machine ? this.hc.machineRm(name) : Promise.resolve(),
+    ]);
+    for (const result of stopped) {
+      if (result.status === 'rejected') throw result.reason;
+    }
+    if ((await this.hc.machineList()).some((m) => m.name === name)) {
+      throw new MachineOperationError({
+        status: 409, kind: 'shutdown_unconfirmed', message: '设备仍在 hc 连接清单中，请重试关闭连接。',
+      });
+    }
+    this.store.db.update(dbSchema.disabledMachines).set({ confirmed: true })
+      .where(eq(dbSchema.disabledMachines.name, name)).run();
+  }
+
+  enableMachine(name: string) {
+    return this.changeInventory(async () => {
+      const saved = this.savedMachine(name);
+      if (!saved?.confirmed || !this.hc.machineAdd || name === 'local') {
+        throw new MachineOperationError({
+          status: 409, kind: 'machine_changed', message: '请刷新设备列表并确认关闭状态。',
+        });
+      }
+      // A timed-out add might already have taken effect. Never show "disabled" until
+      // we have rechecked hc and rolled back any partially registered profile.
+      this.store.db.update(dbSchema.disabledMachines).set({ confirmed: false })
+        .where(eq(dbSchema.disabledMachines.name, name)).run();
+      try {
+        const machine = await this.hc.machineAdd({
+          name, target: saved.target, session: saved.session ?? undefined, temporary: saved.temporary,
+        });
+        this.forgetSavedMachine(name);
+        return machine;
+      } catch (err) {
+        await this.disableMachineUnlocked(name);
+        throw err;
+      }
+    });
   }
 
   /**
@@ -173,7 +294,7 @@ export class MachineService {
   async listMachines(options?: { refresh?: boolean }): Promise<MachineOverview[]> {
     const refresh = options?.refresh ?? false;
     const [hcMachines, allNodes] = await Promise.all([
-      this.hc.machineList().catch(() => [] as HcMachine[]),
+      this.hc.machineList().catch(() => null),
       Promise.resolve(this.store.db.select().from(dbSchema.nodes).all()),
     ]);
 
@@ -201,6 +322,7 @@ export class MachineService {
       {
         name: string;
         isHub: boolean;
+        control?: MachineOverview['connection_control'];
         state: 'connected' | 'connecting' | 'needs_login' | 'unreachable';
         target?: string | null;
         host?: string | null;
@@ -231,7 +353,7 @@ export class MachineService {
       why: null,
     });
 
-    for (const m of hcMachines) {
+    for (const m of hcMachines ?? []) {
       if (m.name === 'local') {
         machineMap.set('local', {
           name: 'local',
@@ -252,6 +374,7 @@ export class MachineService {
       machineMap.set(m.name, {
         name: m.name,
         isHub: false,
+        control: sshTarget(m) ? 'enabled' : undefined,
         state: m.state,
         target: m.target ?? m.host ?? null,
         host: m.host ?? null,
@@ -262,6 +385,14 @@ export class MachineService {
         sinceMs: m.since_ms ?? null,
         keepsRunningAfterLogout: m.keeps_running_after_logout ?? null,
         why: m.why ?? null,
+      });
+    }
+
+    for (const saved of this.store.db.select().from(dbSchema.disabledMachines).all()) {
+      const confirmed = saved.confirmed && hcMachines && !machineMap.has(saved.name);
+      machineMap.set(saved.name, {
+        name: saved.name, target: saved.target, session: saved.session, temporary: saved.temporary,
+        isHub: false, state: 'unreachable', control: confirmed ? 'disabled' : 'unconfirmed',
       });
     }
 
@@ -306,6 +437,7 @@ export class MachineService {
           return {
             name: m.name,
             is_hub: m.isHub,
+            connection_control: m.control,
             state: m.state,
             target: m.target ?? null,
             host: m.host ?? null,
@@ -319,7 +451,7 @@ export class MachineService {
             platform: probe?.platform ?? null,
             home_dir: probe?.home_dir ?? null,
             installed_harnesses: probe?.installed_harnesses ?? [],
-            active_node_count: counts.active,
+            active_node_count: m.control === 'disabled' ? 0 : counts.active,
             total_node_count: counts.total,
             skills_summary: computeSummary(skills, m.name, offlineStates),
             skill_states: offlineStates,
@@ -331,6 +463,7 @@ export class MachineService {
         return {
           name: m.name,
           is_hub: m.isHub,
+          connection_control: m.control,
           state: probe.online ? m.state : 'unreachable',
           target: m.target ?? null,
           host: m.host ?? null,
@@ -367,10 +500,18 @@ export class MachineService {
     }
     const hcMachines = await this.hc.machineList().catch(() => [] as HcMachine[]);
     const existingNames = new Set<string>(['local', ...hcMachines.map((m) => m.name)]);
+    for (const saved of this.store.db.select().from(dbSchema.disabledMachines).all()) {
+      existingNames.add(saved.name);
+      existingNames.add(saved.target);
+    }
     return parseSshConfigHosts(content, existingNames);
   }
 
-  async addMachine(
+  addMachine(params: HcMachineAddParams & { sync_skills?: boolean }) {
+    return this.changeInventory(() => this.addMachineUnlocked(params));
+  }
+
+  private async addMachineUnlocked(
     params: HcMachineAddParams & { sync_skills?: boolean },
   ): Promise<{ machine: HcMachine; overview: MachineOverview | null; synced_skills: boolean }> {
     if (!this.hc.machineAdd) {
@@ -416,6 +557,10 @@ export class MachineService {
       }
     }
 
+    const inferredName = target?.replace(/^ssh:\/\//, '').replace(/^[^@]+@/, '').replace(/:\d+$/, '');
+    for (const saved of this.store.db.select().from(dbSchema.disabledMachines).all()) {
+      if (saved.name === (name || inferredName) || saved.target === target) this.requireEnabled(saved.name);
+    }
     const added = await this.hc.machineAdd({
       ...(target ? { target } : {}),
       ...(via ? { via } : {}),
@@ -440,7 +585,11 @@ export class MachineService {
     return { machine: added, overview, synced_skills: syncedSkills };
   }
 
-  async connectMachine(
+  connectMachine(name: string) {
+    return this.changeInventory(() => this.connectMachineUnlocked(name));
+  }
+
+  private async connectMachineUnlocked(
     name: string,
   ): Promise<{ machine: HcMachine; overview: MachineOverview | null }> {
     if (name === 'local') {
@@ -457,6 +606,7 @@ export class MachineService {
         message: 'Current hc client does not support reconnecting machines',
       });
     }
+    this.requireEnabled(name);
     const connected = await this.hc.machineConnect(name);
     this.skillSync.clearCachedProbe(name);
     this.telemetry.clearCache(name);
@@ -465,7 +615,11 @@ export class MachineService {
     return { machine: connected, overview };
   }
 
-  async renameMachine(
+  renameMachine(name: string, newName: string, options?: { updateReferences?: boolean }) {
+    return this.changeInventory(() => this.renameMachineUnlocked(name, newName, options));
+  }
+
+  private async renameMachineUnlocked(
     name: string,
     newNameRaw: string,
     options?: { updateReferences?: boolean },
@@ -505,6 +659,8 @@ export class MachineService {
       });
     }
 
+    this.requireEnabled(name);
+    this.requireEnabled(newName);
     const renamed = await this.hc.machineRename(name, newName);
     this.skillSync.renameCachedProbe(name, newName);
     this.telemetry.renameCache(name, newName);
@@ -555,7 +711,11 @@ export class MachineService {
     };
   }
 
-  async updateMachineHc(
+  updateMachineHc(name: string) {
+    return this.changeInventory(() => this.updateMachineHcUnlocked(name));
+  }
+
+  private async updateMachineHcUnlocked(
     name: string,
   ): Promise<{ ok: boolean; result: unknown; overview: MachineOverview | null }> {
     if (name === 'local') {
@@ -572,6 +732,7 @@ export class MachineService {
         message: 'Current hc client does not support updating remote hc',
       });
     }
+    this.requireEnabled(name);
     const result = await this.hc.machineUpdate(name);
     this.skillSync.clearCachedProbe(name);
     const all = await this.listMachines({ refresh: true });
@@ -579,7 +740,11 @@ export class MachineService {
     return { ok: true, result, overview };
   }
 
-  async removeMachine(
+  removeMachine(name: string, options?: { force?: boolean }) {
+    return this.changeInventory(() => this.removeMachineUnlocked(name, options));
+  }
+
+  private async removeMachineUnlocked(
     name: string,
     options?: { force?: boolean },
   ): Promise<{ removed: string; referenced_nodes: number }> {
@@ -616,7 +781,15 @@ export class MachineService {
       });
     }
 
-    const res = await this.hc.machineRm(name);
+    const saved = this.savedMachine(name);
+    const current = (await this.hc.machineList()).find((m) => m.name === name);
+    if (saved && current && current.target !== saved.target) {
+      throw new MachineOperationError({ status: 409, kind: 'machine_changed', message: '设备地址已变更。' });
+    }
+    const res = saved && !current ? { removed: name } : await this.hc.machineRm(name);
+    const target = saved?.target ?? sshTarget(current);
+    if (target) await this.stopTransports?.(name, target);
+    if (saved) this.forgetSavedMachine(name);
     this.skillSync.clearCachedProbe(name);
     this.telemetry.clearCache(name);
     return { removed: res.removed, referenced_nodes: referencedNodes.length };
@@ -626,6 +799,7 @@ export class MachineService {
     name: string,
     options?: { refresh?: boolean; processLimit?: number },
   ): Promise<MachineTelemetry> {
+    this.requireEnabled(name);
     return this.telemetry.collect(name, options);
   }
 

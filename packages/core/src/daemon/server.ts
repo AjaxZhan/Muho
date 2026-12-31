@@ -131,6 +131,7 @@ import { redactSecrets } from '../storage/redact.ts';
 import { HerdrSpaceSyncService } from '../herdr-sync.ts';
 import { MachineOperationError, MachineService } from '../machines/machine-service.ts';
 import {
+  closePortControlMaster,
   isValidMachineName,
   listLocalListeningPorts,
   listRemoteListeningPorts,
@@ -1059,6 +1060,7 @@ export class MuhoDaemon {
   private ptyHeartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private wakeFollowupTimers = new Set<ReturnType<typeof setTimeout>>();
   private lastMachineStates = new Map<string, string>();
+  private readonly pendingMachineEnables = new Set<string>();
   private kanbanWatchers = new Map<string, () => void>();
   private readonly missionEventSockets = new Map<string, Set<ServerWebSocket<WsData>>>();
   private readonly systemEventSockets = new Set<ServerWebSocket<WsData>>();
@@ -1372,6 +1374,7 @@ export class MuhoDaemon {
     this.herdrSync = new HerdrSpaceSyncService(this.hc);
     this.tunnelManager = new TunnelManager({
       hc: this.hc,
+      isDisabled: (machine) => this.machines.isDisabled(machine),
       localPort: initialPort,
       publicHubUrl: options.publicHubUrl,
     });
@@ -1408,6 +1411,7 @@ export class MuhoDaemon {
       store: this.store,
       registry: this.skillRegistry,
       skillSync: this.skillSync,
+      stopTransports: (name, target) => this.stopMachineTransports(name, target),
     });
     this.hcUpdater = new HcUpdateService({
       muhoHome: this.muhoHome,
@@ -1833,7 +1837,7 @@ export class MuhoDaemon {
       const parsedAgent = n.configJson ? JSON.parse(n.configJson) : null;
       const yamlNode = missionNodeById.get(n.id);
       const isAgentNode = Boolean(parsedAgent?.client ?? n.client);
-      const isMachineOffline = n.reconcileState === 'machine_offline';
+      const isMachineOffline = n.reconcileState === 'machine_offline' || this.machines.isDisabled(n.hcMachine);
       const shellFallback =
         isAgentNode &&
         !isMachineOffline &&
@@ -3375,6 +3379,12 @@ export class MuhoDaemon {
     const nodeRow = this.store.getNodeRow(missionId, nodeId);
     if (!nodeRow) {
       throw new Error(`Node "${nodeId}" not found`);
+    }
+    if (this.machines.isDisabled(nodeRow.hcMachine)) {
+      return {
+        ok: false, status: 'machine_offline', address: nodeRow.hcAddress,
+        session_id: nodeRow.sessionId, error: '设备连接已关闭，请在设备管理中手动开启连接。',
+      };
     }
     if (nodeRow.hcAddress) this.idleAgents.delete(nodeRow.hcAddress);
     if (nodeRow.client === null) {
@@ -6869,6 +6879,28 @@ export class MuhoDaemon {
         }
       });
 
+      app.post(`${prefix}/machines/:name/disable`, async (c) => {
+        const name = c.req.param('name');
+        try {
+          await this.machines.disableMachine(name);
+          return c.json({ ok: true });
+        } catch (err) {
+          return respondMachineError(c, err);
+        }
+      });
+
+      app.post(`${prefix}/machines/:name/enable`, async (c) => {
+        const name = c.req.param('name');
+        try {
+          const machine = await this.machines.enableMachine(name);
+          if (machine.state === 'connected') await this.restoreMachineTransports(name);
+          else this.pendingMachineEnables.add(name);
+          return c.json({ ok: true, machine });
+        } catch (err) {
+          return respondMachineError(c, err);
+        }
+      });
+
       app.post(`${prefix}/machines/:name/connect`, async (c) => {
         const name = c.req.param('name');
         try {
@@ -6923,6 +6955,7 @@ export class MuhoDaemon {
           skill_ids?: string[];
         };
         try {
+          this.machines.requireEnabled(name);
           const result = await this.skillSync.syncMachine(name, {
             force: Boolean(body.force),
             ...(Array.isArray(body.skill_ids) && body.skill_ids.length > 0
@@ -6943,6 +6976,7 @@ export class MuhoDaemon {
           }
           return c.json({ ok: true, result });
         } catch (err) {
+          if (err instanceof MachineOperationError) return respondMachineError(c, err);
           if (
             err instanceof HcRpcError &&
             (err.kind === 'unavailable' || err.kind === 'machine_unknown')
@@ -8638,6 +8672,8 @@ export class MuhoDaemon {
           const openInbox = this.subs.listInbox(id);
           for (const entry of result.after) {
             if (entry.state === 'machine_offline') {
+              const node = result.updatedNodes.find((n) => n.id === entry.nodeId);
+              if (node && this.machines.isDisabled(node.hc.machine)) continue;
               if (
                 !openInbox.some((it) => it.kind === 'machine_offline' && it.nodeId === entry.nodeId)
               ) {
@@ -14122,6 +14158,45 @@ export class MuhoDaemon {
     }
   }
 
+  private async stopMachineTransports(name: string, target: string): Promise<void> {
+    this.pendingMachineEnables.delete(name);
+    const stops = [this.tunnelManager.stopMachine(name, target)];
+    for (const ws of this.portTunnelSockets) {
+      if (ws.data.kind !== 'port_tunnel') continue;
+      if (ws.data.machine !== name && ws.data.sshTarget !== target) continue;
+      const session = ws.data.portTunnel;
+      if (session instanceof SshStdioPortTunnelSession) stops.push(session.shutdown());
+    }
+    for (const node of this.store.listAllNodeRows()) {
+      if (node.hcMachine !== name) continue;
+      const peers = this.terminalSocketsByNode.get(`${node.missionId}:${node.id}`);
+      for (const ws of peers ?? []) {
+        if (ws.data.kind !== 'node_terminal') continue;
+        ws.data.closed = true;
+        ws.data.attachStream?.close();
+        ws.data.attachStream = undefined;
+        ws.close(1001, 'machine_disabled');
+      }
+    }
+    await Promise.all(stops);
+    await closePortControlMaster(target);
+  }
+
+  private async restoreMachineTransports(name: string): Promise<void> {
+    const nodes = this.store.listAllNodeRows().filter((n) => n.hcMachine === name);
+    if (!nodes.length || name === 'local' || this.machines.isDisabled(name)) return;
+    await this.tunnelManager.ensureRoute(name).catch(() => {});
+    const live = await this.hc.terminalList({ labels: { 'muho.managed': '1' } }).catch(() => []);
+    if (this.machines.isDisabled(name)) return;
+    for (const node of nodes) {
+      if (node.reconcileState !== 'machine_offline') continue;
+      if (live.some((t) => t.state === 'live' && t.address === node.hcAddress &&
+          t.labels['muho.mission'] === node.missionId && t.labels['muho.node'] === node.id)) {
+        this.store.patchNodeRuntime(node.missionId, node.id, { reconcileState: 'synced' });
+      }
+    }
+  }
+
   async start(portOverride?: number): Promise<DaemonRuntimeInfo> {
     if (this.host === '0.0.0.0' && !this.allowInsecureBind) {
       throw new Error(
@@ -14133,6 +14208,7 @@ export class MuhoDaemon {
         '[muho-server] WARNING: Binding to 0.0.0.0 (--allow-insecure-bind). Place behind TLS/reverse proxy or Tailscale firewall.',
       );
     }
+    await this.machines.restoreDisabledMachines();
     const requestedPort = portOverride ?? 3721;
     this.ensureLocalCliBin();
 
@@ -14275,7 +14351,7 @@ export class MuhoDaemon {
                   { status: 404, headers: { 'content-type': 'application/json' } },
                 );
               }
-              if (found.state !== 'connected') {
+              if (found.state !== 'connected' || this.machines.isDisabled(validated.machine)) {
                 return new Response(
                   JSON.stringify({
                     error: {
@@ -14466,6 +14542,10 @@ export class MuhoDaemon {
         open: (ws) => {
           this.registerTokenSocket(ws);
           if (ws.data.kind === 'port_tunnel') {
+            if (this.machines.isDisabled(ws.data.machine)) {
+              ws.close(1001, 'machine_disabled');
+              return;
+            }
             if (this.portTunnelSockets.size >= MAX_GLOBAL_PORT_TUNNELS) {
               try {
                 ws.sendText(
@@ -14766,7 +14846,8 @@ export class MuhoDaemon {
     const nodeRow = this.store.getNodeRow(data.missionId, data.nodeId);
     return {
       key: `${data.missionId}:${data.nodeId}`,
-      address: nodeRow?.idleReleasedAt ? null : nodeRow?.hcAddress ?? null,
+      address: !nodeRow || nodeRow.idleReleasedAt || this.machines.isDisabled(nodeRow.hcMachine)
+        ? null : nodeRow.hcAddress,
       label: `Node "${data.nodeId}"`,
     };
   }
@@ -15232,6 +15313,9 @@ export class MuhoDaemon {
     for (const machine of machines) {
       const prev = this.lastMachineStates.get(machine.name);
       this.lastMachineStates.set(machine.name, machine.state);
+      if (machine.state === 'connected' && this.pendingMachineEnables.delete(machine.name)) {
+        await this.restoreMachineTransports(machine.name);
+      }
       if ((prev === 'unreachable' || prev === 'needs_login') && machine.state === 'connected') {
         for (const m of this.store.listMissions()) {
           const marked = this.recovery.markMachineReconnected(m.id, machine.name);

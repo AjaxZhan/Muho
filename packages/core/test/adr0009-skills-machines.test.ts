@@ -560,6 +560,108 @@ describe('ADR-0009: SkillRegistry, Two-Stage SkillSyncService & MachineService',
     }
   });
 
+  it('keeps SSH disabled across restarts, including devices with no nodes, until explicitly enabled', async () => {
+    const muhoHome = makeTmp('muho-machine-pause-');
+    const hc = new MockHcClient({ machines: [
+      { name: 'local', state: 'connected' },
+      { name: 'gpu', state: 'connected', target: 'user@lab.invalid', session: 'work', temporary: true },
+      { name: 'unused', state: 'needs_login', target: 'unused.invalid' },
+      { name: 'other', state: 'connected', target: 'other.invalid' },
+      { name: 'custom', state: 'connected', via: true, target: 'tool' },
+    ] });
+    const options = {
+      muhoHome, hc, enableBackgroundLoops: false,
+      publicHubUrl: 'https://hub.invalid', localHomeDir: makeTmp('muho-machine-local-'),
+    };
+    let daemon = new MuhoDaemon(options);
+    let info = await daemon.start(0);
+    const request = (path: string, method = 'POST', data?: unknown) => fetch(
+      `${info.url}/api/ui/machines${path}`, {
+        method, headers: { Authorization: `Bearer ${info.token}`, 'Content-Type': 'application/json' },
+        body: data ? JSON.stringify(data) : undefined,
+      });
+    try {
+      daemon.store.createMission({
+        version: 1, mission: { id: 'work', name: 'Work', background: '' },
+        nodes: [{
+          id: 'shell', description: 'Remote', parent: null, agent: null,
+          hc: { machine: 'gpu', space: 'work', tag: 'shell', address: 'gpu/t1' },
+          workspace: { path: '/workspace', isolation: 'none' },
+        }],
+        shared: { dir: 'shared' },
+      });
+      expect((await request('/local/disable')).status).toBe(400);
+      expect((await request('/custom/disable')).status).toBe(409);
+      const nodeToken = daemon.auth.issueNodeToken('work', 'shell', 1);
+      expect((await fetch(`${info.url}/api/ui/machines/gpu/disable`, {
+        method: 'POST', headers: { Authorization: `Bearer ${nodeToken}` },
+      })).status).toBe(403);
+      expect((await request('/gpu/disable')).status).toBe(200);
+      expect((await request('/unused/disable')).status).toBe(200);
+      expect((await request('/gpu/disable')).status).toBe(200);
+      expect((await hc.machineList()).map((m) => m.name)).toEqual(['local', 'other', 'custom']);
+      await daemon.stop();
+      daemon = new MuhoDaemon(options);
+      info = await daemon.start(0);
+      expect(daemon.store.readMissionYaml('work').nodes[0]?.hc.address).toBe('gpu/t1');
+      const devices = await daemon.machines.listMachines({ refresh: true });
+      expect(devices.filter((m) => m.connection_control === 'disabled').map((m) => m.name).sort())
+        .toEqual(['gpu', 'unused']);
+      expect(devices.find((m) => m.name === 'unused')?.total_node_count).toBe(0);
+      for (const action of ['connect', 'update-hc', 'sync-skills']) {
+        expect((await request('/gpu/' + action)).status).toBe(409);
+      }
+      expect((await request('/gpu/telemetry', 'GET')).status).toBe(409);
+      expect((await request('/gpu', 'DELETE')).status).toBe(409);
+      expect((await request('', 'POST', { name: 'alias', target: 'user@lab.invalid' })).status).toBe(409);
+      expect((await request('/other', 'PATCH', { new_name: 'gpu' })).status).toBe(409);
+      await expect(daemon.tunnelManager.ensureRoute('gpu')).rejects.toThrow('disabled');
+      expect((await hc.machineList()).some((m) => m.name === 'gpu')).toBe(false);
+      expect((await request('/gpu/enable')).status).toBe(200);
+      expect((await hc.machineList()).find((m) => m.name === 'gpu')).toMatchObject({
+        state: 'connected', target: 'user@lab.invalid', session: 'work', temporary: true,
+      });
+      expect((await request('/unused', 'DELETE')).status).toBe(200);
+      expect((await daemon.machines.listMachines()).some((m) => m.name === 'unused')).toBe(false);
+    } finally {
+      await daemon.stop();
+    }
+  });
+
+  it('reports incomplete shutdown, retries safely and rolls back an ambiguous add', async () => {
+    const hc = new MockHcClient({ machines: [
+      { name: 'gpu', state: 'connected', target: 'gpu.invalid' },
+    ] });
+    const daemon = new MuhoDaemon({
+      muhoHome: makeTmp('muho-retry-'), localHomeDir: makeTmp('muho-retry-local-'),
+      hc, enableBackgroundLoops: false,
+    });
+    await daemon.start(0);
+    try {
+      const service = daemon.machines;
+      const remove = hc.machineRm.bind(hc);
+      hc.machineRm = async () => { throw new Error('timeout'); };
+      await expect(service.disableMachine('gpu')).rejects.toThrow('timeout');
+      expect((await service.listMachines()).find((m) => m.name === 'gpu')?.connection_control)
+        .toBe('unconfirmed');
+      hc.machineRm = remove;
+      await service.disableMachine('gpu');
+      const add = hc.machineAdd.bind(hc);
+      hc.machineAdd = async (params) => {
+        await add(params);
+        throw new Error('lost response');
+      };
+      await expect(service.enableMachine('gpu')).rejects.toThrow('lost response');
+      expect((await hc.machineList()).some((m) => m.name === 'gpu')).toBe(false);
+      hc.machineAdd = add;
+      await Promise.all([service.enableMachine('gpu'), service.disableMachine('gpu')]);
+      expect((await hc.machineList()).some((m) => m.name === 'gpu')).toBe(false);
+      expect(service.isDisabled('gpu')).toBe(true);
+    } finally {
+      await daemon.stop();
+    }
+  });
+
   it('supports adding, reconnecting, renaming (with node ref sync), updating hc, safely deleting machines, and parsing telemetry', async () => {
     // 1. Parse ~/.ssh/config host suggestions
     const sshSuggestions = parseSshConfigHosts(

@@ -233,6 +233,8 @@ const platformNames: Record<string, string> = { darwin: 'macOS', linux: 'Linux',
 
 function MachineSummary({ machine }: { machine: MachineOverview }) {
   const status = connectionStatus(machine.state);
+  if (machine.connection_control === 'disabled') status.label = tr('已关闭');
+  if (machine.connection_control === 'unconfirmed') status.label = tr('关闭未确认');
   const platform = machine.platform && (platformNames[machine.platform] ?? machine.platform);
   const target = !machine.is_hub && machine.target
     ? `${machine.via ? 'via ' : ''}${machine.target}`
@@ -387,8 +389,10 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
     setTab(initialTab);
   }, [initialTab]);
 
+  const loadVersion = useRef(0);
   const loadData = useCallback(
     async (refresh = false) => {
+      const version = ++loadVersion.current;
       if (!daemonConnected) {
         onMachinesLoadedRef.current?.({
           online: DEMO_MACHINES.filter((m) => m.state === 'connected').length,
@@ -399,6 +403,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
       setLoading(true);
       try {
         const res = await daemonApi.listSkills(refresh);
+        if (version !== loadVersion.current) return;
         setSkills(res.skills);
         setMachines(res.machines);
         onMachinesLoadedRef.current?.({
@@ -412,7 +417,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
           'warning',
         );
       } finally {
-        setLoading(false);
+        if (version === loadVersion.current) setLoading(false);
       }
     },
     [daemonConnected],
@@ -507,6 +512,22 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
       setAddMachineError(err instanceof Error ? err.message : String(err));
     } finally {
       setAddingMachine(false);
+    }
+  };
+
+  const handleConnectionChange = async (name: string, enabled: boolean) => {
+    if (!daemonConnected || connectingMachine) return;
+    setConnectingMachine(name);
+    try {
+      await daemonApi.setMachineConnection(name, enabled);
+      onNotify?.(enabled ? tr('已开启设备连接') : tr('已关闭设备连接'), name, 'success');
+    } catch (err) {
+      onNotify?.(enabled ? tr('开启连接失败') : tr('关闭未确认'),
+        err instanceof Error ? err.message : String(err), 'warning');
+    } finally {
+      await loadData(false);
+      onMachinesChanged?.();
+      setConnectingMachine(null);
     }
   };
 
@@ -1037,6 +1058,7 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
               })
             }
             onConnect={() => handleConnectMachine(selectedMachine.name)}
+            onConnectionChange={(enabled) => handleConnectionChange(selectedMachine.name, enabled)}
             onRename={() => openRenameModal(selectedMachine)}
             onUpdateHc={() => handleUpdateMachineHc(selectedMachine.name)}
             onDelete={() => openDeleteModal(selectedMachine)}
@@ -1092,7 +1114,8 @@ export const MachinesView: React.FC<MachinesViewProps> = ({
                           <span className="sr-only">{tr('详情')}</span>
                           <ChevronRight className="absolute right-4 top-10 size-4 -translate-y-1/2 text-muted group-hover:text-primary @[760px]:top-1/2" />
                         </button>
-                        {(online || !machine.is_hub) && (
+                        {(online || !machine.is_hub) && machine.connection_control !== 'disabled' &&
+                          machine.connection_control !== 'unconfirmed' && (
                           <button
                             type="button"
                             title={action}

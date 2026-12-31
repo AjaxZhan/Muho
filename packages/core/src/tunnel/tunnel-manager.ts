@@ -25,6 +25,7 @@ export interface TunnelManagerOptions {
   publicHubUrl?: string;
   /** Prefer Unix Domain Socket forwarding over TCP loopback in Mode B (`ssh-reverse`, default true). */
   preferUnixSocket?: boolean;
+  isDisabled?: (machine: string) => boolean;
   /** Disable actual `ssh` spawning in unit tests. */
   spawnSsh?: (args: string[]) => SpawnedSshProcess;
 }
@@ -183,6 +184,9 @@ export class TunnelManager {
   private readonly publicHubUrl?: string;
   private readonly preferUnixSocket: boolean;
   private readonly spawnSsh: (args: string[]) => SpawnedSshProcess;
+  private readonly isDisabled?: (machine: string) => boolean;
+  private readonly processes = new Map<SpawnedSshProcess, string>();
+  private readonly sshTargets = new Map<string, string>();
   private readonly tunnels = new Map<string, SupervisedTunnel>();
   private readonly inflightRoutes = new Map<string, Promise<MachineTunnelRoute>>();
   private readonly stopGenerations = new Map<string, number>();
@@ -190,6 +194,7 @@ export class TunnelManager {
 
   constructor(options: TunnelManagerOptions) {
     this.hc = options.hc;
+    this.isDisabled = options.isDisabled;
     this.localPort = options.localPort;
     this.publicHubUrl = options.publicHubUrl?.replace(/\/$/, '');
     // Unix socket support depends on the REMOTE execution host (POSIX), not the local Daemon OS.
@@ -203,7 +208,13 @@ export class TunnelManager {
           stderr: 'pipe',
         });
         return {
-          kill: () => proc.kill(),
+          kill: () => {
+            if (proc.exitCode !== null || proc.killed) return;
+            proc.kill('SIGTERM');
+            const timer = setTimeout(() => proc.kill('SIGKILL'), 500);
+            timer.unref();
+            void proc.exited.then(() => clearTimeout(timer));
+          },
           exited: proc.exited,
           stderr: proc.stderr,
         };
@@ -272,6 +283,9 @@ export class TunnelManager {
       };
     }
 
+    if (this.isDisabled?.(machineName)) {
+      throw new Error('Machine connection is disabled');
+    }
     const existing = this.tunnels.get(machineName);
     if (existing) return existing.route;
 
@@ -295,7 +309,8 @@ export class TunnelManager {
   private isCancelled(machineName: string, startGlobalGen: number, startMachineGen: number): boolean {
     return (
       this.globalStopGeneration !== startGlobalGen ||
-      (this.stopGenerations.get(machineName) ?? 0) !== startMachineGen
+      (this.stopGenerations.get(machineName) ?? 0) !== startMachineGen ||
+      Boolean(this.isDisabled?.(machineName))
     );
   }
 
@@ -323,6 +338,7 @@ export class TunnelManager {
       return route;
     }
 
+    this.sshTargets.set(machineName, machine.target);
     const tag = socketTagForMachine(machine.name);
 
     const prepareRemoteSocket = async (): Promise<{ ok: boolean; sockPath?: string }> => {
@@ -376,6 +392,10 @@ export class TunnelManager {
         '-o',
         'BatchMode=yes',
         '-o',
+        'ControlMaster=no',
+        '-o',
+        'ControlPersist=no',
+        '-o',
         'ExitOnForwardFailure=yes',
         '-o',
         'ServerAliveInterval=15',
@@ -408,6 +428,9 @@ export class TunnelManager {
     const launchSsh = async (): Promise<SpawnedSshProcess> => {
       const args = buildSshArgs();
       const proc = this.spawnSsh(args);
+      // Track even the pre-registration TCP allocation window and in-flight retries.
+      this.processes.set(proc, machineName);
+      void proc.exited.then(() => this.processes.delete(proc));
       if (!route.hubSock) {
         if (proc.stderr) {
           const { port, tail } = await readAllocatedPortFromStderr(
@@ -500,20 +523,32 @@ export class TunnelManager {
           clearTimeout(retryTimer);
           retryTimer = null;
         }
-        currentProc.kill();
       },
     });
 
     return route;
   }
 
-  stopMachine(machineName: string): void {
-    this.stopGenerations.set(machineName, (this.stopGenerations.get(machineName) ?? 0) + 1);
-    const entry = this.tunnels.get(machineName);
-    if (entry) {
-      entry.stop();
-      this.tunnels.delete(machineName);
+  async stopMachine(machineName: string, target?: string): Promise<void> {
+    // A rename in hc can leave an existing supervisor keyed by its former name.
+    const names = new Set([machineName]);
+    for (const [name, sshTarget] of this.sshTargets) {
+      if (sshTarget === target) names.add(name);
     }
+    for (const name of names) {
+      this.stopGenerations.set(name, (this.stopGenerations.get(name) ?? 0) + 1);
+      this.tunnels.get(name)?.stop();
+      this.tunnels.delete(name);
+      this.inflightRoutes.delete(name);
+      this.sshTargets.delete(name);
+    }
+    const exits: Promise<number>[] = [];
+    for (const [proc, machine] of this.processes) {
+      if (!names.has(machine)) continue;
+      proc.kill();
+      exits.push(proc.exited);
+    }
+    await Promise.all(exits);
   }
 
   getRoute(machineName: string): MachineTunnelRoute | undefined {
@@ -530,5 +565,7 @@ export class TunnelManager {
       entry.stop();
     }
     this.tunnels.clear();
+    this.sshTargets.clear();
+    for (const proc of this.processes.keys()) proc.kill();
   }
 }
